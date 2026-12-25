@@ -23,4 +23,7 @@ tools/mp_libs/
 .env.*
 *.local
 Thumbs.db
-.DS_Storedist/
+.DS_Store
+
+# 本地打包的发布附件（可用 git archive 重建）
+dist/
