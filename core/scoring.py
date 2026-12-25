@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from .config import FUSION_WEIGHTS, MODEL_CARDS, SINGING_CONSENSUS, SINGLE_VIEW_CONSENSUS
+from .config import FUSION_WEIGHTS, MODEL_CARDS, MUSIC_GEN, SINGING_CONSENSUS, SINGLE_VIEW_CONSENSUS
 from .models import calibrate_p_fake, sigmoid
 
 EPS = 1e-4
@@ -270,6 +270,54 @@ def build_explanations(
                 f"逐窗有 {m.get('windows_above_half', 0)}/{m.get('n_windows', 1)} 个窗口过半，未达到伪造判决条件。"
             )
             add(for_real, f"{m['name']} {level}（AI 概率 {p:.1f}%）", detail, (50 - p) / 50)
+    # —— 跨模型同一时间窗一致（逐窗投票，避免“平均值被少数高窗拉高”） ——
+    tl_rows = result.get("timeline") or []
+    active_keys = [m["key"] for m in active_models]
+    if len(active_keys) >= 2 and len(tl_rows) >= 6:
+        both_half: list[dict[str, Any]] = []
+        for w in tl_rows:
+            wm = w.get("models") or {}
+            vals = [wm.get(k) for k in active_keys]
+            if all(v is not None and float(v) >= 50.0 for v in vals):
+                both_half.append(w)
+        n_win = len(tl_rows)
+        cov = len(both_half) / float(n_win)
+        if len(both_half) >= 3 and cov >= 0.50:
+            spans: list[list[float]] = []
+            for w in both_half:
+                s, e = float(w.get("start", 0.0)), float(w.get("end", 0.0))
+                if spans and s <= spans[-1][1] + 0.15:
+                    spans[-1][1] = max(spans[-1][1], e)
+                else:
+                    spans.append([s, e])
+            span_txt = "、".join(f"{_fmt_time(a)}–{_fmt_time(b)}" for a, b in spans[:4])
+            model_names = "、".join(m.get("name", m["key"]) for m in active_models)
+            add(for_ai, f"多模型同窗一致：{len(both_half)}/{n_win} 个时间窗全部判 AI（{cov * 100:.0f}%）",
+                f"{model_names} 在同一批 4.04 秒滑窗中，有 {len(both_half)}/{n_win} 个窗口同时 ≥50% 判 AI"
+                f"（占 {cov * 100:.0f}%），连续/重叠区间约 {span_txt}。这排除了“只有某一个模型或某一个高窗把平均分拉高”的解释："
+                "不同骨干在相同时段独立给出同向判断，是逐窗层面的交叉印证。",
+                min(0.78, 0.55 + 0.25 * cov))
+    # —— 整曲 AI 音乐生成检测（独立第三视角，仅歌曲） ——
+    mg = result.get("music_gen") or {}
+    if mg.get("applicable") and mg.get("p_ai") is not None:
+        raw_mg_pct = float(mg.get("p_ai")) * 100.0
+        mg_level = mg.get("level")
+        mg_adj = mg.get("adjustment") or {}
+        n_chunks = int(mg.get("n_chunks") or 1)
+        chunk_txt = f"整曲 {mg.get('duration_s', 0):.1f} s 按 60 s 窗分析（{n_chunks} 块）" if n_chunks > 1 else f"整曲 {mg.get('duration_s', 0):.1f} s 补零到 60 s 单块分析"
+        mg_card = MODEL_CARDS.get("ast_music", {})
+        mg_detail = (
+            f"整曲混音经 {mg_card.get('name', 'AST-Music-60s')} 判为 AI 生成音乐的概率 {raw_mg_pct:.1f}%（{chunk_txt}，中位数聚合）；"
+            f"它读取的是未分离的整曲频谱图，与 AASIST4/Spectra/SOFIA 的 4 秒人声窗口是相互独立的模型与输入。"
+            f"第三方 ArtifactBench 2026-09 成绩：F1 0.840、AI 召回 83.1%、真实音乐误报 28.9%，因此只按 {float(mg_adj.get('weight', 0.10)) * 100:.0f}% logit 权重、"
+            f"±{float(mg_adj.get('logit_cap', 0.40)):.2f} 上限参与保守校准（本次 logit 调整 {float(mg_adj.get('logit_delta', 0.0)):+.3f}，"
+            f"音频分 {float(mg_adj.get('p_before_pct', 0.0)):.1f}% → {float(mg_adj.get('p_after_pct', 0.0)):.1f}%）。"
+            "该模型只说明整曲是否带 AI 音乐生成指纹，不能单独证明人声一定是 AI；若它与强人声证据冲突，提示可能是 AI 翻唱/换声叠在人类伴奏上。"
+        )
+        if mg_level == "ai":
+            add(for_ai, f"整曲 AI 音乐生成检测：{raw_mg_pct:.1f}%（{mg.get('status_label', '')}）", mg_detail, 0.85)
+        elif mg_level == "real":
+            add(for_real, f"整曲 AI 音乐生成检测未提示 AI：{raw_mg_pct:.1f}%（{mg.get('status_label', '')}）", mg_detail, 0.52)
     # —— 时间轴/局部伪造 ——
     if fusion.get("partial"):
         segs = fusion.get("partial_segments") or []
@@ -441,6 +489,7 @@ def build_explanations(
     for_real.sort(key=lambda x: x["strength"], reverse=True)
 
     # —— 局限 ——
+    mg_sum = result.get("music_gen") or {}
     limitations: list[str] = []
     if content.get("content_type") == "song":
         if content.get("used_vocals"):
@@ -457,6 +506,13 @@ def build_explanations(
                     limitations.append("双视角冲突：本次不做单视角定罪，按原始混音 65% / 分离人声 35% 保守折中；该折中可能低估只在人声轨中明显、但被伴奏掩蔽的合成痕迹，也可能保留少量分离伪影，属于证据不足时的保守处理。")
         else:
             limitations.append("歌曲内容：未能分离人声，语音模型在歌声与伴奏混合场景下的可靠性下降，结论仅作参考。")
+        if mg_sum.get("applicable"):
+            limitations.append(
+                "整曲 AI 音乐生成视角（AST-Music-60s）：第三方 ArtifactBench 2026-09 上 F1 0.840、真实音乐误报率 28.9%，"
+                "因此不能单独作为定罪证据；它以 0.10 权重、±0.40 logit 上限做保守校准。该模型在 <60 s 片段上补零到 60 s，"
+                "检测的是整段混音是否带 AI 音乐生成指纹；若整曲判人类、但人声模型判 AI，可能对应「AI 歌声翻唱/换声 + 人类伴奏」，"
+                "此时整曲低分不能当作真实演唱的反证。"
+            )
     if fusion.get("spread", 0.0) >= 0.55:
         limitations.append(f"模型意见分歧：不同模型的 AI 概率最大相差 {fusion['spread']*100:.0f} 个百分点；高分歧会自动降低置信度。")
     for issue in quality.get("issues", []):
@@ -476,6 +532,9 @@ def build_explanations(
 
     verdict = result["verdict"]
     key = verdict["key"]
+    model_desc = f"{len(active_models)} 个语音/歌声神经模型"
+    if mg_sum.get("applicable"):
+        model_desc += " + 整曲 AI 音乐生成检测"
     if key == "no_voice":
         summary_text = (
             "内容理解模型将这段音频主要识别为纯音乐/环境声，而不是清晰人声；因此不输出语音伪造概率，以免把音乐特征误判成 AI 假唱。"
@@ -485,7 +544,7 @@ def build_explanations(
     elif key in ("ai_high", "ai_suspected"):
         top_titles = "；".join(r["title"] for r in for_ai[:3])
         summary_text = (
-            f"综合 {len(active_models)} 个神经模型的加权证据，AI 合成概率为 {pct:.1f}%。"
+            f"综合 {model_desc}的加权证据，AI 合成概率为 {pct:.1f}%。"
             f"最强证据：{top_titles}。"
             + (f" 同时，{len(for_real)} 条反向线索（如 {'、'.join(r['title'].split('：')[0] for r in for_real[:2])}）不足以抵消合成证据，已计入置信度。" if for_real else " 未观察到足以抵消结论的反向证据。")
         )
@@ -501,7 +560,7 @@ def build_explanations(
     else:
         top_titles = "；".join(r["title"] for r in for_real[:3])
         summary_text = (
-            f"综合 {len(active_models)} 个神经模型的加权证据，AI 合成概率仅 {pct:.1f}%。"
+            f"综合 {model_desc}的加权证据，AI 合成概率仅 {pct:.1f}%。"
             f"主要依据：{top_titles}。"
             + (f" 仍存在的疑点：{'；'.join(r['title'] for r in for_ai[:2])}，但强度不足以改变总体判断。" if for_ai else " 未观察到实质性的合成证据。")
         )
@@ -525,8 +584,25 @@ def build_explanations(
         w = fusion["weights"].get(m["key"], 0)
         if w > 0:
             formula_terms.append(f"{w:.2f}×logit({m['p_fake_pct']:.1f}%)")
-    formula = "L = " + " + ".join(formula_terms) if formula_terms else ""
-    formula += f" = {logit(p_ai):+.3f} → P(AI) = sigmoid(L) = {pct:.1f}%"
+    formula = "L_voice = " + " + ".join(formula_terms) if formula_terms else "L_voice = 0"
+    score_block = result.get("score") or {}
+    voice_pct = float(score_block.get("p_ai_audio_only", pct))
+    l_voice = logit(voice_pct / 100.0)
+    formula += f" = {l_voice:+.3f} → P_voice(AI) = {voice_pct:.1f}%"
+    mg_adj = score_block.get("music_gen_adjustment") or {}
+    if mg_adj.get("applied"):
+        d_mg = float(mg_adj.get("logit_delta") or 0.0)
+        l_after_mg = l_voice + d_mg
+        formula += (f"；整曲 AI 音乐生成视角 ΔL = {d_mg:+.3f} → L = {l_after_mg:+.3f}，"
+                    f"P = {float(score_block.get('p_ai_after_music', pct)):.1f}%")
+    av_adj = score_block.get("av_adjustment") or {}
+    if av_adj.get("applied"):
+        l_before_av = logit(float(score_block.get("p_ai_after_music", pct)) / 100.0)
+        d_av = float(av_adj.get("logit_delta") or 0.0)
+        formula += (f"；声画一致性 ΔL = {d_av:+.3f} → L = {l_before_av + d_av:+.3f}，"
+                    f"P(AI) = sigmoid(L) = {pct:.1f}%")
+    else:
+        formula += f"；最终 P(AI) = {pct:.1f}%"
     return {
         "why_title": why_title,
         "summary": summary_text,
@@ -546,6 +622,7 @@ def finalize_result(
     quality: dict[str, Any],
     dimensions: list[dict[str, Any]],
     dual_view: dict[str, Any] | None = None,
+    music_gen: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """组装最终结果字典（供 API / UI 使用）。"""
     duration = base["audio"]["duration"]
@@ -663,9 +740,55 @@ def finalize_result(
             "note": "按窗口 logit 标准差 / √n 计算的正态近似波动带；4.04 s 窗、1 s 步长高度重叠，窗口不独立，因此仅作描述，不是严格置信区间。",
         })
 
+    # ---------- 整曲 AI 音乐生成视角（独立第三视角，仅歌曲；辅助校准） ----------
+    # 纯语音/歌声模型的融合概率（双视角仲裁后、整曲模型与声画之前）
+    audio_only_p = float(fusion["p_ai"])
+    p_after_music = audio_only_p
+    music_gen_applied = False
+    music_gen_delta = 0.0
+    mg = dict(music_gen) if isinstance(music_gen, dict) else dict(base.get("music_gen") or {})
+    mg_available = bool(mg.get("available")) and mg.get("p_ai") is not None
+    mg_applicable = bool(content_type == "song" and mg_available)
+    raw_mg = float(mg.get("p_ai")) if mg_available else None
+    cfg_mg = MUSIC_GEN
+    if mg_applicable:
+        p_cal = float(np.clip(raw_mg, float(cfg_mg["clip_lo"]), float(cfg_mg["clip_hi"])))
+        w_mg = float(cfg_mg["weight"])
+        raw_delta = w_mg * (logit(p_cal) - logit(audio_only_p))
+        delta_mg = float(np.clip(raw_delta, -float(cfg_mg["logit_cap"]), float(cfg_mg["logit_cap"])))
+        p_after_music = float(sigmoid(logit(audio_only_p) + delta_mg))
+        fusion["p_ai"] = p_after_music
+        music_gen_applied = abs(delta_mg) > 1e-6
+        music_gen_delta = delta_mg
+        mg_level = "ai" if raw_mg >= cfg_mg["ai_min"] else ("real" if raw_mg <= cfg_mg["real_max"] else "neutral")
+        mg["status_label"] = ("整曲 AI 生成特征明显" if mg_level == "ai" else
+                              "整曲更接近人类音乐" if mg_level == "real" else "整曲生成属性不确定")
+        mg["applicable"] = True
+        mg["level"] = mg_level
+        mg["adjustment"] = {
+            "applied": music_gen_applied,
+            "weight": w_mg,
+            "model_p_ai_pct": round(raw_mg * 100.0, 2),
+            "calibrated_p_pct": round(p_cal * 100.0, 2),
+            "logit_delta": round(delta_mg, 4),
+            "logit_delta_raw": round(raw_delta, 4),
+            "logit_cap": float(cfg_mg["logit_cap"]),
+            "delta_pct": round((p_after_music - audio_only_p) * 100.0, 2),
+            "p_before_pct": round(audio_only_p * 100.0, 2),
+            "p_after_pct": round(p_after_music * 100.0, 2),
+            "meaning": "P(AI) 是取证校准分，不是「有罪置信度」；整曲模型读取的是整段混音，仅以 10% logit 权重、±0.40 上限做保守校正，不覆盖逐窗人声证据。",
+        }
+    else:
+        mg["applicable"] = False
+        mg["status_label"] = "不适用（非歌曲或时长不足）" if not mg_available else "不适用"
+        mg["level"] = "na"
+        mg["adjustment"] = {"applied": False, "weight": float(cfg_mg["weight"]), "logit_delta": 0.0, "delta_pct": 0.0,
+                            "p_before_pct": round(audio_only_p * 100.0, 2), "p_after_pct": round(p_after_music * 100.0, 2)}
+    base["music_gen"] = mg
+
     # ---------- 声画跨模态一致性：独立辅助维度 + 保守 logit 微调 ----------
     av_sync = base.get("av_sync") or None
-    audio_only_p = float(fusion["p_ai"])
+    before_av_p = float(fusion["p_ai"])
     av_applied = False
     av_delta = 0.0
     av_dim = None
@@ -680,15 +803,17 @@ def finalize_result(
             conf_score = float((av_sync.get("confidence") or {}).get("score") or 0.0)
             if abs(delta) > 0.02 and conf_score >= 45.0:
                 delta = float(np.clip(delta, -0.40, 0.40))
-                fusion["p_ai"] = float(sigmoid(logit(audio_only_p) + delta))
+                fusion["p_ai"] = float(sigmoid(logit(before_av_p) + delta))
                 av_applied = True
                 av_delta = delta
         av_sync.setdefault("fusion", {})
         av_sync["fusion"].update({
             "applied": av_applied,
             "logit_delta": round(av_delta, 4),
-            "p_audio_only_pct": round(audio_only_p * 100, 2),
-            "p_after_av_pct": round(float(fusion["p_ai"]) * 100, 2),
+            "p_audio_only_pct": round(audio_only_p * 100.0, 2),
+            "p_after_music_pct": round(before_av_p * 100.0, 2),
+            "p_before_av_pct": round(before_av_p * 100.0, 2),
+            "p_after_av_pct": round(float(fusion["p_ai"]) * 100.0, 2),
             "confidence_gate": 45.0,
             "note": ("声画一致性作为独立辅助维度：仅当声画指数偏离 50 超过 6 分且置信度 ≥45 时，才以 logit 空间权重 0.35 调整综合分，"
                      "并截断在 ±0.40 logit（约 ±4 个百分点以内）；不适用或证据混合时不调整。"),
@@ -736,19 +861,35 @@ def finalize_result(
     result = dict(base)
     result["models"] = model_results
     result["timeline"] = fusion["timeline"]
+    result["music_gen"] = mg
     result["score"] = {
         "p_ai": round(fusion["p_ai"] * 100, 2),
         "p_ai_raw": audio_only_p,
         "p_ai_audio_only": round(audio_only_p * 100, 2),
+        "p_ai_after_music": round(p_after_music * 100, 2),
         "p_real": round(100 - fusion["p_ai"] * 100, 2),
         "p_real_audio_only": round(100 - audio_only_p * 100, 2),
+        "music_gen_adjustment": {
+            "applied": music_gen_applied,
+            "weight": float(MUSIC_GEN["weight"]),
+            "logit_cap": float(MUSIC_GEN["logit_cap"]),
+            "model_p_ai_pct": round(raw_mg * 100, 2) if raw_mg is not None else None,
+            "logit_delta": round(music_gen_delta, 4),
+            "delta_pct": round((p_after_music - audio_only_p) * 100, 2),
+            "p_before_pct": round(audio_only_p * 100, 2),
+            "p_after_pct": round(p_after_music * 100, 2),
+            "note": "整曲 AI 音乐生成模型作为独立第三视角：歌曲路径且时长 ≥12 s 时，按 0.10 权重把整曲概率与语音/歌声融合 logit 做保守校正，单次调整截断在 ±0.40 logit；它只说明整曲是否有 AI 音乐生成指纹，不等同于人声伪造。",
+        },
         "av_adjustment": {
             "applied": av_applied,
             "logit_delta": round(av_delta, 4),
-            "delta_pct": round((float(fusion["p_ai"]) - audio_only_p) * 100, 2),
+            "delta_pct": round((float(fusion["p_ai"]) - before_av_p) * 100, 2),
+            "p_after_music_pct": round(before_av_p * 100, 2),
+            "p_before_av_pct": round(before_av_p * 100, 2),
+            "p_after_av_pct": round(float(fusion["p_ai"]) * 100, 2),
             "av_score": av_sync.get("score") if av_sync else None,
             "av_confidence": (av_sync.get("confidence") or {}).get("score") if av_sync else None,
-            "note": "综合 AI 概率先在音频模型/取证上完成双视角仲裁，再由声画一致性做上限 ±0.40 logit 的保守调整；p_ai_audio_only 为未叠加声画的音频原始融合分。",
+            "note": "综合 AI 概率先在语音/歌声模型与整曲 AI 音乐生成视角上完成音频级融合，再由声画一致性做上限 ±0.40 logit 的保守调整；p_ai_audio_only 为纯语音/歌声模型（双视角仲裁后）的原始融合分，p_ai_after_music 为叠加整曲视角后的音频分。",
         },
         "confidence": confidence,
         "weights": fusion["weights"],

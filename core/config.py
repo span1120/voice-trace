@@ -18,7 +18,7 @@ FFMPEG_CANDIDATES = [
 ]
 
 APP_NAME = "声鉴 VoiceTrace"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 HOST = os.environ.get("VOICETRACE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICETRACE_PORT", "8765"))
 
@@ -50,6 +50,27 @@ AST_SPOOF_DIR = MODELS_DIR / "AST-ASVspoof5"
 AUDIOSET_DIR = MODELS_DIR / "AST-AudioSet"
 WAVLM_SV_DIR = MODELS_DIR / "wavlm-base-plus-sv"
 SOFIA_DIR = MODELS_DIR / "SOFIA"
+# 整曲 AI 音乐生成检测（独立第三视角，仅歌曲路径；与说话人/歌声深伪模型互补）
+AST_MUSIC_DIR = MODELS_DIR / "AI-Music-Detection-AST60s"
+
+# 整曲 AI 音乐生成视角的保守校准参数（1.5.0）
+# - 模型以 60 s 音频为训练输入，短片段补零到 60 s；<12 s 时长度不足，不参与也不进分。
+# - 权重 0.10、logit 调整上限 ±0.40：避免单个整曲模型压倒三个语音/歌声模型的逐窗证据。
+# - 模型在第三方 ArtifactBench 2026-09 上 F1 0.840、AI 召回 83.1%、真实音乐误报 28.9%，
+#   因此只能在 ≥70% 时作为支持 AI 的旁证、≤30% 时作为反向旁证，30–70% 视为不确定；
+#   本机回归：3 首真唱 0.0–0.3%，已确认 AI 整曲 97.7–100%；AI 翻唱/换声样本（ea22aced 94.77% AI 人声）仅 2.4%，
+#   说明它检测的是“整曲是否由 AI 生成音乐”，不是“人声是否 AI”，两者冲突时保留为“可能 AI 人声 + 人类伴奏”。
+MUSIC_GEN = {
+    "weight": 0.10,
+    "clip_lo": 0.01,
+    "clip_hi": 0.99,
+    "logit_cap": 0.40,
+    "min_duration_s": 12.0,
+    "ai_min": 0.70,
+    "real_max": 0.30,
+    "window_s": 60,
+    "hop_s": 30,
+}
 
 # 官方/作者给出的判决阈值（bona fide logit，越高越像真人）
 AASIST4_THRESHOLD = -0.8046875
@@ -152,6 +173,20 @@ MODEL_CARDS = {
         "paper": "arXiv:2110.13900",
         "role": "speaker",
         "role_label": "说话人一致性 · 拼接辅助取证",
+    },
+    "ast_music": {
+        "name": "AST-Music-60s",
+        "org": "AI-Music-Detection / SleepyJesse（Hugging Face）",
+        "release": "2024-12",
+        "params": "90.8 M",
+        "backbone": "Audio Spectrogram Transformer（AudioSet 预训练，60 s 整曲频谱图）",
+        "head": "二分类 [human, ai_generated]",
+        "training": "SleepyJesse/ai_music_large（约 1.36 万首 AI 生成 / 人类音乐；Suno、Udio 等）",
+        "benchmark": "第三方 ArtifactBench 2026-09：F1 0.840、AI 召回 83.1%、真实音乐误报 28.9%；本机 3 首真唱 0.0–0.3%、确认 AI 整曲 97.7–100%",
+        "license": "模型卡未声明许可证（基座 AST 为 BSD-3-Clause；再分发前需向作者确认）",
+        "paper": "Hugging Face model card（AI-Music-Detection/ai_music_detection_large_60s）",
+        "role": "music_gen",
+        "role_label": "整曲 AI 生成 · 音乐生成指纹（辅助）",
     },
 }
 

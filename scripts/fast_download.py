@@ -1,7 +1,7 @@
 """Fast multi-connection downloader for Hugging Face files via reachable mirrors.
 
 Usage: python scripts/fast_download.py [group ...]
-Groups: core, extra, singing, vision, all
+Groups: core, extra, vision, music, all
 """
 from __future__ import annotations
 
@@ -48,6 +48,10 @@ GROUPS = {
           "1_Pooling/config.json", "2_Normalize/config.json", "3_Dense/config.json", "3_Dense/model.safetensors"]),
         ("buildborderless/CommunityForensics-DeepfakeDet-ViT", "models/CommunityForensics-DeepfakeDet-ViT",
          ["config.json", "preprocessor_config.json", "model.safetensors"]),
+    ],
+    "music": [
+        ("AI-Music-Detection/ai_music_detection_large_60s", "models/AI-Music-Detection-AST60s",
+         ["config.json", "model.safetensors"]),
     ],
 }
 

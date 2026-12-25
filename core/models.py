@@ -5,6 +5,7 @@
 - Spectra-AASIST3（XLS-R 300M + KAN-AASIST）——独立骨干复核
 - AST-ASVspoof5（Audio Spectrogram Transformer）——频谱图架构第三意见
 - AST-AudioSet（MIT AST）——内容理解 / 语音 vs 歌声路由
+- AST-Music-60s（AI-Music-Detection）——整曲 AI 音乐生成检测（歌曲辅助视角）
 - WavLM-Base-Plus-SV——片段级说话人向量（一致性/拼接辅助取证）
 - SOFIA-RawNet2（可选，歌声专项）——见 singing.py
 """
@@ -28,6 +29,7 @@ from .config import (
     AASIST4_THRESHOLD,
     AASIST4_T,
     AST_SPOOF_DIR,
+    AST_MUSIC_DIR,
     AUDIOSET_DIR,
     ENCODER_MAX_SAMPLES,
     HOP_SECONDS,
@@ -141,6 +143,7 @@ class ModelManager:
             "audioset": has(AUDIOSET_DIR),
             "wavlm_sv": wavlm_ok(),
             "sofia": all((Path(__file__).resolve().parent.parent / "models" / "SOFIA" / fn).exists() for fn in ("sofia_rawnet.pt", "epoch_49.pth", "model.py", "model_config_RawNet.yaml")),
+            "ast_music": (AST_MUSIC_DIR / "model.safetensors").exists() and (AST_MUSIC_DIR / "config.json").exists() and (AST_MUSIC_DIR / "preprocessor_config.json").exists(),
         }
         return {
             "device": str(self.device),
@@ -344,6 +347,83 @@ class ModelManager:
             "music_max": round(music_max, 3),
             "speech_max": round(speech_max, 3),
             "top_tags": [{"label": l, "prob": round(p, 3)} for l, p in top],
+        }
+
+    # ------------------------------------------------------------------ #
+    # AST-Music-60s 整曲 AI 音乐生成检测
+    # ------------------------------------------------------------------ #
+    def _load_ast_music(self):
+        from transformers import ASTFeatureExtractor, ASTForAudioClassification
+        req = ("model.safetensors", "config.json")
+        missing = [fn for fn in req if not (AST_MUSIC_DIR / fn).exists()]
+        if missing:
+            raise FileNotFoundError(f"缺少 {AST_MUSIC_DIR} 下的 {', '.join(missing)}")
+        # 上游仓库未附带 preprocessor_config.json；缺失时按 60 s / 128 mel / 16 kHz 口径自动补全
+        pp = AST_MUSIC_DIR / "preprocessor_config.json"
+        if not pp.exists():
+            import json
+            pp.write_text(json.dumps({
+                "do_normalize": True, "feature_size": 1, "num_mel_bins": 128,
+                "max_length": 6000, "sampling_rate": 16000,
+                "mean": -4.2677393, "std": 4.5689974,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+        extractor = ASTFeatureExtractor.from_pretrained(str(AST_MUSIC_DIR), local_files_only=True)
+        model = ASTForAudioClassification.from_pretrained(str(AST_MUSIC_DIR), local_files_only=True).eval().to(self.device)
+        ai_idx = 1
+        for k, v in model.config.id2label.items():
+            if any(w in str(v).lower() for w in ("ai", "fake", "generated")):
+                ai_idx = int(k)
+        return {"model": model, "extractor": extractor, "ai_idx": ai_idx}
+
+    @torch.inference_mode()
+    def score_ast_music(self, audio16k: np.ndarray, max_chunks: int = 16) -> dict[str, Any]:
+        """整曲 AI 音乐生成检测：60 s 窗口、30 s 步长；不足 60 s 补零；超长最多均匀取 16 窗。
+
+        返回 song 级中位数概率与各分块得分。模型以整曲为输入（不是 4 s 人声窗口），
+        因此只在歌曲路径、时长 ≥12 s 时调用；不参与逐窗 4 s 时间轴。
+        """
+        t0 = time.time()
+        bundle = self._get("ast_music", self._load_ast_music)
+        model, extractor, ai_idx = bundle["model"], bundle["extractor"], bundle["ai_idx"]
+        # FFmpeg 以 f32le 管道输出时不做削波，AAC 等有损编码的过冲样本可超过 ±1.0；
+        # AST 的 log-Mel 归一化对输入幅度极敏感（实测同一 144228 片段 0.5% vs 97.7%）。
+        # 这里统一按 PCM 规范削波到 [-1, 1]，与离线 WAV/s16 评测口径保持一致。
+        y = np.clip(np.asarray(audio16k, dtype=np.float32), -1.0, 1.0)
+        win = 60 * SR
+        hop = 30 * SR
+        n = len(y)
+        if n <= win:
+            starts = [0]
+            segs = [np.pad(y, (0, win - n)) if n < win else y[:win]]
+        else:
+            starts = list(range(0, n - win + 1, hop))
+            last = n - win
+            if starts[-1] != last:
+                starts.append(last)
+            if len(starts) > max_chunks:
+                idx = np.linspace(0, len(starts) - 1, max_chunks).round().astype(int)
+                starts = sorted(set(int(starts[i]) for i in idx))
+            segs = [y[s:s + win] for s in starts]
+        chunks: list[dict[str, float]] = []
+        probs: list[float] = []
+        for s, seg in zip(starts, segs):
+            feats = extractor(seg, sampling_rate=SR, return_tensors="pt")
+            logits = model(input_values=feats["input_values"].to(self.device)).logits.float()
+            p = float(F.softmax(logits, dim=-1)[0, ai_idx].item())
+            probs.append(p)
+            chunks.append({"start": round(float(s) / SR, 2), "end": round(float(s + win) / SR, 2), "p_ai_pct": round(p * 100, 2)})
+        p_song = float(np.median(np.asarray(probs, dtype=np.float64)))
+        return {
+            "available": True,
+            "p_ai": round(p_song, 6),
+            "p_ai_pct": round(p_song * 100, 2),
+            "chunks": chunks,
+            "n_chunks": len(chunks),
+            "window_s": 60,
+            "hop_s": 30,
+            "duration_s": round(n / SR, 2),
+            "sampled": len(starts) >= max_chunks and n > win * max_chunks,
+            "seconds": round(time.time() - t0, 2),
         }
 
     # ------------------------------------------------------------------ #

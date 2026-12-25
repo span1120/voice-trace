@@ -15,6 +15,7 @@
 | AST-ASVspoof5 | 审计对照（默认不参与评分） | https://huggingface.co/MattyB95/AST-ASVspoof5-Synthetic-Voice-Detection | BSD-3-Clause（以模型卡为准） |
 | AST-AudioSet | 内容路由（语音/歌声/音乐） | https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593 | BSD-3-Clause（以模型卡为准） |
 | WavLM-Base-Plus-SV | 说话人一致性辅助取证 | https://huggingface.co/microsoft/wavlm-base-plus-sv | MIT |
+| AST-Music-60s（`ai_music_detection_large_60s`） | v1.5 整曲 AI 音乐生成检测（独立第三视角，10% 权重） | https://huggingface.co/AI-Music-Detection/ai_music_detection_large_60s | **模型卡未声明许可证**（基座 AST 为 BSD-3-Clause）；仅作本机研究/评估下载，再分发前需向作者确认 |
 
 ## 画面与声画模型
 
@@ -35,6 +36,6 @@
 
 ## 重要限制
 
-1. **非商业使用**：AASIST4 与 Spectra-AASIST3 权重明确为 CC BY-NC 4.0；SOFIA 为研究用途。若要把本项目用于收费检测、商业产品、带广告/付费墙的在线服务或企业生产环境，必须替换为可商用模型或取得上游作者授权。
+1. **非商业使用**：AASIST4 与 Spectra-AASIST3 权重明确为 CC BY-NC 4.0；SOFIA 为研究用途；AST-Music-60s 模型卡未声明许可证（再分发前需确认）。若要把本项目用于收费检测、商业产品、带广告/付费墙的在线服务或企业生产环境，必须替换为可商用模型或取得上游作者授权。
 2. **不包含用户数据**：`data/` 下的检测记录、上传视频和示例媒体不随仓库分发；仓库内文档中的实测数字来自开发时的小样本工程校准，不代表对所有数据的准确率承诺。
 3. **不是司法鉴定**：本工具输出的是统计性取证概率，不能单独作为法律、人事或处罚依据。

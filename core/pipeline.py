@@ -715,6 +715,40 @@ def _process_after_routing(
         if not model_outputs:
             model_errors.append("所有神经检测模型均未能完成推理，仅保留声学取证结果")
 
+    # ---------- 3a-2) 整曲 AI 音乐生成检测（独立第三视角，仅歌曲） ----------
+    music_gen: dict[str, Any] = {
+        "available": False, "applicable": False, "level": "na",
+        "reason": "非歌曲路径，不适用整曲 AI 音乐生成检测",
+    }
+    if content_type == "song":
+        try:
+            from .config import AST_MUSIC_DIR, MUSIC_GEN
+            mg_ready = ((AST_MUSIC_DIR / "model.safetensors").exists()
+                        and (AST_MUSIC_DIR / "config.json").exists())
+            audio_len_s = float(len(audio16k)) / float(SR)
+            min_dur = float(MUSIC_GEN.get("min_duration_s", 12.0))
+            if audio_len_s < min_dur:
+                music_gen = {
+                    "available": bool(mg_ready), "applicable": False, "level": "na",
+                    "reason": f"音频 {audio_len_s:.1f} s < {min_dur:.0f} s，整曲生成模型在短片段上易把真实音乐误判为 AI，故不参与校准",
+                }
+            elif not mg_ready:
+                music_gen = {"available": False, "applicable": False, "level": "na",
+                             "reason": f"缺少整曲 AI 音乐生成模型文件：{AST_MUSIC_DIR}"}
+                model_errors.append("整曲 AI 音乐生成检测: 模型文件缺失，未参与")
+            else:
+                emit({"type": "progress", "stage": "music_gen", "pct": 90,
+                      "label": "整曲 AI 音乐生成检测：AST-Music-60s 整曲频谱（独立第三视角）"})
+                music_gen = manager.score_ast_music(audio16k)
+                music_gen["model"] = "ast_music"
+                emit({"type": "progress", "stage": "music_gen", "pct": 91,
+                      "label": f"整曲 AI 音乐生成检测完成：P(AI 音乐) {music_gen.get('p_ai_pct', 50):.1f}% · {music_gen.get('n_chunks', 1)} 块"})
+        except Exception as e:  # noqa: BLE001
+            log.exception("ast music scoring failed")
+            music_gen = {"available": False, "applicable": False, "level": "na",
+                         "reason": f"整曲 AI 音乐生成检测失败：{type(e).__name__}: {e}"}
+            model_errors.append(f"整曲 AI 音乐生成检测: {type(e).__name__}: {e}")
+
     # ---------- 3b) 视频画面 AI 检测（仅视频容器） ----------
     if info.get("is_video") or info.get("has_video"):
         emit({"type": "progress", "stage": "visual", "pct": 90,
@@ -897,9 +931,10 @@ def _process_after_routing(
         "pitch": pitch,
         "visual": visual,
         "av_sync": av_sync,
+        "music_gen": music_gen,
     }
     emit({"type": "progress", "stage": "fuse", "pct": 97, "label": "融合对数几率、生成证据链"})
-    result = finalize_result(base, model_outputs, starts, content, quality, ordered, dual_view=dual_view)
+    result = finalize_result(base, model_outputs, starts, content, quality, ordered, dual_view=dual_view, music_gen=music_gen)
     result["spectrogram_url"] = f"/api/jobs/{job_id}/spectrogram.png" if spec_ok else None
     result["audio_url"] = f"/api/jobs/{job_id}/audio"
     result["elapsed_seconds"] = round(time.time() - t_start, 2)
@@ -979,6 +1014,8 @@ def finalize_quick_from_array(
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "visual": visual,
+        "music_gen": {"available": False, "applicable": False, "level": "na",
+                      "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},
         "av_sync": {
             "available": False, "applicable": False, "verdict": "not_applicable",
             "label": "不适用（实时麦克风）", "headline": "实时麦克风只有音频流，无声画一致性分析",

@@ -662,6 +662,8 @@ def _score_vowel(v: dict[str, Any], mismatch: float | None) -> tuple[float, str,
         return 28.0, f"元音开口度（F1）与口型开合中等正相关（ρ={rho:.2f}，p={p:.1e}，n={n}{mm}）", "real"
     if rho >= 0.10 and p < 0.05:
         return 40.0, f"元音开口度（F1）与口型开合弱正相关（ρ={rho:.2f}，p={p:.2g}，n={n}{mm}）", "neutral"
+    if rho <= -0.15 and p < 0.05:
+        return 62.0, f"元音开口度（F1）与口型开合显著负相关（ρ={rho:.2f}，p={p:.1e}，n={n}{mm}）", "ai"
     if rho < 0.10 and p > 0.10:
         return 64.0, f"元音开口度（F1）与口型开合无显著相关（ρ={rho:.2f}，p={p:.2g}，n={n}{mm}）", "ai"
     return 50.0, f"元音开口度与口型耦合不明确（ρ={rho:.2f}，p={p:.2g}，n={n}{mm}）", "neutral"

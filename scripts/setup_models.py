@@ -3,7 +3,7 @@
 用法：
     .venv\\Scripts\\python.exe scripts\\setup_models.py            # 下载缺失文件
     .venv\\Scripts\\python.exe scripts\\setup_models.py --check    # 只检查本机是否就绪
-    .venv\\Scripts\\python.exe scripts\\setup_models.py mediapipe  # 只处理指定分组（core/extra/vision/sofia/mediapipe）
+    .venv\\Scripts\\python.exe scripts\\setup_models.py mediapipe  # 只处理指定分组（core/extra/vision/music/sofia/mediapipe）
 
 说明：
 - 模型权重不随本仓库分发，全部从各自上游下载；请遵守 THIRD_PARTY_NOTICES.md 中的许可限制。
@@ -140,7 +140,7 @@ def mediapipe(check_only: bool) -> list[str]:
     return []
 
 
-ALL_GROUPS = ["core", "extra", "vision", "sofia", "mediapipe"]
+ALL_GROUPS = ["core", "extra", "vision", "music", "sofia", "mediapipe"]
 SELECTED: list[str] = ALL_GROUPS
 
 
@@ -151,7 +151,7 @@ def main() -> int:
     SELECTED = args or ALL_GROUPS
 
     missing: list[str] = []
-    missing += hf_models(check_only, [g for g in SELECTED if g in ("core", "extra", "vision")])
+    missing += hf_models(check_only, [g for g in SELECTED if g in ("core", "extra", "vision", "music")])
     missing += sofia(check_only)
     missing += mediapipe(check_only)
 

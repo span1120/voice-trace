@@ -32,12 +32,13 @@ const maxUploadMb = () => Number(state.publicConfig?.max_upload_mb) || 600;
 const micPrivacyHint = () => isPublicMode()
   ? '点击「开始实时检测」后请允许浏览器使用麦克风。音频会发送到本站 GPU 服务器实时分析，不会保存原始录音。'
   : '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
-const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2' };
+const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2', ast_music: 'AST-Music-60s' };
 const MODEL_DEFAULT_CARDS = {
   aasist4: { name: 'AASIST4', role_label: '主判别器 · 语音伪造检测', release: '2026-12', params: '581 M', backbone: 'W2V-BERT 2.0 + AASIST 图注意力', benchmark: '15 个公开测试集汇总 EER 4.05%', license: 'CC BY-NC 4.0' },
   spectra: { name: 'Spectra-AASIST3', role_label: '独立复核 · 不同骨干架构', release: '2026-12', params: '319 M', backbone: 'XLS-R 300M + KAN-AASIST', benchmark: '汇总 EER 7.70%', license: 'CC BY-NC 4.0' },
   ast_spoof: { name: 'AST-ASVspoof5', role_label: '候选淘汰 · 实测域外输出反转', release: '2024', params: '86 M', backbone: 'Audio Spectrogram Transformer', benchmark: '本地实测：AI 0.02% / 真人 99.99% Spoof，不参与评分', license: 'BSD-3-Clause' },
   sofia: { name: 'SOFIA-RawNet2', role_label: '歌声专项 · 合成歌曲人声', release: '2026-06', params: 'RawNet2 + 融合头', backbone: 'RawNet2 波形编码器', benchmark: 'MUSIC8K-O F1 82.5 / SONICS 56.5', license: '研究用途' },
+  ast_music: { name: 'AST-Music-60s', role_label: '整曲 AI 生成 · 音乐生成指纹（辅助）', release: '2026', params: '90.8 M', backbone: 'Audio Spectrogram Transformer · 60 s 窗口', benchmark: 'ArtifactBench 2026-09：F1 0.840 / AI 召回 83.1% / 真实音乐误报 28.9%', license: '模型卡未声明许可证（基座 AST 为 BSD-3-Clause；再分发前需向作者确认）' },
   audioset: { name: 'AST-AudioSet', role_label: '内容路由 · 语音/歌声/音乐', release: '2021', params: '87 M', backbone: 'Audio Spectrogram Transformer', benchmark: 'AudioSet mAP 0.485（不参与真伪打分）', license: 'BSD-3-Clause' },
   wavlm_sv: { name: 'WavLM-Base-Plus-SV', role_label: '说话人一致性 · 拼接辅助取证', release: '2022', params: '95 M', backbone: 'WavLM Base+ X-Vector', benchmark: '片段音色相似度，非真伪分类器', license: 'MIT' },
 };
@@ -1047,9 +1048,9 @@ function renderResult(r) {
     ['有效时长', `${Number(r.audio?.duration || 0).toFixed(1)}`, 's', ''],
     ['分析耗时', `${Number(r.elapsed_seconds || 0).toFixed(1)}`, 's · 本机 GPU', ''],
   ];
-  // 证据
-  const reasonsAi = (ex.for_ai || []).slice(0, 6);
-  const reasonsReal = (ex.for_real || []).slice(0, 6);
+  // 证据：后端按强度截取前 8 条，前端完整展示，避免新证据被旧的 6 条上限截掉
+  const reasonsAi = (ex.for_ai || []).slice(0, 8);
+  const reasonsReal = (ex.for_real || []).slice(0, 8);
   const reasonList = (list, emptyText) => list.length ? list.map((x, i) => `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p></div></div>`).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
   const limits = (ex.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
   // 维度卡
@@ -1129,6 +1130,25 @@ function renderResult(r) {
         }).join('')}
       </div>
       <p class="dv-foot">门槛 ${Number(dv.gate_threshold_pct || 55).toFixed(0)}%：两个视角融合都达到门槛 → 逐模型取较强 AI 证据（logit 包络）；仅人声轨 AASIST4 ≥70%、Spectra ≥65% 且逐窗覆盖 ≥75%/≥60%、人声融合 ≥75%、混音 ≥20% → 保留人声轨单视角判定；若 Spectra 未达 65% 但人声轨 AASIST4 ≥82%（≥80% 窗过半）、SOFIA 人声 ≥58%（≥60% 窗过半）且原始混音 SOFIA ≥52%、Spectra ≥45%、人声融合 ≥80%、混音 ≥45% → 「主模型+歌声专项一致」，按人声 75% / 混音 25% 保守折中；其余未达门槛情况按原始混音 65% / 分离人声 35% 保守折中（${(dvMode === 'conflict-consensus' || dvMode === 'singing-specialist-consensus') && dv.consensus_p_ai_pct != null ? `当前综合 ${Number(dv.consensus_p_ai_pct).toFixed(1)}%` : '避免把 Demucs 分离伪影当成 AI 证据'}）。模型权重：${Object.entries(dv.weights || {}).map(([k, w]) => `${esc(MODEL_SHORT[k] || k)} ${(Number(w) * 100).toFixed(0)}%`).join(' · ')}</p>
+    </div>` : '';
+
+  // 整曲 AI 音乐生成检测（AST-Music-60s）
+  const mg = r.music_gen || {};
+  const mgPct = (mg.p_ai_pct != null) ? Number(mg.p_ai_pct) : null;
+  const mgTone = !mg.applicable ? 'neutral' : (mg.level === 'ai' ? 'ai' : (mg.level === 'real' ? 'real' : 'neutral'));
+  const mgChip = !mg.applicable ? '未参与校准' : (mg.level === 'ai' ? '整曲偏向 AI 生成' : (mg.level === 'real' ? '整曲偏向人类制作' : '整曲指纹不明确'));
+  const mgChunks = (mg.chunks || []).map((c) => `<div class="mg-chunk" title="${Number(c.start).toFixed(0)}–${Number(c.end).toFixed(0)} s：${Number(c.p_ai_pct).toFixed(1)}%"><i style="height:${clamp(Number(c.p_ai_pct), 3, 100)}%"></i><span>${Number(c.start).toFixed(0)}s</span></div>`).join('');
+  const musicGenPanel = (content.content_type === 'song' && mg && (mg.applicable || mg.reason)) ? `
+    <div class="panel panel-pad dv-panel reveal">
+      <div class="dv-head"><h3>${icon('harmony', 17)} 整曲 AI 音乐生成视角：AST-Music-60s（独立第三视角）</h3><span class="chip ${mgTone}">${mgChip}</span></div>
+      ${mg.applicable ? `
+      <div class="mg-layout">
+        <div class="mg-score"><div class="mg-score-num">${mgPct == null ? '—' : mgPct.toFixed(1)}<small>%</small></div><div class="mg-score-label">P(整曲为 AI 生成音乐)</div><div class="mg-meta">${esc(mg.model || 'ast_music')} · ${mg.n_chunks || 0} 个 60 s 窗${mg.sampled ? '（长音频均匀抽样）' : '（全部窗）'} · ${Number(mg.duration_s || 0).toFixed(1)} s · ${Number(mg.seconds || 0).toFixed(2)} s</div></div>
+        <div class="mg-bars">${mgChunks || '<span class="muted">无分块数据</span>'}</div>
+      </div>
+      <p class="dv-note">模型直接看 60 s 整段混音的梅尔频谱，判断它是否带有生成式音乐模型（Suno/Udio 等）的整体编曲与混音指纹；它只看整曲，不单独识别人声。以 10% 权重、±0.40 logit 上限参与校准。</p>
+      <p class="dv-foot">读法：整曲高分且人声模型也高分 → 互相印证；整曲低分但人声模型高分 → 可能为「AI 歌声翻唱/换声 + 人类伴奏或分离残留」，此时不能把整曲低分当作真实演唱的反证。第三方 ArtifactBench 2026-09 的真实音乐误报率为 28.9%，所以它只做辅助校准，不单独定罪。</p>
+      ` : `<p class="dv-note">${esc(mg.reason || '本次未参与整曲检测。')}</p>`}
     </div>` : '';
 
   // 元数据
@@ -1256,7 +1276,8 @@ function renderResult(r) {
   const avEx = av.explanations || {};
   const avTone = ['inconsistent', 'inconsistent_suspected'].includes(av.verdict) ? 'ai' : (['consistent', 'likely_consistent'].includes(av.verdict) ? 'real' : 'neutral');
   const avFusion = av.fusion || {};
-  const avDeltaPct = (avFusion.p_after_av_pct != null && avFusion.p_audio_only_pct != null) ? (Number(avFusion.p_after_av_pct) - Number(avFusion.p_audio_only_pct)) : 0;
+  const avPrePct = avFusion.p_before_av_pct != null ? Number(avFusion.p_before_av_pct) : avBasePct;
+  const avDeltaPct = (avFusion.p_after_av_pct != null && avPrePct != null) ? (Number(avFusion.p_after_av_pct) - Number(avPrePct)) : 0;
   const avReasonsFor = (avEx.for_ai || []).slice(0, 6);
   const avReasonsAgainst = (avEx.for_real || []).slice(0, 6);
   const avComponentsHtml = (av.components || []).map((c) => {
@@ -1265,9 +1286,12 @@ function renderResult(r) {
   }).join('');
   const avMetricsHtml = (av.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
   const avBreathRows = (av.breath?.events || []).map((e, i) => `<tr><td class="idx">${String(i + 1).padStart(2, '0')}</td><td>${Number(e.time || 0).toFixed(2)} s</td><td>${Number(e.duration || 0).toFixed(2)} s</td><td>${Number(e.mean_db || 0).toFixed(1)} dB</td><td>${Number(e.flatness || 0).toFixed(2)}</td><td>${Number(e.centroid_hz || 0).toFixed(0)} Hz</td></tr>`).join('');
+  const avBasePct = avFusion.p_after_music_pct != null ? avFusion.p_after_music_pct : avFusion.p_audio_only_pct;
+  const avMusicPrefix = (avFusion.p_after_music_pct != null && avFusion.p_audio_only_pct != null && Math.abs(Number(avFusion.p_after_music_pct) - Number(avFusion.p_audio_only_pct)) >= 0.05)
+    ? `（纯音频 ${Number(avFusion.p_audio_only_pct).toFixed(1)}% → 整曲校准 ${Number(avFusion.p_after_music_pct).toFixed(1)}%）` : '';
   const avFusionLine = avFusion.applied
-    ? `综合 AI 概率由音频原分 <b>${Number(avFusion.p_audio_only_pct).toFixed(1)}%</b> 经声画证据保守调整 <b>${avDeltaPct >= 0 ? '+' : ''}${avDeltaPct.toFixed(1)} 个百分点</b>（logit ${Number(avFusion.logit_delta) >= 0 ? '+' : ''}${Number(avFusion.logit_delta).toFixed(3)}）→ <b>${Number(avFusion.p_after_av_pct).toFixed(1)}%</b>`
-    : `声画证据本次<b>未调整综合分</b>（音频原分 ${avFusion.p_audio_only_pct != null ? Number(avFusion.p_audio_only_pct).toFixed(1) + '%' : '—'}；声画指数需偏离 50 超过 6 分且置信度 ≥45 才触发，上限 ±0.40 logit）`;
+    ? `综合 AI 概率由<b>整曲校准后 ${Number(avBasePct).toFixed(1)}%</b>${avMusicPrefix} 经声画证据保守调整 <b>${avDeltaPct >= 0 ? '+' : ''}${avDeltaPct.toFixed(1)} 个百分点</b>（logit ${Number(avFusion.logit_delta) >= 0 ? '+' : ''}${Number(avFusion.logit_delta).toFixed(3)}）→ <b>${Number(avFusion.p_after_av_pct).toFixed(1)}%</b>`
+    : `声画证据本次<b>未调整综合分</b>（整曲校准后 ${avBasePct != null ? Number(avBasePct).toFixed(1) + '%' : '—'}${avMusicPrefix}；声画指数需偏离 50 超过 6 分且置信度 ≥45 才触发，上限 ±0.40 logit）`;
   const avQuality = av.quality || {};
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
@@ -1314,7 +1338,7 @@ function renderResult(r) {
   if (pitch.available) chips.push(`<span class="chip ${pTone}">修音 ${pScore == null ? '—' : pScore.toFixed(0)} / 100 · ${esc(pitch.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
-  if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：音频原分 ${Number(sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
+  if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
   if (sc.conflict) chips.push(`<span class="chip neutral">模型意见分歧</span>`);
   if (r.sampled_windows) chips.push(`<span class="chip">长音频均匀抽样窗口</span>`);
@@ -1437,6 +1461,7 @@ function renderResult(r) {
 
   <div class="section-head"><div><div class="eyebrow">MULTI-MODEL VERDICTS</div><h2>多模型独立判决：它们各自看到了什么</h2><p>每个模型看同一批 4.04 秒窗口，但骨干网络与归纳偏置不同：W2V-BERT 2.0 + 图注意力 vs XLS-R 300M + KAN-AASIST（歌曲再叠加 RawNet2 专家）。分数越一致，结论越稳；分歧大时置信度自动下降。</p></div></div>
   ${dualViewPanel}
+  ${musicGenPanel}
   <section class="models-grid reveal">${modelCardsHtml}</section>
 
   <div class="section-head"><div><div class="eyebrow">FORENSIC DIMENSIONS</div><h2>多维声学与声画取证：把「为什么」拆到技术层面</h2><p>每一维给出 0–100 的 AI/异常倾向（50 为中性）、实测指标、科学原理与局限。声学五维用于解释和交叉验证，不直接改写神经模型给出的 P(AI)；有可见人脸的视频额外计算声画跨模态一致性，高置信时对综合分做上限 ±0.40 logit 的保守调整。</p></div></div>
@@ -1488,7 +1513,7 @@ function initResultInteractions(r, ctx) {
     if (vv.available) extra.push(`画面 AI 概率：${Number(vv.p_ai).toFixed(1)}%（${vv.label || ''}）`);
     if (av.available && av.applicable) {
       extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
-      if (sc.av_adjustment?.applied) extra.push(`声画调整：音频原分 ${Number(sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
+      if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
