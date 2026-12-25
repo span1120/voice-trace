@@ -238,7 +238,7 @@ function dropzoneIdleHtml() {
       <div class="drop-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     </div>
     <div class="drop-title">拖入音频 / 视频，或 <span>点击选择文件</span></div>
-    <p class="drop-sub">只要文件里有声音就能检测：语音、歌曲、访谈、短视频、会议录像、直播回放……视频除了音轨，还会逐帧做画面 AI 生成检测；人声另加修音（Auto-Tune / 音高校正）痕迹检测。</p>
+    <p class="drop-sub">只要文件里有声音就能检测：语音、歌曲、访谈、短视频、会议录像、直播回放……视频除了音轨，还会逐帧做画面 AI 生成检测；人声另加修音（Auto-Tune / 音高校正）痕迹检测与人声生理约束筛查（跨音区音色统一度、音高—力量耦合、换气/气口）。</p>
     <div class="drop-formats"><span class="fmt">WAV</span><span class="fmt">MP3</span><span class="fmt">FLAC</span><span class="fmt">M4A</span><span class="fmt">AAC</span><span class="fmt">OGG</span><span class="fmt">OPUS</span><span class="fmt">WMA</span><span class="fmt">MP4</span><span class="fmt">MKV</span><span class="fmt">MOV</span><span class="fmt">WEBM</span><span class="fmt">AVI</span><span class="fmt">任意音轨</span></div>`;
 }
 function dropzoneFileHtml(f) {
@@ -266,7 +266,7 @@ function renderHome() {
   <section class="hero reveal">
     <div class="eyebrow">VOICE FORENSICS LAB · v1.4</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
-    <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1 与基频，判断是「声音牵动表情」还是「表演对口型」）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
+    <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
@@ -325,7 +325,7 @@ function renderHome() {
       ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
-      ['05', '多维取证 + 修音', '六维声学取证 + F0 音高轨迹、半音量化、平台与阶梯瞬跳'],
+      ['05', '多维取证 + 修音 + 生理约束', '六维声学取证 + F0 音高轨迹、半音量化、平台与阶梯瞬跳 + 跨音区音色/音高—力量/无气口筛查'],
       ['06', '声画一致性', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
@@ -1223,6 +1223,39 @@ function renderResult(r) {
     </div>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 修音检测的局限与复核建议</h3><ul>${(pEx.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
 
+  // ===== 人声生理约束筛查（跨音区音色统一度 / 音高—力量耦合 / 换气气口） =====
+  const ph = r.physiology || {};
+  const phTone = ph.verdict === 'suspicious' ? 'ai' : 'neutral';
+  const phAvail = !!(ph.available && ph.applicable);
+  const phComponentsHtml = (ph.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    const lvl = c.level === 'ai' ? 'ai' : (c.level === 'real' ? 'real' : 'neutral');
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}% · 贡献 ${Number(c.weighted || 0).toFixed(1)} 分</small></b><span>${scv.toFixed(0)}<small> / 100 异常倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const phMetricsHtml = (ph.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const phExpAi = (ph.explanations?.for_ai || []).slice(0, 4);
+  const phExpList = reasonList(phExpAi, '未达到生理约束异常阈值。这只能说明「没有检出明显的跨音区统一/力量解耦/缺气口异常」，不能反推为真人演唱。');
+  const physiologyBlock = phAvail ? `
+    <div class="section-head"><div><div class="eyebrow">VOCAL PHYSIOLOGY · BIO-MECHANICAL SCREENING</div><h2>人声生理约束筛查：人类唱不出来的“太统一、没变化、不换气”</h2><p>从分离人声轨提取与修音检测同一套 F0 / 响度 / 浊音帧（前 60 s），检查三件真人演唱难以完全违背的生理规律：① 跨音区音色是否统一到不像换声；② 音高变化是否带来应有的力量/明亮度变化；③ 长乐句之间是否有换气或气口。只作为可解释旁证，<b>不直接改写综合概率</b>，也绝不单独定性。</p></div><div class="sh-side"><span class="chip ${phTone}">${esc(ph.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${phTone}">
+          <div class="pv-score-k">生理约束异常指数</div>
+          <div class="pv-score-big"><b>${Number(ph.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥62 存在疑点 · ≥53 弱疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${ph.source === 'vocals' ? '基于分离人声轨' : '基于混音音轨'}</span><span class="chip">有效浊音 ${Number(ph.metrics?.analysis_seconds || 0).toFixed(1)} s</span><span class="chip neutral">不直接参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(ph.headline || '')}</div>
+          <p class="dim-summary">${esc(ph.summary || '')}</p>
+          <div class="pv-components">${phComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${phMetricsHtml}</section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('alert', 16)} 本次达到阈值的人声生理线索</h3>${phExpList}</section>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 生理约束筛查的局限与复核建议</h3><ul>${(ph.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -1276,6 +1309,7 @@ function renderResult(r) {
   const avEx = av.explanations || {};
   const avTone = ['inconsistent', 'inconsistent_suspected'].includes(av.verdict) ? 'ai' : (['consistent', 'likely_consistent'].includes(av.verdict) ? 'real' : 'neutral');
   const avFusion = av.fusion || {};
+  const avBasePct = avFusion.p_after_music_pct != null ? avFusion.p_after_music_pct : avFusion.p_audio_only_pct;
   const avPrePct = avFusion.p_before_av_pct != null ? Number(avFusion.p_before_av_pct) : avBasePct;
   const avDeltaPct = (avFusion.p_after_av_pct != null && avPrePct != null) ? (Number(avFusion.p_after_av_pct) - Number(avPrePct)) : 0;
   const avReasonsFor = (avEx.for_ai || []).slice(0, 6);
@@ -1286,7 +1320,6 @@ function renderResult(r) {
   }).join('');
   const avMetricsHtml = (av.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
   const avBreathRows = (av.breath?.events || []).map((e, i) => `<tr><td class="idx">${String(i + 1).padStart(2, '0')}</td><td>${Number(e.time || 0).toFixed(2)} s</td><td>${Number(e.duration || 0).toFixed(2)} s</td><td>${Number(e.mean_db || 0).toFixed(1)} dB</td><td>${Number(e.flatness || 0).toFixed(2)}</td><td>${Number(e.centroid_hz || 0).toFixed(0)} Hz</td></tr>`).join('');
-  const avBasePct = avFusion.p_after_music_pct != null ? avFusion.p_after_music_pct : avFusion.p_audio_only_pct;
   const avMusicPrefix = (avFusion.p_after_music_pct != null && avFusion.p_audio_only_pct != null && Math.abs(Number(avFusion.p_after_music_pct) - Number(avFusion.p_audio_only_pct)) >= 0.05)
     ? `（纯音频 ${Number(avFusion.p_audio_only_pct).toFixed(1)}% → 整曲校准 ${Number(avFusion.p_after_music_pct).toFixed(1)}%）` : '';
   const avFusionLine = avFusion.applied
@@ -1336,6 +1369,7 @@ function renderResult(r) {
   if (noVoice) chips.push(`<span class="chip neutral">纯音乐 / 非人声</span>`);
   if (isVideo) chips.push(`<span class="chip blue">视频 · 音轨 + 逐帧画面</span>`);
   if (pitch.available) chips.push(`<span class="chip ${pTone}">修音 ${pScore == null ? '—' : pScore.toFixed(0)} / 100 · ${esc(pitch.label || '')}</span>`);
+  if (ph.available && ph.applicable) chips.push(`<span class="chip ${phTone}">生理约束 ${Number(ph.score || 0).toFixed(0)} / 100 · ${esc(ph.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
@@ -1455,6 +1489,8 @@ function renderResult(r) {
 
   ${pitchBlock}
 
+  ${physiologyBlock}
+
   ${visualBlock}
 
   ${avBlock}
@@ -1507,9 +1543,10 @@ function initResultInteractions(r, ctx) {
   const btnCopy = $('#btnCopy');
   if (btnCopy) btnCopy.addEventListener('click', async () => {
     const v = r.verdict || {}, sc = r.score || {};
-    const p = r.pitch || {}, vv = r.visual || {}, av = r.av_sync || {};
+    const p = r.pitch || {}, vv = r.visual || {}, av = r.av_sync || {}, ph = r.physiology || {};
     const extra = [];
     if (p.available) extra.push(`修音痕迹指数：${p.score} / 100（${p.label || ''}）`);
+    if (ph.available && ph.applicable) extra.push(`人声生理约束指数：${Number(ph.score || 0).toFixed(0)} / 100（${ph.label || ''}；跨音区音色/音高—力量/气口，仅旁证，不改分）`);
     if (vv.available) extra.push(`画面 AI 概率：${Number(vv.p_ai).toFixed(1)}%（${vv.label || ''}）`);
     if (av.available && av.applicable) {
       extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
@@ -2168,6 +2205,7 @@ function renderTech() {
       ['wave', '滑窗切分', '4.04 s 窗 · 1 s 步长'],
       ['cpu', '双旗舰独立推理', 'AASIST4 / Spectra（+ SOFIA）'],
       ['sliders', '修音检测', 'CREPE F0 · 半音量化 · 瞬跳'],
+      ['target', '人声生理约束', '跨音区音色 · 力量 · 气口'],
       ['layers', '六维声学取证', '物理痕迹与来源线索'],
       ['visual', '声画一致性', '口型 · 元音 F1 · 表情时序'],
       ['target', '画面 AI 检测', 'Smaug + CF + 人脸复核'],
@@ -2196,8 +2234,8 @@ function renderTech() {
       <p style="margin-top:10px"><b>2）窗口聚合与多模型融合。</b>每个模型先对窗口概率取对数几率均值；融合时按权重加权对数几率，再做 sigmoid：</p>
       <div class="formula-hero">L = <b>Σ<sub>m</sub> w<sub>m</sub> · logit(p<sub>m</sub>)</b> · P(AI)=σ(L)<br>语音：AASIST4 0.72 / Spectra 0.28<br>歌曲：AASIST4 0.52 / Spectra 0.33 / SOFIA 0.15（缺失模型时按剩余权重自动归一化）</div>
       <p style="margin-top:10px"><b>2b）歌曲双视角交叉取证（v1.2 引入，v1.3 加入冲突仲裁，v1.4.1 校准单视角阈值）。</b>歌曲先跑 Demucs 分离人声，但分离会引入伪影，也可能削弱某些模型对歌声伪造的敏感度；原始混音又会被伴奏掩蔽。因此对同一段音频分别跑两个视角：<b>分离人声轨</b>与<b>原始混音</b>，各自独立算一次融合 P(AI)。<b>① 包络合并：</b>两个视角的融合概率<b>都 ≥55%</b> 时，对每个模型逐窗取更强的 AI 证据（AASIST4 / Spectra 取较低的 bona fide logit 窗口，SOFIA 取较高的合成 log-odds 窗口）再按权重重算，作为证据上界。<b>② 单视角一致：</b>未同时过门槛，但人声轨上 AASIST4 ≥70%、Spectra ≥65%，且逐窗覆盖（高于 50% 的窗口占比）AASIST4 ≥75%、Spectra ≥60%，人声融合 ≥75% 且混音 ≥20% 时，保留人声轨结果（典型是 AI 人声叠真实伴奏，混音被稀释）。<b>③ 冲突折中：</b>其余未过门槛的情况不做单视角定罪，按<b>原始混音 65% / 分离人声 35%</b> 的保守权重对逐窗 logit 加权折中——混音未经分离、没有 Demucs 伪影，避免把分离伪影或语音模型的歌声域偏移误判成 AI。同时：Demucs 随机平移固定种子；元数据 AI 工具关键词改为只匹配标签「值」与文件名的 ASCII 整词（修复 description→descript、audio→udio 子串误报）；12/16 kHz 高频截止若与低码率 AAC/MP3 的原生低通一致则按中性编码因素处理，不再列为 AI 证据；局部高疑区间只在整体 P(AI)≥55% 时才生成。</p>
-      <p style="margin-top:10px"><b>2c）声画跨模态一致性（v1.4 引入）。</b>有可见人脸的视频额外计算 0–100 的<b>声画不一致指数</b>（0=高度一致，100=明显脱节），由四项加权：<b>① 音节级口型—能量同步（35%）：</b>口型开合与人声 RMS/onset 做 1.5–6 Hz 带通，在 ±350 ms 内找正相关峰值，并用 120 次 2–6 s 循环移位替代检验给出 p 值；<b>② 零延迟口型—音量关系（20%）：</b>正常演唱中音量增大应伴随口型张开，负相关提示脱节；<b>③ 元音开口度—口型匹配（30%）：</b>浊音帧 12 阶 LPC 估计 F1，与口型开合做 Spearman 相关；开口元音 F1 高、闭口元音 F1 低，口型应由元音驱动；<b>④ 表情/动作提前量（15%）：</b>眉眼-音高、眼裂-音高、唇宽-F2、口型-音量四对特征中，若 ≥2 项视觉显著领先 ≥250 ms，更像看节拍预判的表演而非声音牵动表情。气口、头部动作、噪声底与动态范围仅作描述不计分。</p>
-      <div class="formula-hero">S<sub>AV</sub> = 0.35·S<sub>音节同步</sub> + 0.20·S<sub>零延迟</sub> + 0.30·S<sub>元音</sub> + 0.15·S<sub>提前量</sub><br>logit(P<sub>最终</sub>) = logit(P<sub>音频</sub>) + clip(0.35·logit(S<sub>AV</sub>/100), ±0.40) · 1[|S<sub>AV</sub>−50|&gt;6 ∧ 置信度≥45]</div>
+      <p style="margin-top:10px"><b>2c）声画跨模态一致性（v1.4 引入，v1.6 扩充为五项）。</b>有可见人脸的视频额外计算 0–100 的<b>声画不一致指数</b>（0=高度一致，100=明显脱节），由五项加权：<b>① 音节级口型—能量同步（30%）：</b>口型开合与人声 RMS/onset 做 1.5–6 Hz 带通，在 ±350 ms 内找正相关峰值，并用 120 次 2–6 s 循环移位替代检验给出 p 值；<b>② 零延迟口型—音量关系（17%）：</b>正常演唱中音量增大应伴随口型张开，负相关提示脱节；<b>③ 元音开口度—口型匹配（25%）：</b>浊音帧 12 阶 LPC 估计 F1，与口型开合做 Spearman 相关；开口元音 F1 高、闭口元音 F1 低，口型应由元音驱动；<b>④ 音高—表情/口型耦合（15%，v1.6 新增）：</b>在 4 Hz 时间线上计算口型/抬眉/眼裂与 F0 的 Spearman 相关，并对照它们与音量的相关；人类唱高音通常需要更强气息支撑与面中部/眉眼参与，若音越高口型反而收小、眉眼反而放松，而口型/眉眼却显著跟随响度变化，更像「跟着音量表演」而非声音牵动的真实演唱；<b>⑤ 表情/动作提前量（13%）：</b>眉眼-音高、眼裂-音高、唇宽-F2、口型-音量四对特征中，若 ≥2 项视觉显著领先 ≥250 ms，更像看节拍预判的表演而非声音牵动表情。气口、头部动作、噪声底与动态范围仅作描述不计分。</p>
+      <div class="formula-hero">S<sub>AV</sub> = 0.30·S<sub>音节同步</sub> + 0.17·S<sub>零延迟</sub> + 0.25·S<sub>元音</sub> + 0.15·S<sub>音高表情</sub> + 0.13·S<sub>提前量</sub><br>logit(P<sub>最终</sub>) = logit(P<sub>音频</sub>) + clip(0.35·logit(S<sub>AV</sub>/100), ±0.40) · 1[|S<sub>AV</sub>−50|&gt;6 ∧ 置信度≥45]</div>
       <p style="margin-top:8px">声画指数档位：≤32 声画高度一致 · 33–44 基本一致 · 45–55 证据混合 · 56–67 不一致疑点 · ≥68 明显脱节。硬门槛：人脸覆盖 ≥35%、有效帧 ≥30、人脸宽度中位 ≥44 px，否则返回「不适用」且不改分。音频原分始终保留在 <span class="mono">p_ai_audio_only</span>，报告同时显示「音频原分 → 声画调整后」。</p>
       <p style="margin-top:8px">离线文件采用 <b>4.04 s 窗、1 s 步长</b>（相邻窗重叠约 75%），每个时间点被多个窗口覆盖，降低单窗边界效应并提升局部定位粒度。结果页「决策明细」还会给出：① 留一模型敏感度——去掉任一模型后其余模型按归一化权重重算的 P(AI)，用来判断结论是否被单一模型绑架；② 窗口 logit 的均值、标准差与正态波动带（高度重叠窗不独立，仅作描述性离散度，不当作严格置信区间）；③ 置信度逐项拆解与频谱候选频点扫描表。</p>
       <p style="margin-top:10px"><b>3）置信度不是概率。</b>置信度由四项构成：<b>方向一致度</b> agree = mean σ(sign(L)·logit(p<sub>i</sub>))（所有模型都朝同一方向且越自信越高；意见相反时被拉低）、判决边际 |P−50%|、素材质量（时长/信噪/有效发声/有损编码）与域外惩罚（歌曲、缺 SOFIA、短音频）。因此会出现「P(AI)=99% 但 Spectra 指向真实 → 置信度被拉到中/高之间」的情况，我们不会把模型分歧藏起来。</p>
@@ -2212,17 +2250,28 @@ function renderTech() {
     </section>
   </div>
 
-  <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL</div><h2>声画跨模态一致性：声音是否牵动了表情与口型</h2><p>真实演唱时，声带驱动的音节能量、元音开口度与基频会带动口型、唇形、眉眼和头部动作；对口型/表演式假唱则常表现为同步弱、零延迟反向、表情先于声音、元音开口与口型不匹配。以下为四项评分、档位与本机实测。</p></div></div>
+  <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL</div><h2>声画跨模态一致性：声音是否牵动了表情与口型</h2><p>真实演唱时，声带驱动的音节能量、元音开口度与基频会带动口型、唇形、眉眼和头部动作；对口型/表演式假唱则常表现为同步弱、零延迟反向、表情先于声音、元音开口与口型不匹配。以下为五项评分、档位与本机实测。</p></div></div>
   <section class="panel panel-pad reveal" style="overflow-x:auto">
     <table class="tech-table"><thead><tr><th style="min-width:130px">分项（权重）</th><th>怎么测</th><th>科学依据</th><th>什么时候会失灵</th><th style="width:96px">分值含义</th></tr></thead><tbody>
-      <tr><td><b>① 音节级口型—能量同步（35%）</b></td><td>MediaPipe Face Landmarker 以 15 fps 追踪 478 点，取 inner-lip gap、外唇面积、口宽合成口型开合；与人声 RMS / onset 包络做 1.5–6 Hz 带通后，±350 ms 搜索正相关峰值；120 次 2–6 s 循环移位替代检验给 p 值。</td><td>说/唱的音节重音由呼吸—声带—构音器官协同产生，口型开合应在 0–150 ms 内随能量增大；r 接近 0 或视觉大幅领先说明动作不是由这段声音驱动的。</td><td>手持麦遮挡口周、侧脸、低分辨率、快歌/说唱口型密集、慢歌口型幅度小；整体音画偏移（转码/蓝牙延迟）会造成统一滞后或领先，需结合各项延迟一起看。</td><td>r≥0.30 且延迟合理 →16 分；0.20–0.30 →28；0.12–0.20 →42；&lt;0.08 →68；大幅错位 →64</td></tr>
-      <tr><td><b>② 零延迟口型—音量关系（20%）</b></td><td>不做时间偏移时，口型开合与平滑人声 RMS 的相关系数 r0；同时报告最佳绝对相关及其延迟。</td><td>正常演唱中唱得越响，口型张开越大，r0 应为正；r0≤−0.12（声音变大反而闭口）与声音驱动口型矛盾，只在无法用整体偏移解释时指向声画不同源。</td><td>麦克风在嘴前遮挡下，张嘴可能被麦头遮住关键点造成假负相关；镜头晃动、头低位也会影响。</td><td>r0≤−0.12 →78；0.15–0.30 →34；≥0.30 →20；其余中性</td></tr>
-      <tr><td><b>③ 元音开口度—口型匹配（30%）</b></td><td>浊音帧（CREPE 周期性 ≥0.35）上用 12 阶 LPC（预加重 0.97、Hamming 400 点、Levinson–Durbin + 求根）估第一共振峰 F1；与口型开合 gap 做 Spearman 相关，并统计 F1 与 gap 三分位交叉的极端不匹配帧占比。</td><td>开口元音（a、等）F1 高，需要下颌张开；闭口元音（i、u）F1 低，需要收口。若口型与 F1 无显著相关，说明画面口型不是由这段声音的元音驱动的。</td><td>分离人声轨的 LPC 共振峰在强混响/和声/气声下会偏移；美颜瘦脸、俯仰角改变唇部像素比例；口型被麦克风遮住。</td><td>ρ≥0.35 且 p&lt;0.01 →16；ρ≥0.20 且 p&lt;0.05 →28；ρ≥0.10 →40；ρ&lt;0.10 且 p&gt;0.10 →64</td></tr>
-      <tr><td><b>④ 表情/动作提前量（15%）</b></td><td>眉眼-音高（brow raise vs MIDI）、眼裂-音高（−eye vs MIDI）、唇宽-F2、口型-音量四对特征，在 ±500 ms 内找正相关峰值；只有正向 r≥0.15 且视觉领先 ≥250 ms 才计票。</td><td>真实演唱中表情由正在发出的声音带动，允许 0–200 ms 神经/肌肉延迟；若多项表情/唇形系统性提前于声音，更像看着节拍「预判/表演」。</td><td>整体音画偏移可伪造统一提前；夸张表演、舞台习惯；仅有 1 票时只作弱旁证（60 分），不计入维度 level 的 AI 判定。</td><td>≥2 票 →76；1 票 →60；有数据但 0 票 →46</td></tr>
+      <tr><td><b>① 音节级口型—能量同步（30%）</b></td><td>MediaPipe Face Landmarker 以 15 fps 追踪 478 点，取 inner-lip gap、外唇面积、口宽合成口型开合；与人声 RMS / onset 包络做 1.5–6 Hz 带通后，±350 ms 搜索正相关峰值；120 次 2–6 s 循环移位替代检验给 p 值。</td><td>说/唱的音节重音由呼吸—声带—构音器官协同产生，口型开合应在 0–150 ms 内随能量增大；r 接近 0 或视觉大幅领先说明动作不是由这段声音驱动的。</td><td>手持麦遮挡口周、侧脸、低分辨率、快歌/说唱口型密集、慢歌口型幅度小；整体音画偏移（转码/蓝牙延迟）会造成统一滞后或领先，需结合各项延迟一起看。</td><td>r≥0.30 且延迟合理 →16 分；0.20–0.30 →28；0.12–0.20 →42；&lt;0.08 →68；大幅错位 →64</td></tr>
+      <tr><td><b>② 零延迟口型—音量关系（17%）</b></td><td>不做时间偏移时，口型开合与平滑人声 RMS 的相关系数 r0；同时报告最佳绝对相关及其延迟。</td><td>正常演唱中唱得越响，口型张开越大，r0 应为正；r0≤−0.12（声音变大反而闭口）与声音驱动口型矛盾，只在无法用整体偏移解释时指向声画不同源。</td><td>麦克风在嘴前遮挡下，张嘴可能被麦头遮住关键点造成假负相关；镜头晃动、头低位也会影响。</td><td>r0≤−0.12 →78；0.15–0.30 →34；≥0.30 →20；其余中性</td></tr>
+      <tr><td><b>③ 元音开口度—口型匹配（25%）</b></td><td>浊音帧（CREPE 周期性 ≥0.35）上用 12 阶 LPC（预加重 0.97、Hamming 400 点、Levinson–Durbin + 求根）估第一共振峰 F1；与口型开合 gap 做 Spearman 相关，并统计 F1 与 gap 三分位交叉的极端不匹配帧占比。</td><td>开口元音（a、等）F1 高，需要下颌张开；闭口元音（i、u）F1 低，需要收口。若口型与 F1 无显著相关，说明画面口型不是由这段声音的元音驱动的。</td><td>分离人声轨的 LPC 共振峰在强混响/和声/气声下会偏移；美颜瘦脸、俯仰角改变唇部像素比例；口型被麦克风遮住。</td><td>ρ≥0.35 且 p&lt;0.01 →16；ρ≥0.20 且 p&lt;0.05 →28；ρ≥0.10 →40；ρ&lt;0.10 且 p&gt;0.10 →64</td></tr>
+      <tr><td><b>④ 音高—表情/口型耦合（15%，v1.6）</b></td><td>把声画时间线降到 4 Hz，计算口型开合—音高、抬眉—音高、眼裂—音高、口型—音量、抬眉—音量五组 Spearman 相关（n≥25，p&lt;0.05 才计入）。口型—音高显著负相关（≤−0.10 起）和/或抬眉—音高显著负相关时加分；若同时口型/抬眉显著跟随音量且 ρ≥0.30/0.45 再加分。</td><td>真唱歌高音时往往需要更强声门下压、声带拉长与面中部/眉眼参与，口型通常更张开、眉眼更用力；若高音时口型/眉眼反而收/松，却只随响度开合，说明动作像跟着音量「表演」。但弱混声、假声、气声唱法可以刻意收口唱高音，因此只作组合线索。</td><td>手持麦遮挡口周会让口型—音高相关失真；抒情慢歌动作幅度小；镜头切换/人脸抖动；耳返/舞台习惯。口型与眉眼互相矛盾时只能低权重看待。</td><td>≥70 分明显异常；≥58 分异常；≤40 分同向（真实倾向）；其余中性；权重 15%</td></tr>
+      <tr><td><b>⑤ 表情/动作提前量（13%）</b></td><td>眉眼-音高（brow raise vs MIDI）、眼裂-音高（−eye vs MIDI）、唇宽-F2、口型-音量四对特征，在 ±500 ms 内找正相关峰值；只有正向 r≥0.15 且视觉领先 ≥250 ms 才计票。</td><td>真实演唱中表情由正在发出的声音带动，允许 0–200 ms 神经/肌肉延迟；若多项表情/唇形系统性提前于声音，更像看着节拍「预判/表演」。</td><td>整体音画偏移可伪造统一提前；夸张表演、舞台习惯；仅有 1 票时只作弱旁证（60 分），不计入维度 level 的 AI 判定。</td><td>≥2 票 →76；1 票 →60；有数据但 0 票 →46</td></tr>
     </tbody></table>
-    <p class="extra-note" style="margin-top:10px"><b>本机小样本校准（仅作工程验证，不是准确率声明）：</b>125416（15.5 s，用户确认 AI 假唱，手持麦）声画指数 <b>51.3</b>（证据混合；零延迟口型—音量 r=−0.29、音节同步 r=0.12/+133 ms、F1—口型 ρ=0.15/21% 不匹配、唇宽-F2 领先 467 ms 1 票；证据混合不调整综合分）；095818（15.2 s）声画指数 <b>35.6</b>（声画基本一致；F1—口型 ρ=0.47, p=1.8e-13、音节同步 r=0.18/零延迟；音频 84.77% 经声画调整 −0.21 logit → 81.9%）；ce4ba（25.4 s）<b>53.5</b>（证据混合；F1—口型 ρ=0.07、音节同步 r=0.09）；115205 与 095615 为歌词 App 录屏、<b>无人脸</b>（检出 0–1 帧），声画一致性返回「不适用」、不加减分。所有有脸样本均存在手持麦克风遮挡口周，样本量很小且缺乏大规模真人带脸演唱对照，因此只做保守辅助。</p>
+    <p class="extra-note" style="margin-top:10px"><b>本机小样本校准（仅作工程验证，不是准确率声明）：</b>0b740（22.2 s，用户确认 AI 假唱）声画指数在 v1.6 从 41.4（基本一致，曾把综合分从 87.5 下调到 86.1）变为 <b>47.7</b>（证据混合，不再下调）：新增「音高—表情/口型耦合」<b>84 分</b>——口型—音高 ρ=−0.31（音越高口型反而收小）、抬眉—音高 ρ=−0.25（音越高眉眼反而松），但口型—音量 ρ=+0.54、抬眉—音量 ρ=+0.53，说明表情在跟随响度而非音高；125416（15.5 s，AI 假唱，手持麦）<b>53.6</b>（证据混合；口型—音量 r=−0.29、表情/口型 2 项领先 ≥250 ms、音高—抬眉 ρ=−0.43 → 音高—表情 66 分）；095818（15.2 s）<b>36.4</b>（声画基本一致；F1—口型 ρ=0.47、音高—表情 40 分；音频 84.77% 经声画调整 → 75.4%）；144228（24.0 s）<b>45.3</b>；ea22 <b>60.0</b>；db66（真人倾向）<b>44.9</b>；115205 与 095615 为歌词 App 录屏、<b>无人脸</b>（检出 0–1 帧），声画一致性返回「不适用」、不加减分。所有有脸样本均存在手持麦克风遮挡口周，样本量很小且缺乏大规模真人带脸演唱对照，因此只做保守辅助。</p>
     <p class="extra-note"><b>气口与现场旁证（仅描述，不计分）：</b>在非浊音段中寻找持续 0.06–0.6 s、高于噪声底 6 dB、谱质心 &gt;1.8 kHz、谱平坦度 ≥0.045 且后接浊音起唱的事件作为疑似气口；同时记录噪声底、动态范围、头部运动速度与上下半脸动作能量。Demucs 分离会削弱气声，气口数量受混响、伴奏残留影响，因此只列出时间点供人工复核，不参与评分。</p>
     <p class="extra-note"><b>未实现：原唱/参考版本逐字比对。</b>「跟原唱一模一样」需要参考原唱音轨做 F0 轨迹、节奏、咬字序列对齐与相似度比对；当前版本未内置原唱参考库或上传参考比对接口，只能依据音频模型与声画耦合给出判断，不能声称做过原唱相似度检测。</p>
+  </section>
+
+  <div class="section-head"><div><div class="eyebrow">VOCAL PHYSIOLOGY</div><h2>人声生理约束筛查：跨音区音色、音高—力量、气口（v1.6，仅旁证不改分）</h2><p>人类唱歌受声带、呼吸与构音器官的生理约束：换声区通常伴随音色/共振峰变化，高音通常带来力量或明亮度变化，长乐句之间需要换气。SVC/歌声克隆常把同一说话人音色嵌入套到所有音高，并能做出「过分干净」的高低温统一。以下三项由同一套 CREPE F0 / RMS / 浊音帧（前 60 s 分离人声）实时计算，只进入证据栏，不直接改写综合概率。</p></div></div>
+  <section class="panel panel-pad reveal" style="overflow-x:auto">
+    <table class="tech-table"><thead><tr><th style="min-width:130px">生理维度（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 强修音</th><th>什么时候会失灵</th><th style="width:120px">评分阈值</th></tr></thead><tbody>
+      <tr><td><b>① 跨音区音色统一度（50%）</b></td><td>把浊音帧按音高分成最低 20% 与最高 20% 两组，比较 11 维 MFCC（c2–c12，跳过能量 c0 与整体频谱倾斜 c1）的标准化均值距离 <span class="mono">d = mean(|μ高−μ低| / σ合并)</span>；并用音高二次多项式回归估计 MFCC 的解释度 R²（取中位）。同时记录 p95–p5 / p99–p1 音域与 F0 低/高频率。</td><td>真人在胸声—混声—头声换声区通常会出现共振峰位置、频谱倾斜与 MFCC 音色的转移；同一歌手的低音区与高音区若 d 很小（几乎共用同一音色包络），更像同一个说话人/歌声音色嵌入被平移到所有音高，或极端修音抹平了换声。音域越宽还越统一，生理上越难。</td><td>受过训练的歌手（美声、混声/头声过渡熟练）可以在很宽音域保持较统一音色；强混响、和声叠轨、人声压缩与 Demucs 分离会压缩 MFCC 差异；短片段（&lt;6 个半音）不稳。</td><td>d≤0.82 →78 分；≤0.92 →66；≤1.00 →56；≥1.28 →38（自然变化）；d≤0.86 且 R²≤0.12 再 +8；音域≥24 半音且 d≤0.95 再 +6；权重 50%</td></tr>
+      <tr><td><b>② 音高—力量/明亮度耦合（30%）</b></td><td>浊音帧上计算音高与响度 dB 的 Spearman ρ 与线性斜率（dB/半音）、高音组−低音组响度中位差、音高与 log2 频谱质心的 ρ、音高与频谱倾斜的 ρ，并检验 p 值。</td><td>唱得越高通常需要更高声门下压与声带闭合，响度与高频泛音/明亮度应同向上升；若音越高频谱质心反而显著变暗（ρ≤−0.10 且 p&lt;0.05），或在音域 ≥9 半音时响度完全不动且音色又异常统一，提示「音高与力量解耦」——同一音色模板套到不同音高。仅靠响度不变不单独定罪，因为压缩/弱混声也会这样。</td><td>弱混声、假声、气声唱法可以刻意唱高音更轻更暗；录音压缩、混响、自动增益会抹平响度差；频谱质心受伴奏残留影响。单看「斜率接近 0」不能指向 AI。</td><td>ρ质心≤−0.10 且 p&lt;0.05 →+14；ρ响度≤−0.15 且显著 →+6；d≤0.86、音域≥9 半音且 |ρ响度|≤0.10 →+8；ρ质心≥0.20 且显著 →−8；权重 30%</td></tr>
+      <tr><td><b>③ 换气/气口充分性（20%）</b></td><td>寻找浊音段之间 0.06–1.5 s 的非浊音间隙作为乐句边界；用「高谱质心 &gt;1.8 kHz、谱平坦度 ≥0.045、高于噪声底 6 dB、后接起唱」估计气口样事件；统计乐句间隙数、气口率、最长连续浊音秒数、近乎无声硬切口比例。</td><td>真人连续演唱需要换气；歌越长而乐句边界完全无气口样湍流、或连续浊音超过 8–12 秒无换气、或绝大多数间隙是无声硬切口，与人类呼吸生理不符，更常见于逐句拼接/生成的音轨。</td><td>录音室可以剪掉气口；降噪会削弱气声；Demucs 分离会让人声轨的气口变淡；反过来 AI 歌曲也常采样真实呼吸声，所以「有气口」不能证明真人。短片段（&lt;4 个乐句边界）不触发。</td><td>≥4 个间隙且 0 气口 →+22；≥6 个间隙且气口率≤10% →+12；最长连续浊音≥8 s →+12，≥12 s 再 +8；硬切口占比≥75% →+8；权重 20%</td></tr>
+    </tbody></table>
+    <p class="extra-note" style="margin-top:10px"><b>本机小样本实测（只作工程验证，不是准确率声明）：</b>用户确认的 AI 假唱 0b740 生理指数 <b>72.2</b>（跨音区音色 d=0.795、R²=0.089、音域 8.3 半音 → 86 分；音高—质心 ρ=−0.235、音高—响度 ρ=+0.186 → 64 分；气口 6/12 未触发），是 8 个测试样本中唯一进入「存在生理约束疑点」的；另一 AI 样本 2146 为 64.0（d=0.794→78 分，其余中性）；真人 115205 为 47.6（d=1.052、ρ质心=+0.539），095615 为 47.6，db66 为 41.6（d=1.589 自然变化）；144228 为 41.6，125416 为 47.6。样本量小、片段短（15–50 s），且多数是直播翻录，阈值只作保守筛查；高分仍需人工听审换声点、极限音区，低分不能证明真人。</p>
   </section>
 
   <div class="section-head"><div><div class="eyebrow">SIX DIMENSIONS</div><h2>六维声学取证：原理、实测与局限</h2><p>所有指标都在本机用 NumPy/SciPy/librosa/WavLM 实时计算；不同内容类型会自动降权或标记不可测。</p></div></div>

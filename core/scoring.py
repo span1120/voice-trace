@@ -446,13 +446,22 @@ def build_explanations(
             add(for_real, f"双视角复核未同时达门槛（混音 {mix_f}% / 人声 {voc_f}%）",
                 dual_view.get("note", ""), 0.4)
 
+    # —— 人声生理约束（跨音区音色统一度 / 音高—力量耦合 / 气口；只作 AI 旁证，不写反证、不直接改概率） ——
+    ph = result.get("physiology")
+    if ph and ph.get("applicable"):
+        ph_exp = ph.get("explanations") or {}
+        for item in (ph_exp.get("for_ai") or [])[:3]:
+            add(for_ai, f"人声生理约束：{item.get('title', '')}", item.get("detail", ""),
+                0.60 * float(item.get("strength", 0.3)))
     # —— 声画跨模态一致性（独立辅助维度，先于通用维度循环处理，避免重复） ——
     av = result.get("av_sync")
     if av and av.get("applicable"):
         av_exp = av.get("explanations") or {}
         for item in (av_exp.get("for_ai") or [])[:3]:
+            # “音高—表情/口型耦合”是用户重点关心的新线索，证据栏里给更高展示权重（仅排序，不改概率）
+            _mul = 0.75 if item.get("key") == "effort_coupling" else 0.55
             add(for_ai, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
-                0.55 * float(item.get("strength", 0.3)))
+                _mul * float(item.get("strength", 0.3)))
         for item in (av_exp.get("for_real") or [])[:3]:
             add(for_real, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
                 0.55 * float(item.get("strength", 0.3)))
@@ -491,6 +500,12 @@ def build_explanations(
     # —— 局限 ——
     mg_sum = result.get("music_gen") or {}
     limitations: list[str] = []
+    if content.get("content_type") == "song" and ph and ph.get("applicable"):
+        limitations.append(
+            "人声生理约束筛查（跨音区音色统一度、音高—力量/明亮度耦合、换气/气口）只作为可解释旁证，不直接改写综合概率；"
+            "训练有素的歌手可在宽音域保持统一音色，强修音/混响/和声叠轨会抹平音高—力量变化，录音室可剪掉气口，AI 歌曲也可采样真实呼吸。"
+            "高分提示需人工听审换声点与极限音区，低分不能证明真人。"
+        )
     if content.get("content_type") == "song":
         if content.get("used_vocals"):
             limitations.append("歌曲内容：已先做人声/伴奏分离再检测；分离会引入轻微伪影，且现有语音伪造模型在歌声上的公开 EER 明显高于说话。")

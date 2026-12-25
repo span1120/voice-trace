@@ -1018,6 +1018,45 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             f"<p class='muted'>修音检测基于 F0 轨迹（CREPE）的启发式信号取证，尚未在版权标注修音数据集评测；{'；'.join(pex.get('caveats', []))}</p>"
         )
 
+    # ---- 人声生理约束筛查章节 ----
+    ph = r.get("physiology") or {}
+    physiology_html = ""
+    if ph.get("available") and ph.get("applicable"):
+        phs = float(ph.get("score") or 0)
+        phcolor = "#ff6b6b" if ph.get("verdict") == "suspicious" else ("#e8b84b" if ph.get("verdict") == "weak" else "#22d3a6")
+        phexp = ph.get("explanations") or {}
+        phcomps = "".join(
+            "<div style='margin-bottom:9px'><div style='display:flex;justify-content:space-between;font-size:12.5px'>"
+            f"<b>{_esc(c.get('name'))}（权重 {float(c.get('weight') or 0) * 100:.0f}%）</b>"
+            "<span class='mono'>"
+            f"{float(c.get('score') or 0):.1f} / 100</span></div>"
+            f"<div class='bar'><i style='width:{max(0.0, min(100.0, float(c.get('score') or 0))):.0f}%'></i></div>"
+            f"<div style='font-weight:600;margin-top:3px'>{_esc(c.get('headline'))}</div>"
+            f"<div class='muted'>{_esc(c.get('detail'))}</div></div>"
+            for c in ph.get("components", [])
+        )
+        phmetrics = "".join(
+            f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
+            for m in ph.get("metrics_cards", [])
+        )
+        ph_for = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in phexp.get("for_ai", []))
+        ph_cav = "".join(f"<li>{_esc(x)}</li>" for x in phexp.get("caveats", []))
+        physiology_html = (
+            f"<h2>人声生理约束筛查（跨音区音色 / 音高—力量 / 气口）</h2>"
+            f"<div class='card' style='border-left:4px solid {phcolor}'>"
+            f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
+            f"<div><span class='muted'>生理约束异常指数</span><div class='score-sm' style='color:{phcolor}'>{phs:.1f} <span style='font-size:14px' class='muted'>/ 100</span></div></div>"
+            f"<div><span class='tag'>结论：{_esc(ph.get('label'))}</span>"
+            f"<span class='tag'>{'基于分离人声轨' if ph.get('source') == 'vocals' else '基于混音音轨'}</span>"
+            f"<span class='tag'>不直接参与概率融合</span></div></div>"
+            f"<div class='bar' style='height:10px;margin:10px 0'><i style='width:{phs:.0f}%;background:{phcolor}'></i></div>"
+            f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(ph.get('headline'))}</div><div>{_esc(ph.get('summary'))}</div></div>"
+            f"<div class='grid2'><div class='card'><b>生理约束分量（0–100 异常倾向，50 为中性）</b>{phcomps}</div>"
+            f"<div class='card'><b>实测指标</b><table>{phmetrics}</table></div></div>"
+            f"<div class='card'><b>达到阈值的生理约束线索</b><ul>{ph_for or '<li>未达到生理约束异常阈值（不能反推为真人演唱）。</li>'}</ul></div>"
+            f"<div class='card'><b>局限与复核建议</b><ul>{ph_cav or '<li>无额外限制。</li>'}</ul></div>"
+        )
+
     # ---- 视频画面 AI 检测章节 ----
     visual = r.get("visual") or {}
     visual_html = ""
@@ -1227,6 +1266,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <p class="muted">融合公式：{_esc(ex.get('formula',''))}；权重：{_esc(json.dumps(sc.get('weights',{}), ensure_ascii=False))}</p>
 {f'<h2>逐窗口证据表（{len(timeline)} 窗 · 4.04 s 窗）</h2><table><tr><th>#</th><th>时间窗</th><th>融合 P(AI)</th><th>融合 logit</th>{model_heads}<th>标记</th></tr>{rows_windows}</table><p class="muted">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型原始 logit 可在 JSON 报告与网页结果页查看。</p>' if rows_windows else ''}
 {pitch_html}
+{physiology_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

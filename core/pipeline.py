@@ -859,6 +859,8 @@ def _process_after_routing(
     else:
         emit({"type": "progress", "stage": "pitch", "pct": 94, "label": f"修音检测：{pitch.get('label', '不可用')}"})
 
+    physiology = pitch.pop("physiology", None) if isinstance(pitch, dict) else None
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -929,6 +931,7 @@ def _process_after_routing(
         "model_errors": model_errors,
         "sampled_windows": sampled,
         "pitch": pitch,
+        "physiology": physiology,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1013,7 +1016,8 @@ def finalize_quick_from_array(
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
-        "pitch": pitch, "visual": visual,
+        "pitch": pitch, "physiology": pitch.pop("physiology", None),
+        "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},
         "av_sync": {

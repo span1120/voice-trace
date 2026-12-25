@@ -679,6 +679,105 @@ def _score_anticipation(votes: int, details: list[str], has_data: bool = True) -
     return 50.0, "表情时序证据不足", "neutral"
 
 
+def _score_effort_coupling(midi: np.ndarray, mouth: np.ndarray, brow: np.ndarray, eye: np.ndarray,
+                           rms: np.ndarray, fps: float) -> tuple[float, str, str, dict[str, Any]]:
+    """音高—表情/口型耦合：唱高音时口型是否更张开、眉眼是否更用力，而非只跟着音量走。
+
+    在 4 Hz 时间线上做 Spearman 相关，避免逐帧自相关把显著性放大。
+    返回 (score 0–100 越高越异常, headline, evidence, metrics)。
+    """
+    step = max(1, int(round(fps / 4.0)))
+    m = midi[::step]
+    mo = mouth[::step]
+    br = brow[::step]
+    ey = eye[::step]
+    rm = rms[::step]
+    st_mp = _spearman(m, mo)
+    st_bp = _spearman(m, br)
+    st_ep = _spearman(m, ey)
+    st_mr = _spearman(rm, mo)
+    st_br = _spearman(rm, br)
+    metrics: dict[str, Any] = {
+        "mouth_pitch": st_mp, "brow_pitch": st_bp, "eye_pitch": st_ep,
+        "mouth_rms": st_mr, "brow_rms": st_br,
+    }
+    score = 50.0
+    flags: list[str] = []
+    notes: list[str] = []
+
+    def valid(st: dict[str, Any]) -> bool:
+        return st.get("rho") is not None and st.get("p") is not None
+
+    if valid(st_mp):
+        r, p = st_mp["rho"], st_mp["p"]
+        if p < 0.05:
+            if r <= -0.35:
+                score += 22.0; flags.append(f"口型与音高强负相关（ρ={r:+.2f}，p={p:.2g}，n={st_mp['n']}）：音越高口型反而越闭合")
+            elif r <= -0.20:
+                score += 14.0; flags.append(f"口型与音高负相关（ρ={r:+.2f}，p={p:.2g}，n={st_mp['n']}）：高音时口型反而收小")
+            elif r <= -0.10:
+                score += 8.0; notes.append(f"口型与音高弱负相关（ρ={r:+.2f}，p={p:.2g}）")
+            elif r >= 0.35:
+                score -= 10.0; notes.append(f"口型与音高强正相关（ρ={r:+.2f}，p={p:.2g}）：高音时口型明显更张开")
+            elif r >= 0.20:
+                score -= 5.0; notes.append(f"口型与音高正相关（ρ={r:+.2f}，p={p:.2g}）")
+        else:
+            notes.append(f"口型与音高相关不显著（ρ={r:+.2f}，p={p:.2g}）")
+    else:
+        notes.append("口型—音高样本不足")
+
+    if valid(st_bp):
+        r, p = st_bp["rho"], st_bp["p"]
+        if p < 0.05:
+            if r <= -0.35:
+                score += 16.0; flags.append(f"眉眼用力与音高强负相关（ρ={r:+.2f}，p={p:.2g}，n={st_bp['n']}）：音越高眉眼反而越松")
+            elif r <= -0.20:
+                score += 10.0; flags.append(f"眉眼用力与音高负相关（ρ={r:+.2f}，p={p:.2g}，n={st_bp['n']}）：高音时抬眉/睁眼反而减少")
+            elif r <= -0.10:
+                score += 5.0; notes.append(f"眉眼与音高弱负相关（ρ={r:+.2f}，p={p:.2g}）")
+            elif r >= 0.25:
+                score -= 6.0; notes.append(f"眉眼与音高正相关（ρ={r:+.2f}，p={p:.2g}）")
+        else:
+            notes.append(f"眉眼与音高相关不显著（ρ={r:+.2f}，p={p:.2g}）")
+
+    any_neg = bool(flags)
+    if any_neg and valid(st_mr) and st_mr["p"] < 0.05 and st_mr["rho"] >= 0.30:
+        score += 6.0
+        flags.append(f"但口型与音量同向（ρ={st_mr['rho']:+.2f}，p={st_mr['p']:.2g}）：口型在跟随响度而不是跟随音高")
+    if any_neg and valid(st_br) and st_br["p"] < 0.05 and st_br["rho"] >= 0.45:
+        score += 4.0
+        flags.append(f"眉眼也主要跟随音量（ρ={st_br['rho']:+.2f}，p={st_br['p']:.2g}）")
+
+    score = float(np.clip(score, 5.0, 95.0))
+    if score >= 70:
+        headline = "表情/口型与音高反向、只跟随音量（表演式动作）"
+    elif score >= 58:
+        headline = "表情/口型未随音高协同变化"
+    elif score <= 40:
+        headline = "表情/口型随音高同向变化"
+    else:
+        headline = "音高—表情耦合不明确"
+
+    def _fmt(st: dict[str, Any], name: str) -> str:
+        if not valid(st):
+            return f"{name}：样本不足（n={st.get('n', 0)}）"
+        return f"{name} ρ={st['rho']:+.2f}（p={st['p']:.2g}，n={st['n']}）"
+
+    evidence = (
+        "在 4 Hz 声画时间线上做 Spearman 相关："
+        + "；".join([
+            _fmt(st_mp, "口型开合—音高"), _fmt(st_bp, "抬眉—音高"), _fmt(st_ep, "眼裂—音高"),
+            _fmt(st_mr, "口型开合—音量"), _fmt(st_br, "抬眉—音量"),
+        ]) + "。"
+        + ("实测异常：" + "；".join(flags) + "。" if flags else "")
+        + (("其他：" + "；".join(notes) + "。") if notes else "")
+        + "生理上，音越高往往需要更强的声门下压、环甲肌拉长声带与更多面中部/眉眼参与；但弱混声、假声、气声或刻意收口唱高音也会让相关偏负/偏弱，"
+          "因此该分量与音节同步、元音开口度一起看，不单独定性。手持麦遮挡口周时口型类相关系数会失真，应优先参考眉眼—音高。"
+    )
+    metrics["flags"] = flags
+    return score, headline, evidence, metrics
+
+
 def _confidence(meta: dict[str, Any], score_pairs: int, analyzed_s: float) -> dict[str, Any]:
     cov = float(meta.get("face_coverage") or 0.0)
     fw = float(meta.get("face_width_px_median") or 0.0)
@@ -905,27 +1004,34 @@ def analyze_av_sync(
         anticipation_votes, anticipation_details,
         has_data=any(x is not None for x in (expr_brow, expr_eye, lip_f2, mouth_rms_full)),
     )
+    c_effort, h_effort, ev_effort, effort_metrics = _score_effort_coupling(
+        midi_g, mouth_open, brow_v, eye_v, rms_z, fps,
+    )
+    # 五分量权重：把原四分量按 0.85 等比缩放，新增“音高—表情/口型耦合”0.15。
     components = [
-        {"key": "syllable_sync", "name": "音节级口型—能量同步", "score": round(c_syll, 1), "weight": 0.35,
-         "weighted": round(c_syll * 0.35, 2), "headline": h_syll, "evidence": ev_syll,
+        {"key": "syllable_sync", "name": "音节级口型—能量同步", "score": round(c_syll, 1), "weight": 0.30,
+         "weighted": round(c_syll * 0.30, 2), "headline": h_syll, "evidence": ev_syll,
          "detail": (f"将口型开合（inner-lip gap / 眼距 与口唇面积的标准化合成）和人声能量包络做 1.5–6 Hz 带通后，"
                     f"在 ±350 ms 内搜索正相关峰值：r={syll_r:.3f}（来源 {syll_src}，{_lag_label(syll_lag)}，"
                     f"替代检验 p={surrogate.get('p')}，z={surrogate.get('z')}）。"
                     "真实演唱的音节重音通常与口型开合在 0–150 ms 内同向变化；r 接近 0 或视觉明显领先更像“对节拍做口型”。")},
-        {"key": "zero_lag_energy", "name": "零延迟口型—音量关系", "score": round(c_zero, 1), "weight": 0.20,
-         "weighted": round(c_zero * 0.20, 2), "headline": h_zero, "evidence": ev_zero,
+        {"key": "zero_lag_energy", "name": "零延迟口型—音量关系", "score": round(c_zero, 1), "weight": 0.17,
+         "weighted": round(c_zero * 0.17, 2), "headline": h_zero, "evidence": ev_zero,
          "detail": (f"未做时间偏移时，口型开合与平滑人声 RMS 的相关系数 r0={mouth_energy['zero'] if mouth_energy else None}；"
                     f"最佳绝对相关 r={mouth_energy['best'] if mouth_energy else None}（{_lag_label(mouth_energy['lag_ms'] if mouth_energy else None)}），"
                     f"起始强度 onset 的零延迟相关为 {mouth_onset['zero'] if mouth_onset else None}。"
                     "正常演唱中音量增大通常伴随口型张开；负相关或近零提示口型与声音脱节。")},
-        {"key": "vowel_openness", "name": "元音开口度—口型匹配", "score": round(c_vowel, 1), "weight": 0.30,
-         "weighted": round(c_vowel * 0.30, 2), "headline": h_vowel, "evidence": ev_vowel,
+        {"key": "vowel_openness", "name": "元音开口度—口型匹配", "score": round(c_vowel, 1), "weight": 0.25,
+         "weighted": round(c_vowel * 0.25, 2), "headline": h_vowel, "evidence": ev_vowel,
          "detail": (f"在浊音帧上用 12 阶 LPC 估计第一共振峰 F1（开口元音 F1 高、闭口元音 F1 低），"
                     f"与口型开合 gap 做 Spearman 相关：ρ={vowel_stat.get('rho')}，p={vowel_stat.get('p')}，n={vowel_stat.get('n')}；"
                     f"按 F1 三分位与 gap 三分位交叉定义为“极端不匹配”的帧占 {vowel_mismatch if vowel_mismatch is not None else '—'}%。"
                     "开口音应张嘴、闭口音应收口；若口型与 F1 不相关，说明画面口型不是由这段声音的元音驱动的。")},
-        {"key": "anticipation", "name": "表情/动作提前量", "score": round(c_antic, 1), "weight": 0.15,
-         "weighted": round(c_antic * 0.15, 2), "headline": h_antic, "evidence": ev_antic,
+        {"key": "effort_coupling", "name": "音高—表情/口型耦合", "score": round(c_effort, 1), "weight": 0.15,
+         "weighted": round(c_effort * 0.15, 2), "headline": h_effort, "evidence": ev_effort,
+         "detail": ev_effort},
+        {"key": "anticipation", "name": "表情/动作提前量", "score": round(c_antic, 1), "weight": 0.13,
+         "weighted": round(c_antic * 0.13, 2), "headline": h_antic, "evidence": ev_antic,
          "detail": ("检查眉眼-音高、眼裂-音高、唇宽-F2、口型-音量 4 对特征的最佳相关延迟；"
                     f"视觉领先 ≥250 ms 的项数 {anticipation_votes}。"
                     + (f"证据：{'; '.join(anticipation_details)}。" if anticipation_details else "未发现系统性提前。")
@@ -1003,6 +1109,10 @@ def analyze_av_sync(
     ]
     if any(v.get("p") is not None and v["p"] < 0.05 for v in [vowel_stat]):
         caveats.append("检测到口周遮挡/压缩等限制时相关性会被低估；如结果与人工听审冲突，请用未压缩原始视频复核。")
+    caveats.append(
+        "音高—表情/口型耦合是相关证据：弱混声/假声/气声唱高音时口型可能收小、眉眼可能放松，手持麦遮挡口型也会让口型—音高相关失真；"
+        "该分量仅在同时满足负相关显著、且口型/眉眼主要随音量变化时才给较高异常分，绝不单独定性。"
+    )
 
     # 摘要 headline/summary
     headline = f"声画一致性指数 {av_score:.0f}/100 · {verdict_label}"
@@ -1014,6 +1124,14 @@ def analyze_av_sync(
         sig_parts.append(f"零延迟口型—音量 r={mouth_energy['zero']:.2f}")
     if anticipation_votes:
         sig_parts.append(f"{anticipation_votes} 项表情提前于声音")
+    if effort_metrics.get("mouth_pitch", {}).get("rho") is not None or effort_metrics.get("brow_pitch", {}).get("rho") is not None:
+        _mp = effort_metrics.get("mouth_pitch", {}).get("rho")
+        _bp = effort_metrics.get("brow_pitch", {}).get("rho")
+        sig_parts.append(
+            "音高—表情/口型："
+            + (f"口型 ρ={_mp:+.2f}" if _mp is not None else "口型 —")
+            + " / " + (f"抬眉 ρ={_bp:+.2f}" if _bp is not None else "抬眉 —")
+        )
     if audio_src == "vocals":
         sig_parts.append("声学以分离人声轨为准")
     summary = ("；".join(sig_parts) + "。"
@@ -1060,6 +1178,7 @@ def analyze_av_sync(
                           "surrogate": surrogate},
         "vowel_openness": {**vowel_stat, "mismatch_pct": vowel_mismatch},
         "lip_rounding": lip_rounding,
+        "effort_coupling": effort_metrics,
         "expression": {"brow_midi": expr_brow, "eye_midi": expr_eye,
                        "anticipation_votes": anticipation_votes, "anticipation_details": anticipation_details},
         "head_motion_rel": round(float(head_motion_rel), 4),
@@ -1074,6 +1193,13 @@ def analyze_av_sync(
          "hint": f"1.5–6 Hz 带通，来源 {syll_src}；替代检验 p={surrogate.get('p')}，z={surrogate.get('z')}"},
         {"label": "零延迟口型—音量", "value": f"r={mouth_energy['zero']:.2f}" if mouth_energy else "—",
          "hint": f"最佳绝对相关 r={mouth_energy['best']:.2f}（{_lag_label(mouth_energy['lag_ms'])}）" if mouth_energy else "证据不足"},
+        {"label": "音高—表情/口型", "value": (
+            f"ρ口型={effort_metrics['mouth_pitch']['rho']:+.2f} · ρ抬眉={effort_metrics['brow_pitch']['rho']:+.2f}"
+            if effort_metrics.get("mouth_pitch", {}).get("rho") is not None and effort_metrics.get("brow_pitch", {}).get("rho") is not None
+            else (f"ρ口型={effort_metrics['mouth_pitch']['rho']:+.2f}" if effort_metrics.get("mouth_pitch", {}).get("rho") is not None
+                  else (f"ρ抬眉={effort_metrics['brow_pitch']['rho']:+.2f}" if effort_metrics.get("brow_pitch", {}).get("rho") is not None else "证据不足"))
+        ), "hint": ("4 Hz 时间线 Spearman；负值=音越高口型/眉眼越收/越松；"
+                    f"口型—音量 ρ={effort_metrics.get('mouth_rms', {}).get('rho', '—')} · 抬眉—音量 ρ={effort_metrics.get('brow_rms', {}).get('rho', '—')}；手持麦遮挡口周时降权")},
         {"label": "元音开口度匹配", "value": (f"ρ={vowel_stat['rho']:.2f}（p={vowel_stat['p']:.2g}）" if vowel_stat.get("rho") is not None else "证据不足"),
          "hint": (f"LPC F1 与口型开合 Spearman · 极端不匹配 {vowel_mismatch if vowel_mismatch is not None else '—'}% · n={vowel_stat.get('n')}")},
         {"label": "表情提前量", "value": f"{anticipation_votes} 项视觉领先 ≥250 ms" if anticipation_votes else "未发现系统性提前",

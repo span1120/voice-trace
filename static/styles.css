@@ -661,8 +661,9 @@ table.seg-table{width:100%;border-collapse:collapse;font-size:12px}
 .pv-comp-top b{color:var(--text);font-weight:600}
 .pv-comp-top span{font-family:var(--font-mono);white-space:nowrap}
 .pv-comp-top small{color:var(--muted);font-size:10.5px}
-.pv-comp-bar{height:6px;border-radius:99px;background:rgba(110,145,180,.16);overflow:hidden;margin:5px 0 3px}
+.pv-comp-bar{height:6px;border-radius:99px;background:rgba(110,145,180,.16);overflow:hidden;margin:5px 0 3px;position:relative}
 .pv-comp-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#2fb9d0,#ff7d7d)}
+.pv-comp-bar .pv-mid{position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,.55);pointer-events:none}
 .pv-comp-detail{font-size:11px;color:var(--muted);line-height:1.5}
 .pv-metrics-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
 .pv-metric{padding:12px 14px;border-radius:13px;border:1px solid var(--line-soft);background:rgba(15,24,35,.72)}

@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from core.physiology import analyze_vocal_physiology, physiology_unavailable
+
 log = logging.getLogger("voicetrace.pitch")
 
 SR = 16000
@@ -187,6 +189,7 @@ def _unavailable(reason: str, *, content_type: str = "", source: str = "mix", el
         "content_type": content_type,
         "tracker": None,
         "analysis_seconds": round(elapsed, 2),
+        "physiology": physiology_unavailable(reason, content_type=content_type or "song", source=source),
     }
 
 
@@ -647,6 +650,17 @@ def analyze_pitch_correction(
         else:
             contour.append([t, None])
 
+    # 7) 人声生理约束筛查（跨音区音色统一度 / 音高—力量耦合 / 气口充分性）
+    # 与修音检测复用同一套 F0/RMS/浊音帧；只作可解释旁证，不直接改综合概率。
+    try:
+        physiology = analyze_vocal_physiology(
+            y_proc, sr, smooth_midi, voiced2, rms2, hop_s,
+            content_type=content_type, source=source,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("physiology analysis failed: %s", e)
+        physiology = physiology_unavailable(f"生理约束分析失败：{type(e).__name__}: {e}", content_type=content_type, source=source)
+
     return {
         "available": True,
         "applicable": True,
@@ -677,4 +691,5 @@ def analyze_pitch_correction(
         "content_type": content_type,
         "tracker": tracker,
         "analysis_seconds": round(time.time() - t0, 2),
+        "physiology": physiology,
     }
