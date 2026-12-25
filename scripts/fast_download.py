@@ -15,7 +15,12 @@ from pathlib import Path
 import requests
 
 ROOT = Path(__file__).resolve().parent.parent
-MIRRORS = ["https://hf-mirror.net", "https://aifasthub.com", "https://hf-mirror.com"]
+_env_mirrors = (os.environ.get("VOICETRACE_HF_MIRRORS") or os.environ.get("HF_ENDPOINT") or "").strip()
+MIRRORS = [m.strip().rstrip("/") for m in _env_mirrors.split(",") if m.strip()]
+for _m in ("https://hf-mirror.net", "https://aifasthub.com", "https://hf-mirror.com", "https://huggingface.co"):
+    if _m not in MIRRORS:
+        MIRRORS.append(_m)
+del _env_mirrors, _m
 CHUNK = 8 * 1024 * 1024
 WORKERS = 12
 

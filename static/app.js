@@ -11,6 +11,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 const state = {
   health: null,
+  publicConfig: null,
   healthTimer: null,
   demos: [],
   demosLoaded: false,
@@ -26,6 +27,11 @@ const state = {
 };
 
 const MODEL_COLORS = { fused: '#f2f7ff', aasist4: '#ff7d7d', spectra: '#f6b756', ast_spoof: '#6ea8ff', sofia: '#c084fc' };
+const isPublicMode = () => !!(state.publicConfig && state.publicConfig.public);
+const maxUploadMb = () => Number(state.publicConfig?.max_upload_mb) || 600;
+const micPrivacyHint = () => isPublicMode()
+  ? '点击「开始实时检测」后请允许浏览器使用麦克风。音频会发送到本站 GPU 服务器实时分析，不会保存原始录音。'
+  : '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
 const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2' };
 const MODEL_DEFAULT_CARDS = {
   aasist4: { name: 'AASIST4', role_label: '主判别器 · 语音伪造检测', release: '2026-12', params: '581 M', backbone: 'W2V-BERT 2.0 + AASIST 图注意力', benchmark: '15 个公开测试集汇总 EER 4.05%', license: 'CC BY-NC 4.0' },
@@ -262,7 +268,7 @@ function renderHome() {
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
       <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s</span></div>
-      <div class="stat"><b>100<small>%</small></b><span>本机推理 · 音频与画面不上传云端</span></div>
+      <div class="stat"><b>100<small>%</small></b><span>${isPublicMode() ? '云端 GPU 推理 · 报告到期自动删除' : '本机推理 · 音频与画面不上传云端'}</span></div>
     </div>
   </section>
 
@@ -286,7 +292,9 @@ function renderHome() {
         <button class="btn btn-primary btn-lg" id="startBtn" type="button" ${state.file ? '' : 'disabled'}>${icon('bolt', 18)} 开始取证分析</button>
         <button class="btn btn-ghost btn-lg" id="micBtnInline" type="button" title="打开实时麦克风检测">${icon('mic', 18)} 实时麦克风</button>
       </div>
-      <div class="privacy-note">${icon('shield', 15)} 全流程在你这台电脑的 RTX 5060 Ti 上运行；文件只写入本地项目目录，不会发送到任何外部服务器。</div>
+      <div class="privacy-note">${icon('shield', 15)} ${isPublicMode()
+        ? `文件会临时上传到本站 GPU 服务器完成检测，${Number(state.publicConfig?.retention_hours) || 24} 小时后自动删除，不会用于其他用途。`
+        : `全流程在你这台电脑的 RTX 5060 Ti 上运行；文件只写入本地项目目录，不会发送到任何外部服务器。`}</div>
     </div>
 
     <div class="side-col reveal reveal-d2">
@@ -372,7 +380,7 @@ function refreshDropzone() {
   if (rm) rm.addEventListener('click', (e) => { e.stopPropagation(); state.file = null; refreshDropzone(); });
 }
 function selectFile(f) {
-  if (f.size > 600 * 1024 * 1024) { toast('文件超过 600 MB 上限，请先裁剪片段', 'err'); return; }
+  if (f.size > maxUploadMb() * 1024 * 1024) { toast(`文件超过 ${maxUploadMb()} MB 上限，请先裁剪片段`, 'err'); return; }
   if (f.size === 0) { toast('文件为空', 'err'); return; }
   stopDemoAudio();
   state.file = f; refreshDropzone();
@@ -418,7 +426,7 @@ function stopDemoAudio() {
    ========================================================================== */
 async function startFileAnalysis(file, mode) {
   if (!file) { toast('请先选择文件', 'err'); return; }
-  if (file.size > 600 * 1024 * 1024) { toast('文件超过 600 MB 上限', 'err'); return; }
+  if (file.size > maxUploadMb() * 1024 * 1024) { toast(`文件超过 ${maxUploadMb()} MB 上限`, 'err'); return; }
   stopDemoAudio();
   cleanupResultCharts();
   state.result = null;
@@ -464,7 +472,7 @@ function renderProcessing() {
   $('#app').innerHTML = `
   <div class="proc-wrap">
     <div class="proc-top">
-      <div class="proc-file"><div class="file-icon">${icon('wave', 20)}</div><div><b>${esc(job.filename)}</b><span id="procMeta">${fmtBytes(job.fileSize)} · ${job.mode === 'song' ? '歌曲路径' : job.mode === 'speech' ? '语音模式' : '自动识别模式'} · 本机推理</span></div></div>
+      <div class="proc-file"><div class="file-icon">${icon('wave', 20)}</div><div><b>${esc(job.filename)}</b><span id="procMeta">${fmtBytes(job.fileSize)} · ${job.mode === 'song' ? '歌曲路径' : job.mode === 'speech' ? '语音模式' : '自动识别模式'} · ${isPublicMode() ? '云端 GPU 推理' : '本机推理'}</span></div></div>
       <div class="proc-pct"><span id="procPct">0</span><small>%</small></div>
     </div>
     <div class="proc-bar"><div class="proc-bar-fill" id="procFill"></div></div>
@@ -480,7 +488,7 @@ function renderProcessing() {
         <div class="osc-card">
           <div class="osc-head"><span>LIVE SIGNAL · 音轨波形</span><b id="oscInfo">等待解码</b></div>
           <div class="proc-canvas-wrap"><canvas id="procCanvas"></canvas><div class="osc-scan"></div></div>
-          <div class="osc-status"><div class="st-spin"></div><span id="oscStatus">正在上传文件到本机服务…</span></div>
+          <div class="osc-status"><div class="st-spin"></div><span id="oscStatus">${isPublicMode() ? '正在上传文件到服务器…' : '正在上传文件到本机服务…'}</span></div>
         </div>
         <div class="proc-log" id="procLog"><div class="log-line"><b>00:00</b>声鉴引擎启动，准备解码音轨…</div></div>
       </div>
@@ -1441,7 +1449,7 @@ function renderResult(r) {
   ${(!noVoice && rowsHtml) ? `<div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
   <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section>` : ''}
 
-  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 在本机生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
+  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
 
   // 动效：环形分数、sparkline、时间轴
   requestAnimationFrame(() => {
@@ -1719,7 +1727,7 @@ function renderTech() {
 async function renderHistory(token) {
   cleanupResultCharts();
   $('#app').innerHTML = `
-  <div class="history-head reveal"><div><div class="eyebrow">ARCHIVE</div><h1>检测记录</h1><p>保存在本机 <span class="mono">data/jobs</span> 的取证报告；点击卡片重新打开完整结果，不会重复消耗 GPU。</p></div><button class="btn btn-ghost" id="histRefresh" type="button">${icon('refresh', 15)} 刷新</button></div>
+  <div class="history-head reveal"><div><div class="eyebrow">ARCHIVE</div><h1>检测记录</h1><p>${isPublicMode() ? '公开体验版不展示全站历史，保护每位用户的上传隐私；请保存本次报告链接，到期后自动删除。' : '保存在本机 <span class="mono">data/jobs</span> 的取证报告；点击卡片重新打开完整结果，不会重复消耗 GPU。'}</p></div><button class="btn btn-ghost" id="histRefresh" type="button">${icon('refresh', 15)} 刷新</button></div>
   <div id="historyBody"><div class="empty-state"><div class="es-ico">${icon('clock', 26)}</div><h3>读取历史记录…</h3></div></div>`;
   const rf = $('#histRefresh'); if (rf) rf.addEventListener('click', () => renderHistory(++state.routeToken));
   let jobs = [];
@@ -1727,14 +1735,16 @@ async function renderHistory(token) {
   if (token !== undefined && token !== state.routeToken) return;
   const body = $('#historyBody'); if (!body) return;
   if (!jobs.length) {
-    body.innerHTML = `<div class="empty-state reveal"><div class="es-ico">${icon('history', 26)}</div><h3>还没有检测记录</h3><p>上传第一段音频或视频，或点击「实时麦克风」现场录一段；完成的报告会自动出现在这里。</p><a class="btn btn-primary" href="#/">${icon('bolt', 16)} 去检测第一段声音</a></div>`;
+    body.innerHTML = isPublicMode()
+      ? `<div class="empty-state reveal"><div class="es-ico">${icon('history', 26)}</div><h3>公开版不保留个人历史列表</h3><p>检测完成后请收藏或复制结果页链接（${Number(state.publicConfig?.retention_hours) || 24} 小时内有效）；上传的文件和报告到期会自动删除。</p><a class="btn btn-primary" href="#/">${icon('bolt', 16)} 去检测一段声音</a></div>`
+      : `<div class="empty-state reveal"><div class="es-ico">${icon('history', 26)}</div><h3>还没有检测记录</h3><p>上传第一段音频或视频，或点击「实时麦克风」现场录一段；完成的报告会自动出现在这里。</p><a class="btn btn-primary" href="#/">${icon('bolt', 16)} 去检测第一段声音</a></div>`;
     return;
   }
   body.innerHTML = `<div class="history-grid">${jobs.map((j, i) => {
     const tone = ['ai', 'ai_soft', 'real', 'real_soft', 'neutral'].includes(j.verdict_tone) ? j.verdict_tone : 'neutral';
     const pct = j.content_type === 'music' || j.p_ai == null ? '—' : `${Math.round(j.p_ai)}%`;
     const dt = (j.created_at || '').replace('T', ' ').slice(0, 16);
-    return `<article class="history-card tone-${tone} reveal" style="animation-delay:${Math.min(i * 0.035, 0.3)}s" data-job="${esc(j.id)}"><div class="hist-bar"></div><div class="hist-main"><div class="hist-name" title="${esc(j.filename)}">${esc(j.filename)}</div><div class="hist-sub"><span>${esc(dt)}</span><span>·</span><span>${(Number(j.duration) || 0).toFixed(1)} s</span><span>·</span><span>${esc(j.live ? '麦克风' : j.has_visual ? '视频 · 音轨+画面' : (j.is_video ? '视频抽轨' : '音频'))}</span></div><div class="hist-tags"><span class="chip ${tone.startsWith('ai') ? 'ai' : tone.startsWith('real') ? 'real' : 'neutral'}">${esc(j.verdict_label || '结果')}</span><span class="chip">${esc(j.type_label || '')}</span>${j.confidence != null ? `<span class="chip">置信度 ${Math.round(j.confidence)}</span>` : ''}${j.pitch_score != null ? `<span class="chip ${Number(j.pitch_score) >= 50 ? 'ai' : 'real'}">修音 ${Math.round(j.pitch_score)}</span>` : ''}${j.visual_p_ai != null ? `<span class="chip ${Number(j.visual_p_ai) >= 50 ? 'ai' : 'real'}">画面 AI ${Number(j.visual_p_ai).toFixed(1)}%</span>` : ''}${j.av_score != null ? `<span class="chip ${Number(j.av_score) >= 56 ? 'ai' : Number(j.av_score) <= 44 ? 'real' : 'neutral'}">声画 ${Math.round(Number(j.av_score))}${j.av_adjusted ? ' · 已调整' : ''}</span>` : ''}</div></div><div class="hist-pct"><b>${pct}</b><span>综合 AI 概率</span></div><button class="hist-del" data-del="${esc(j.id)}" type="button" title="删除记录">${icon('trash', 12)}</button></article>`;
+    return `<article class="history-card tone-${tone} reveal" style="animation-delay:${Math.min(i * 0.035, 0.3)}s" data-job="${esc(j.id)}"><div class="hist-bar"></div><div class="hist-main"><div class="hist-name" title="${esc(j.filename)}">${esc(j.filename)}</div><div class="hist-sub"><span>${esc(dt)}</span><span>·</span><span>${(Number(j.duration) || 0).toFixed(1)} s</span><span>·</span><span>${esc(j.live ? '麦克风' : j.has_visual ? '视频 · 音轨+画面' : (j.is_video ? '视频抽轨' : '音频'))}</span></div><div class="hist-tags"><span class="chip ${tone.startsWith('ai') ? 'ai' : tone.startsWith('real') ? 'real' : 'neutral'}">${esc(j.verdict_label || '结果')}</span><span class="chip">${esc(j.type_label || '')}</span>${j.confidence != null ? `<span class="chip">置信度 ${Math.round(j.confidence)}</span>` : ''}${j.pitch_score != null ? `<span class="chip ${Number(j.pitch_score) >= 50 ? 'ai' : 'real'}">修音 ${Math.round(j.pitch_score)}</span>` : ''}${j.visual_p_ai != null ? `<span class="chip ${Number(j.visual_p_ai) >= 50 ? 'ai' : 'real'}">画面 AI ${Number(j.visual_p_ai).toFixed(1)}%</span>` : ''}${j.av_score != null ? `<span class="chip ${Number(j.av_score) >= 56 ? 'ai' : Number(j.av_score) <= 44 ? 'real' : 'neutral'}">声画 ${Math.round(Number(j.av_score))}${j.av_adjusted ? ' · 已调整' : ''}</span>` : ''}</div></div><div class="hist-pct"><b>${pct}</b><span>综合 AI 概率</span></div>${isPublicMode() ? '' : `<button class="hist-del" data-del="${esc(j.id)}" type="button" title="删除记录">${icon('trash', 12)}</button>`}</article>`;
   }).join('')}</div>`;
   $$('#historyBody .history-card').forEach((card) => card.addEventListener('click', (e) => { if (e.target.closest('[data-del]')) return; location.hash = `#/result/${card.dataset.job}`; }));
   $$('#historyBody [data-del]').forEach((b) => b.addEventListener('click', async (e) => {
@@ -1776,7 +1786,7 @@ function resetMicUI() {
   $('#micTimer').textContent = '00:00'; $('#micWindows').textContent = '0'; $('#micLatency').textContent = '—';
   $('#micStartBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); $('#micAgainBtn').classList.add('hidden');
   $('#micStartBtn').disabled = false; $('#micStopBtn').disabled = false;
-  const st = $('#micStatus'); st.className = 'mic-status'; st.textContent = '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
+  const st = $('#micStatus'); st.className = 'mic-status'; st.textContent = micPrivacyHint();
   $('#micModels').innerHTML = ['aasist4', 'spectra'].map((k) => `<div class="mm-row" data-mm="${k}"><span class="nm">${MODEL_SHORT[k]}</span><div class="track"><div class="fill"></div></div><span class="val">—</span></div>`).join('');
   $('#micCanvasEmpty').classList.remove('hidden');
   drawMicChart();
@@ -1814,7 +1824,7 @@ async function startMic() {
     micSetStatus(msg, true); return;
   }
   m.stream = stream;
-  micSetStatus('正在连接本机实时推理通道…');
+  micSetStatus(isPublicMode() ? '正在连接实时推理通道…' : '正在连接本机实时推理通道…');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   let ws;
   try { ws = new WebSocket(`${proto}://${location.host}/ws/mic`); } catch (e) { micSetStatus('无法连接实时推理服务', true); closeMicSession(); return; }
@@ -1935,7 +1945,7 @@ function bindMicModal() {
 /* ==========================================================================
    初始化
    ========================================================================== */
-function init() {
+function startApp() {
   bindMicModal();
   $('#topMicBtn').addEventListener('click', openMic);
   window.addEventListener('hashchange', route);
@@ -1944,4 +1954,61 @@ function init() {
   if (!location.hash) location.replace('#/');
   route();
 }
-document.addEventListener('DOMContentLoaded', init);
+
+function applyPublicConfig(cfg) {
+  state.publicConfig = cfg;
+  const notice = $('#publicNotice');
+  if (notice) {
+    if (cfg.public) {
+      const bits = [];
+      if (cfg.retention_hours > 0) bits.push(`文件与记录 ${cfg.retention_hours} 小时后自动删除`);
+      if (cfg.rate_per_hour > 0) bits.push(`每个 IP 每小时最多 ${cfg.rate_per_hour} 次`);
+      if (cfg.max_duration_sec) bits.push(`单文件最长 ${Math.round(cfg.max_duration_sec / 60)} 分钟 / ${cfg.max_upload_mb} MB`);
+      notice.innerHTML = `<b>公开体验版</b> · 打开网页即可检测，无需安装${bits.length ? ' · ' + esc(bits.join(' · ')) : ''}`;
+      notice.classList.remove('hidden');
+      const micStatus = $('#micStatus');
+      if (micStatus) micStatus.textContent = micPrivacyHint();
+    } else {
+      notice.classList.add('hidden');
+    }
+  }
+}
+
+function showAccessGate() {
+  const gate = $('#accessGate');
+  if (!gate) { startApp(); return; }
+  gate.classList.remove('hidden');
+  const input = $('#gateInput'), err = $('#gateError'), btn = $('#gateSubmit');
+  setTimeout(() => input && input.focus(), 60);
+  const submit = async () => {
+    const code = (input.value || '').trim();
+    err.classList.add('hidden');
+    if (!code) { err.textContent = '请输入访问口令'; err.classList.remove('hidden'); return; }
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '访问口令不正确');
+      gate.classList.add('hidden');
+      startApp();
+    } catch (e) {
+      err.textContent = e.message || '访问口令不正确';
+      err.classList.remove('hidden');
+      btn.disabled = false;
+      input.select();
+    }
+  };
+  btn.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+}
+
+async function boot() {
+  let cfg = { public: false, access_required: false, authed: true, max_upload_mb: 600 };
+  try {
+    const r = await fetch('/api/public-config', { cache: 'no-store' });
+    if (r.ok) cfg = await r.json();
+  } catch (e) { /* 服务未启动时按本地模式继续，由健康检查提示 */ }
+  applyPublicConfig(cfg);
+  if (cfg.access_required && !cfg.authed) showAccessGate(); else startApp();
+}
+document.addEventListener('DOMContentLoaded', boot);

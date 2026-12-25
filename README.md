@@ -6,9 +6,19 @@
 
 ---
 
-## 一、直接运行
+## 一、一键安装并使用（普通用户先看这里）
 
-1. 双击项目根目录的 **`启动声鉴.bat`**。
+> 第一次用、不想看长文档：看根目录的 **`快速上手.txt`**（一页纸说明）。
+
+**Windows 有 NVIDIA 显卡的电脑：只需做一次这个动作——双击项目根目录的 `一键安装并启动.bat`。**
+
+它会全自动完成：检查显卡与磁盘 → 没装 Python 3.12 就自动安装 → 创建虚拟环境并装依赖 → 下载 FFmpeg → 下载约 6 GB 模型 → 在桌面创建「声鉴 VoiceTrace」快捷方式 → 启动服务并自动打开浏览器。首次约 10–40 分钟（取决于网速，中途关闭后重新双击会续传，不会重复下载已完成的部分），**不需要你装 Python、敲命令或手动下模型**。以后每次使用：双击桌面「声鉴 VoiceTrace」图标即可。
+
+前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑无法本地跑**，只能用别人部署好的在线网页版（部署方法见 `deploy/README.md`）。
+
+### 已安装后直接运行
+
+1. 双击项目根目录的 **`启动声鉴.bat`**（或桌面快捷方式「声鉴 VoiceTrace」）。
    - 它会在后台启动本机服务 `http://127.0.0.1:8765`，等接口就绪后自动打开浏览器。
    - 若引擎已经在运行，则直接打开页面，不会重复启动。
    - 首次启动需要加载约 3 GB 模型权重（音频模型约 2 GB + 画面检测模型约 0.95 GB），通常 20–50 秒；右上角状态胶囊显示「GPU 就绪」即可开始检测。模型预热在后台完成，预热期间也可以上传文件。
@@ -28,7 +38,10 @@ $env:HF_HOME="$PWD\.cache\hf"; $env:HF_HUB_DISABLE_XET="1"; $env:PYTHONIOENCODIN
 
 ### 从零安装（新电脑 / 公开仓库）
 
-模型权重与 `.venv` 不随仓库分发（`models/`、`.venv/`、`data/`、`tools/ffmpeg/`、`tools/mp_libs/` 均已忽略）。把仓库克隆或下载到本机后，**双击 `安装声鉴.bat`**（或运行下面的命令）即可自动完成：创建 `.venv` → 安装 Python 依赖 → 安装 MediaPipe 到 `tools\mp_libs` → 下载 FFmpeg → 下载全部模型（约 6 GB，失败可重跑续传）：
+模型权重与 `.venv` 不随仓库分发（`models/`、`.venv/`、`data/`、`tools/ffmpeg/`、`tools/mp_libs/` 均已忽略）。把仓库克隆或下载到本机后：
+
+- **推荐：双击 `一键安装并启动.bat`** —— 自动安装（含 Python 3.12）→ 创建桌面快捷方式 → 启动并打开浏览器；
+- 只想先装好、稍后再启动：双击 `安装声鉴.bat`（或运行下面命令），它会自动完成：缺失 Python 3.12 时自动安装 → 创建 `.venv` → 安装 Python 依赖 → 安装 MediaPipe 到 `tools\mp_libs` → 下载 FFmpeg → 下载全部模型（约 6 GB，失败可重跑续传）。已装好的依赖会自动跳过，重复运行很快。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
@@ -52,7 +65,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\setup_models.py
 ```
 
-> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，不建议在无 GPU 的电脑上硬跑。面向大众的免安装使用方式是部署一个**在线网页版**（同一套 FastAPI 服务 + 一台云 GPU 服务器），打开网页上传文件即可；部署清单与步骤见下方「大众使用与在线部署」。
+> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑跑不动。面向大众的免安装方式是使用运营者部署好的**在线网页版**（同一套 FastAPI 服务 + 一台云 GPU 服务器）：访问者打开网页、输入访问口令后上传文件即可，无需安装任何东西。部署文件（Docker + Caddy 自动 HTTPS + 公开模式加固）和步骤见 `deploy/README.md`。
 
 ### 许可与开源
 
@@ -60,15 +73,15 @@ py -3.12 -m venv .venv
 - **模型权重不随仓库分发**：由安装脚本按各自上游地址下载。AASIST4 与 Spectra-AASIST3 权重为 **CC BY-NC 4.0（仅限非商业用途）**，SOFIA 为研究代码/权重；画面模型 Smaug（Apache-2.0）、CommunityForensics（MIT）、MediaPipe（Apache-2.0）等各自遵循上游许可，详见 `THIRD_PARTY_NOTICES.md`。
 - **非商业限制**：在未替换模型或取得授权前，不要将本项目用于收费检测、商业产品、带广告/付费墙的在线服务或企业生产环境。
 
-### 大众使用与在线部署（规划）
+### 大众使用与在线部署
 
 | 方式 | 适合谁 | 前提 | 说明 |
 | --- | --- | --- | --- |
-| Windows 本机版 | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 30–50 GB 磁盘 | 免费、数据不出本机；`安装声鉴.bat` 一键安装，`启动声鉴.bat` 启动；详见 `配置清单.md` |
-| 在线网页版 | **普通大众：不装环境、不买显卡，打开网页即可** | 一台带 GPU 的云服务器（建议显存 ≥16 GB、Ubuntu + CUDA 12 驱动、50 GB 磁盘）+ 可选域名 | 后端就是本仓库的 FastAPI 服务；需先补访问限流、上传大小/频率限制、任务清理与隐私说明 |
+| Windows 本机版（自己一键部署） | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 25–30 GB 磁盘 | 免费、数据不出本机；**双击 `一键安装并启动.bat`** 自动装好 Python/依赖/FFmpeg/模型、创建桌面快捷方式并打开浏览器；之后双击桌面图标即可；详见 `配置清单.md` |
+| 在线网页版（运营者一键部署，大众打开即用） | **普通大众：不装环境、不买显卡，打开网页输入口令即可** | 一台带 GPU 的云服务器（建议显存 ≥16 GB、Ubuntu 22.04/24.04 + NVIDIA 驱动、50 GB 磁盘）+ 域名 + 开放 80/443 | 已实现 `VOICETRACE_PUBLIC=1` 公开模式（访问口令、按 IP 每小时次数限制、排队上限、上传大小与时长限制、24 小时自动清理、隐藏全站历史与删除）与 `Dockerfile` / `docker-compose.yml` + Caddy 自动 HTTPS；在服务器上运行 `sudo bash deploy/start_server.sh` 一键部署，详见 `deploy/README.md` |
 | 轻量/商用版 | 需要大规模开放或商业运营 | 替换非商用模型或取得授权 + 正式运维 | 当前权重为 CC BY-NC 4.0 / 研究许可，不能直接商用 |
 
-在线网页版的基本部署路线：租用 GPU 云服务器 → 按「从零安装」安装 Python 3.12、FFmpeg 与本项目依赖、执行 `scripts/setup_models.py` → 用 Caddy/Nginx 反向代理提供 HTTPS → 对外只开放 80/443。**安全提醒**：当前 `app.py` 默认只监听 `127.0.0.1:8765` 且没有账号鉴权、限流和公网队列，不能直接绑 `0.0.0.0` 裸露到公网；公开上线前必须加访问控制与配额（这部分在开源后的下一步补充）。中国大陆境内服务器对外提供 Web 服务通常还需要 ICP 备案；香港/海外服务器可免备案但访问延迟与合规义务需自行评估。公开部署同样受模型非商业许可约束。
+**两种「一键」的区别**：`一键安装并启动.bat` 是给**有 NVIDIA 显卡的用户在自己电脑上**用的，全程双击、不碰命令行；`deploy/start_server.sh` 是给**买一台云 GPU 服务器并希望开放给大众访问的运营者**用的（仍需云服务器账号、费用、域名，中国大陆服务器通常还需 ICP 备案，且需要 SSH 登录执行一条命令）。没有显卡的普通用户自己家电脑装不了完整引擎，这是模型推理的硬件限制，只能访问运营者部署好的在线版。公开部署同样受模型非商业许可约束。
 
 ---
 
@@ -217,9 +230,15 @@ py -3.12 -m venv .venv
 
 ```
 new-chat/
-├─ 启动声鉴.bat                 # 一键启动并打开浏览器
-├─ 安装声鉴.bat                 # 一键安装环境与模型（新电脑）
+├─ 快速上手.txt                 # 一页纸新手说明（双击 bat 前先看这个）
+├─ 一键安装并启动.bat           # 普通用户首选：自动装 Python/依赖/模型 + 桌面快捷方式 + 启动并开浏览器
+├─ 启动声鉴.bat                 # 已安装后：一键启动并打开浏览器
+├─ 安装声鉴.bat                 # 只安装/修复环境与模型（不启动）
 ├─ 停止声鉴.bat                 # 停止本机 8765 端口服务
+├─ Dockerfile                   # 在线网页版镜像（Linux + NVIDIA GPU）
+├─ docker-compose.yml           # voicetrace + Caddy 自动 HTTPS 一键编排
+├─ .env.example                 # 公开部署环境变量样例
+├─ deploy/                      # 云 GPU 一键部署脚本、Caddyfile 与部署说明
 ├─ LICENSE                      # 代码 MIT 许可
 ├─ THIRD_PARTY_NOTICES.md       # 第三方模型/组件许可与限制
 ├─ CONTRIBUTING.md              # 贡献指南
@@ -257,7 +276,9 @@ new-chat/
 | --- | --- |
 | `scripts\start_voicetrace.ps1` | 启动器核心逻辑（`启动声鉴.bat` 调用；可加 `-NoBrowser` 只确保服务运行） |
 | `scripts\stop_voicetrace.ps1` | 停止监听端口的服务 |
-| `scripts\setup_windows.ps1` | 新电脑从零安装：创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；支持 `-CheckOnly` |
+| `scripts\oneclick_windows.ps1` | 本机一键安装并启动核心逻辑（`一键安装并启动.bat` 调用：显卡/磁盘检查 → 安装 → 快捷方式 → 启动） |
+| `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut` |
+| `deploy\start_server.sh` | Linux 云 GPU 服务器一键部署（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS），见 `deploy/README.md` |
 | `scripts\setup_models.py` | 幂等下载全部模型（支持 `--check` 只检查；`fast_download.py` 负责 HF 镜像分段下载） |
 | `scripts\smoke_models.py` | 各模型加载 / 前向冒烟 |
 | `scripts\run_pipeline_test.py` | 命令行直接跑完整流水线（不经过 Web 服务） |

@@ -1,0 +1,59 @@
+# 声鉴 VoiceTrace · 公开体验版一键部署（云 GPU 服务器）
+# 用法：cp .env.example .env 并修改 DOMAIN / 访问口令后，执行 bash deploy/start_server.sh
+services:
+  voicetrace:
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: voicetrace:v1.4.1
+    restart: unless-stopped
+    shm_size: "8gb"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    env_file: .env
+    environment:
+      VOICETRACE_HOST: 0.0.0.0
+      VOICETRACE_PORT: 8765
+      VOICETRACE_PUBLIC: "1"
+      VOICETRACE_TRUST_PROXY: "1"
+      VOICETRACE_COOKIE_SECURE: "1"
+      HF_HOME: /app/.cache/hf
+      PYTHONIOENCODING: utf-8
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ./.cache:/app/.cache
+    ports:
+      - "${VOICETRACE_BIND:-127.0.0.1}:8765:8765"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/public-config', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      voicetrace:
+        condition: service_started
+    environment:
+      DOMAIN: ${DOMAIN:?请在 .env 中设置 DOMAIN（已解析到本机的域名）}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -14,6 +14,7 @@ import numpy as np
 from .config import (
     AI_TOOL_KEYWORDS,
     CAPTURE_KEYWORDS,
+    MAX_DURATION,
     TRANSCODE_KEYWORDS,
 )
 
@@ -838,7 +839,8 @@ def analyze_quality(info: dict[str, Any], audio16k: np.ndarray, rms_db: np.ndarr
         reliability -= 3
     if trimmed:
         reliability -= 8
-        issues.append("文件超过 30 分钟，仅分析了前 30 分钟")
+        _lim = "10 分钟" if MAX_DURATION <= 600 else ("30 分钟" if MAX_DURATION >= 1800 else f"{MAX_DURATION / 60:.0f} 分钟")
+        issues.append(f"文件超过 {_lim}，仅分析了前 {_lim}")
     reliability = float(np.clip(reliability, 15, 98))
     return {
         "duration": round(duration, 3),

@@ -1,0 +1,10 @@
+{$DOMAIN} {
+	encode zstd gzip
+
+	# 公网体验版上传上限默认 120 MB；这里放宽到 256 MB 给应用自己按 VOICETRACE_MAX_UPLOAD_MB 精确限制
+	request_body {
+		max_size 256MB
+	}
+
+	reverse_proxy voicetrace:8765
+}

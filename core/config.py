@@ -22,6 +22,27 @@ APP_VERSION = "1.4.1"
 HOST = os.environ.get("VOICETRACE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICETRACE_PORT", "8765"))
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+# 部署模式：本地默认关闭；VOICETRACE_PUBLIC=1 时开启公开体验版默认值
+PUBLIC_MODE = os.environ.get("VOICETRACE_PUBLIC", "").strip().lower() in ("1", "true", "yes", "on")
+ACCESS_CODE = os.environ.get("VOICETRACE_ACCESS_CODE", "").strip()
+TRUST_PROXY = os.environ.get("VOICETRACE_TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on")
+COOKIE_SECURE = os.environ.get("VOICETRACE_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on")
+# 每个 IP 每小时可提交的检测任务数；0=不限（本地默认 0，公开模式默认 4）
+RATE_PER_HOUR = _env_int("VOICETRACE_RATE_PER_HOUR", 4 if PUBLIC_MODE else 0)
+# 同时排队/运行的任务上限；0=不限（全局仍串行占用 GPU，保证不爆显存）
+MAX_QUEUE = _env_int("VOICETRACE_MAX_QUEUE", 3 if PUBLIC_MODE else 0)
+# 历史任务自动清理小时数；0=不自动清理（本地默认 0，公开模式默认 24）
+RETENTION_HOURS = _env_int("VOICETRACE_RETENTION_HOURS", 24 if PUBLIC_MODE else 0)
+# 公开模式默认单文件 120 MB、最长 10 分钟；本地默认 600 MB、30 分钟
+MAX_UPLOAD_MB = _env_int("VOICETRACE_MAX_UPLOAD_MB", 120 if PUBLIC_MODE else 600)
+MAX_UPLOAD_BYTES = max(1, MAX_UPLOAD_MB) * 1024 * 1024
+
 # 模型路径
 AASIST4_DIR = MODELS_DIR / "AASIST4"
 SPECTRA_DIR = MODELS_DIR / "Spectra-AASIST3"
@@ -44,8 +65,7 @@ ENCODER_MAX_SAMPLES = 64200  # AASIST4 实际送入 encoder 的长度
 HOP_SECONDS = 1.0            # 离线时间轴滑窗步长（4.04 s 窗、1 s 步长；相邻窗口重叠约 75%）
 MAX_WINDOWS = 180            # 超长音频最多取 180 个窗口（均匀抽样）
 MIN_DURATION = 0.8           # 秒，低于此值拒绝
-MAX_DURATION = 1800          # 秒，超过 30 分钟仅处理前 30 分钟并提示
-MAX_UPLOAD_BYTES = 600 * 1024 * 1024
+MAX_DURATION = _env_int("VOICETRACE_MAX_DURATION_SEC", 600 if PUBLIC_MODE else 1800)  # 秒；公开模式默认 10 分钟，本地 30 分钟
 
 # 模型元数据（用于前端展示与白皮书）
 MODEL_CARDS = {

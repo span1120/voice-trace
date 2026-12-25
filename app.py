@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as dt
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -20,25 +22,35 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import find_ffmpeg, run_cmd, write_wav
 from core.config import (
+    ACCESS_CODE,
     APP_NAME,
     APP_VERSION,
+    COOKIE_SECURE,
     DATA_DIR,
     DEMOS_DIR,
     FFMPEG_CANDIDATES,
     HOST,
     JOBS_DIR,
+    MAX_DURATION,
+    MAX_QUEUE,
+    MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_MB,
     MODEL_CARDS,
     MODELS_DIR,
     PORT,
+    PUBLIC_MODE,
+    RATE_PER_HOUR,
+    RETENTION_HOURS,
     ROOT,
     STATIC_DIR,
+    TRUST_PROXY,
     WIN_SAMPLES,
     SR,
 )
@@ -59,6 +71,108 @@ ALLOWED_EXT = {
     ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".amr", ".ape",
     ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".ts", ".flv", ".3gp", ".wmv", ".mpeg", ".mpg",
 }
+
+# 公开体验版运行约束（本地模式默认全部关闭/不限）
+_JOB_SLOT = threading.BoundedSemaphore(1)   # 全局串行占用 GPU：多任务排队，避免并发爆显存
+_RATE_LOCK = threading.Lock()
+_RATE_HITS: dict[str, list[float]] = {}
+_ACCESS_TOKEN = hashlib.sha256(("vt-access:" + ACCESS_CODE).encode("utf-8")).hexdigest()[:32] if ACCESS_CODE else ""
+
+
+def _client_ip(request: Request) -> str:
+    """取客户端 IP；仅当明确配置 TRUST_PROXY=1（位于 Caddy/Nginx 后）才信任 X-Forwarded-For。"""
+    if TRUST_PROXY:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip()
+        real = request.headers.get("x-real-ip", "")
+        if real:
+            return real.strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _is_authed(request: Request) -> bool:
+    if not _ACCESS_TOKEN:
+        return True
+    if request.cookies.get("vt_session") == _ACCESS_TOKEN:
+        return True
+    code = request.headers.get("x-access-code", "")
+    return bool(code) and code.strip() == ACCESS_CODE
+
+
+def _ws_authed(ws: WebSocket) -> bool:
+    if not _ACCESS_TOKEN:
+        return True
+    if ws.cookies.get("vt_session") == _ACCESS_TOKEN:
+        return True
+    code = ws.query_params.get("code", "") or ws.headers.get("x-access-code", "")
+    return bool(code) and code.strip() == ACCESS_CODE
+
+
+def _rate_retry_after(ip: str) -> int:
+    """若该 IP 本小时配额已用完，返回需等待的秒数；否则返回 0。"""
+    if RATE_PER_HOUR <= 0:
+        return 0
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_HITS.get(ip, []) if now - t < 3600]
+        _RATE_HITS[ip] = hits
+        if len(hits) >= RATE_PER_HOUR:
+            return max(1, int(3600 - (now - hits[0])) + 1)
+    return 0
+
+
+def _rate_record(ip: str) -> None:
+    if RATE_PER_HOUR <= 0:
+        return
+    with _RATE_LOCK:
+        _RATE_HITS.setdefault(ip, []).append(time.time())
+
+
+def _active_job_count() -> int:
+    return sum(1 for s in JOB_STATE.values() if s.get("status") in ("queued", "running"))
+
+
+def _cleanup_expired_jobs() -> int:
+    """删除超过保留期的历史任务目录（公开模式默认 24 小时），返回删除数量。"""
+    if RETENTION_HOURS <= 0:
+        return 0
+    cutoff = time.time() - RETENTION_HOURS * 3600
+    removed = 0
+    active = {jid for jid, s in JOB_STATE.items() if s.get("status") in ("queued", "running")}
+    try:
+        entries = list(JOBS_DIR.iterdir())
+    except OSError:
+        return 0
+    for p in entries:
+        if not p.is_dir() or p.name in active or not re.fullmatch(r"[a-f0-9]{6,20}", p.name):
+            continue
+        try:
+            mtime = p.stat().st_mtime
+            if mtime < cutoff:
+                shutil.rmtree(p, ignore_errors=True)
+                JOB_STATE.pop(p.name, None)
+                JOB_EVENTS.pop(p.name, None)
+                removed += 1
+        except OSError:
+            continue
+    # 清理内存中已完成且超过保留期的任务状态（结果仍从磁盘按需读取）
+    for jid in list(JOB_STATE.keys()):
+        s = JOB_STATE[jid]
+        if s.get("status") in ("done", "error") and (s.get("finished_at") or s.get("created_at") or 0) < cutoff:
+            JOB_STATE.pop(jid, None)
+            JOB_EVENTS.pop(jid, None)
+    return removed
+
+
+def _cleanup_loop(stop_evt: threading.Event) -> None:
+    while not stop_evt.wait(300):
+        try:
+            n = _cleanup_expired_jobs()
+            if n:
+                log.info("retention cleanup removed %d expired jobs (keep %dh)", n, RETENTION_HOURS)
+        except Exception as e:  # noqa: BLE001
+            log.warning("retention cleanup failed: %s", e)
 
 
 @asynccontextmanager
@@ -88,13 +202,37 @@ async def lifespan(app: FastAPI):
         except Exception as e:  # noqa: BLE001
             log.warning("warmup failed: %s", e)
     threading.Thread(target=_warm, daemon=True, name="vt-warmup").start()
+    cleanup_stop = threading.Event()
+    if RETENTION_HOURS > 0:
+        try:
+            _cleanup_expired_jobs()
+        except Exception as e:  # noqa: BLE001
+            log.warning("startup cleanup failed: %s", e)
+        threading.Thread(target=_cleanup_loop, args=(cleanup_stop,), daemon=True, name="vt-cleanup").start()
+        log.info("public=%s access_code=%s rate_per_hour=%s max_queue=%s retention_hours=%s max_upload_mb=%s max_duration_s=%s",
+                 PUBLIC_MODE, bool(ACCESS_CODE), RATE_PER_HOUR, MAX_QUEUE, RETENTION_HOURS, MAX_UPLOAD_MB, MAX_DURATION)
     yield
+    cleanup_stop.set()
 
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.middleware("http")
+async def access_gate(request: Request, call_next):
+    """设置了 VOICETRACE_ACCESS_CODE 时保护 API；页面/静态资源与口令接口放行。"""
+    if _ACCESS_TOKEN:
+        path = request.url.path
+        public_paths = ("/", "/api/public-config", "/api/auth", "/favicon.ico", "/static/")
+        if path.startswith("/static/") or path in public_paths:
+            return await call_next(request)
+        if path.startswith("/api/") or path.startswith("/ws/"):
+            if not _is_authed(request):
+                return JSONResponse({"detail": "需要访问口令"}, status_code=401)
+    return await call_next(request)
 
 
 # --------------------------------------------------------------------------- #
@@ -148,13 +286,15 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
     workdir = JOBS_DIR / job_id
     state = JOB_STATE[job_id]
     try:
-        state["status"] = "running"
-        result = process_file(
-            source, workdir, filename, mode, manager,
-            emit=lambda ev: _emit_threadsafe(job_id, ev),
-            job_id=job_id, file_size=file_size,
-        )
-        _ensure_playback(workdir, source)
+        with _JOB_SLOT:
+            state["status"] = "running"
+            state["started_at"] = time.time()
+            result = process_file(
+                source, workdir, filename, mode, manager,
+                emit=lambda ev: _emit_threadsafe(job_id, ev),
+                job_id=job_id, file_size=file_size,
+            )
+            _ensure_playback(workdir, source)
         state["status"] = "done"
         state["result"] = result
         state["finished_at"] = time.time()
@@ -163,6 +303,7 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
         log.exception("job %s failed", job_id)
         state["status"] = "error"
         state["error"] = f"{type(e).__name__}: {e}"
+        state["finished_at"] = time.time()
         _emit_threadsafe(job_id, {"type": "error", "message": state["error"]})
 
 
@@ -259,6 +400,44 @@ def _av_status() -> dict[str, Any]:
         return {"available": False, "error": f"{type(e).__name__}: {e}"}
 
 
+@app.get("/api/public-config")
+def public_config(request: Request):
+    if RETENTION_HOURS > 0:
+        privacy = (f"公开体验版：文件仅用于本次 AI 检测，上传内容与检测记录将在 {RETENTION_HOURS} 小时后自动删除；"
+                   "请勿上传非本人所有或含敏感信息的材料。检测结果仅供辅助参考，不构成法律或事实认定的唯一依据。")
+    else:
+        privacy = "本机版：文件只保存在这台电脑上，不会上传到云端。检测结果仅供辅助参考。"
+    return {
+        "public": PUBLIC_MODE,
+        "access_required": bool(ACCESS_CODE),
+        "authed": _is_authed(request),
+        "max_upload_mb": MAX_UPLOAD_MB,
+        "max_duration_sec": MAX_DURATION,
+        "rate_per_hour": RATE_PER_HOUR,
+        "queue_limit": MAX_QUEUE,
+        "retention_hours": RETENTION_HOURS,
+        "privacy_text": privacy,
+        "version": APP_VERSION,
+    }
+
+
+@app.post("/api/auth")
+async def auth_access(request: Request):
+    if not ACCESS_CODE:
+        return {"ok": True}
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    code = str((body or {}).get("code") or "").strip() if isinstance(body, dict) else ""
+    if not code or not hmac.compare_digest(code, ACCESS_CODE):
+        raise HTTPException(401, "访问口令不正确")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie("vt_session", _ACCESS_TOKEN, max_age=30 * 24 * 3600, httponly=True,
+                    samesite="lax", secure=COOKIE_SECURE, path="/")
+    return resp
+
+
 @app.get("/api/health")
 def health():
     st = manager.status()
@@ -326,8 +505,15 @@ def demo_audio(demo_id: str):
 # 上传与任务
 # --------------------------------------------------------------------------- #
 @app.post("/api/jobs")
-async def create_job(file: UploadFile = File(...), mode: str = Form("auto")):
+async def create_job(request: Request, file: UploadFile = File(...), mode: str = Form("auto")):
     mode = mode if mode in ("auto", "speech", "song") else "auto"
+    ip = _client_ip(request)
+    if MAX_QUEUE > 0 and _active_job_count() >= MAX_QUEUE:
+        raise HTTPException(503, f"当前排队任务已满（最多 {MAX_QUEUE} 个），请稍后再试")
+    wait_s = _rate_retry_after(ip)
+    if wait_s > 0:
+        mins = max(1, (wait_s + 59) // 60)
+        raise HTTPException(429, f"本小时体验次数已用完（每小时 {RATE_PER_HOUR} 次），请约 {mins} 分钟后再试")
     filename = file.filename or "upload.bin"
     ext = Path(filename).suffix.lower()
     if ext and ext not in ALLOWED_EXT:
@@ -346,8 +532,8 @@ async def create_job(file: UploadFile = File(...), mode: str = Form("auto")):
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > 600 * 1024 * 1024:
-                    raise HTTPException(413, "文件超过 600 MB 上限")
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, f"文件超过 {MAX_UPLOAD_MB} MB 上限")
                 f.write(chunk)
     except HTTPException:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -358,6 +544,7 @@ async def create_job(file: UploadFile = File(...), mode: str = Form("auto")):
     if total == 0:
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(400, "空文件")
+    _rate_record(ip)
     state = {
         "id": job_id, "status": "queued", "filename": safe_name, "original_filename": filename,
         "file_size": total, "mode": mode, "created_at": time.time(), "workdir": str(workdir),
@@ -372,6 +559,9 @@ async def create_job(file: UploadFile = File(...), mode: str = Form("auto")):
 
 @app.get("/api/jobs")
 def list_jobs(limit: int = 30):
+    if PUBLIC_MODE:
+        # 公开体验版不暴露全站历史：每个人只看到自己当前报告链接，避免泄露他人上传内容
+        return {"jobs": [], "public_mode": True}
     items = []
     if JOBS_DIR.exists():
         for p in JOBS_DIR.iterdir():
@@ -484,6 +674,8 @@ def job_report_html(job_id: str):
 
 @app.delete("/api/jobs/{job_id}")
 def delete_job(job_id: str):
+    if PUBLIC_MODE:
+        raise HTTPException(403, "公开体验版不支持手动删除，任务到期会自动清理")
     if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
         raise HTTPException(400, "invalid job id")
     p = JOBS_DIR / job_id
@@ -499,6 +691,9 @@ def delete_job(job_id: str):
 # --------------------------------------------------------------------------- #
 @app.websocket("/ws/jobs/{job_id}")
 async def ws_job(ws: WebSocket, job_id: str):
+    if not _ws_authed(ws):
+        await ws.close(code=4401)
+        return
     await ws.accept()
     WS_CONNS.setdefault(job_id, set()).add(ws)
     try:
@@ -548,6 +743,9 @@ def _score_live_window(window: np.ndarray) -> dict[str, Any]:
 
 @app.websocket("/ws/mic")
 async def ws_mic(ws: WebSocket):
+    if not _ws_authed(ws):
+        await ws.close(code=4401)
+        return
     await ws.accept()
     MIC_CONNS.add(ws)
     rolling = np.zeros(0, dtype=np.float32)
