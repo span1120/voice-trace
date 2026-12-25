@@ -1020,6 +1020,50 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
 
     # ---- 人声生理约束筛查章节 ----
     ph = r.get("physiology") or {}
+
+    def _aux_block_html(title: str, blk: dict, score_label: str) -> str:
+        if not (blk.get("available") and blk.get("applicable")):
+            return ""
+        try:
+            s = float(blk.get("score") or 0)
+        except Exception:
+            s = 0.0
+        col = "#ff6b6b" if blk.get("verdict") == "suspicious" else ("#e8b84b" if blk.get("verdict") == "weak" else "#22d3a6")
+        exp = blk.get("explanations") or {}
+        comps = "".join(
+            "<div style='margin-bottom:9px'><div style='display:flex;justify-content:space-between;font-size:12.5px'>"
+            f"<b>{_esc(c.get('name'))}（权重 {float(c.get('weight') or 0) * 100:.0f}%）</b>"
+            f"<span class='mono'>{float(c.get('score') or 0):.1f} / 100</span></div>"
+            f"<div class='bar'><i style='width:{max(0.0, min(100.0, float(c.get('score') or 0))):.0f}%'></i></div>"
+            f"<div style='font-weight:600;margin-top:3px'>{_esc(c.get('headline'))}</div>"
+            f"<div class='muted'>{_esc(c.get('detail'))}</div></div>"
+            for c in blk.get("components", [])
+        )
+        mets = "".join(
+            f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
+            for m in blk.get("metrics_cards", [])
+        )
+        for_ai = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in (exp.get("for_ai") or [])[:4])
+        cav = "".join(f"<li>{_esc(x)}</li>" for x in (exp.get("caveats") or []))
+        src = blk.get("source") or ""
+        src_tag = "基于分离人声轨" if src == "vocals" else ("基于原始混音" if src == "mix" else "人脸关键点")
+        return (
+            f"<h2>{_esc(title)}</h2>"
+            f"<div class='card' style='border-left:4px solid {col}'>"
+            f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
+            f"<div><span class='muted'>{_esc(score_label)}</span><div class='score-sm' style='color:{col}'>{s:.1f} <span style='font-size:14px' class='muted'>/ 100</span></div></div>"
+            f"<div><span class='tag'>结论：{_esc(blk.get('label'))}</span><span class='tag'>{_esc(src_tag)}</span><span class='tag'>不直接参与概率融合</span></div></div>"
+            f"<div class='bar' style='height:10px;margin:10px 0'><i style='width:{s:.0f}%;background:{col}'></i></div>"
+            f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(blk.get('headline'))}</div><div>{_esc(blk.get('summary'))}</div></div>"
+            f"<div class='grid2'><div class='card'><b>分量（0–100 异常倾向，50 为中性）</b>{comps}</div>"
+            f"<div class='card'><b>实测指标</b><table>{mets}</table></div></div>"
+            f"<div class='card'><b>达到阈值的线索</b><ul>{for_ai or '<li>未达到异常阈值（不能反推为真人/自然）。</li>'}</ul></div>"
+            f"<div class='card'><b>局限与复核建议</b><ul>{cav or '<li>无额外限制。</li>'}</ul></div>"
+        )
+
+    articulation_html = _aux_block_html("发音/咬字动力学（音节节奏 / 元音空间与共振峰 / 辅音对比度）", r.get("articulation") or {}, "咬字动力学异常指数")
+    environment_html = _aux_block_html("录音环境与现场痕迹（房间尾音 / 近讲爆破音 / 动态与底噪）", r.get("environment") or {}, "环境合成感指数")
+    expression_html = _aux_block_html("表情微动态（眨眼规律性 / 上半脸参与度 / 上下半脸协同）", (r.get("av_sync") or {}).get("expression_dynamics") or {}, "表情微动态异常指数")
     physiology_html = ""
     if ph.get("available") and ph.get("applicable"):
         phs = float(ph.get("score") or 0)
@@ -1267,6 +1311,9 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {f'<h2>逐窗口证据表（{len(timeline)} 窗 · 4.04 s 窗）</h2><table><tr><th>#</th><th>时间窗</th><th>融合 P(AI)</th><th>融合 logit</th>{model_heads}<th>标记</th></tr>{rows_windows}</table><p class="muted">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型原始 logit 可在 JSON 报告与网页结果页查看。</p>' if rows_windows else ''}
 {pitch_html}
 {physiology_html}
+{articulation_html}
+{environment_html}
+{expression_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

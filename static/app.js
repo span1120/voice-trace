@@ -325,8 +325,8 @@ function renderHome() {
       ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
-      ['05', '多维取证 + 修音 + 生理约束', '六维声学取证 + F0 音高轨迹、半音量化、平台与阶梯瞬跳 + 跨音区音色/音高—力量/无气口筛查'],
-      ['06', '声画一致性', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频'],
+      ['05', '多维取证 + 修音 + 生理/咬字/环境', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + AST 整曲模型'],
+      ['06', '声画一致性 + 表情微动态', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
@@ -1256,6 +1256,66 @@ function renderResult(r) {
     <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('alert', 16)} 本次达到阈值的人声生理线索</h3>${phExpList}</section>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 生理约束筛查的局限与复核建议</h3><ul>${(ph.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
 
+  // ===== 发音/咬字动力学 =====
+  const ar = r.articulation || {};
+  const arAvail = !!(ar.available && ar.applicable);
+  const arTone = ar.verdict === 'suspicious' ? 'ai' : (ar.verdict === 'natural' ? 'real' : 'neutral');
+  const arComponentsHtml = (ar.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}% · 贡献 ${Number(c.weighted || 0).toFixed(1)} 分</small></b><span>${scv.toFixed(0)}<small> / 100 异常倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const arMetricsHtml = (ar.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const articulationBlock = arAvail ? `
+    <div class="section-head"><div><div class="eyebrow">ARTICULATION & PRONUNCIATION DYNAMICS</div><h2>发音/咬字动力学：字头、元音空间与音节节奏有没有“人味”</h2><p>不看歌词内容，只测咬字动作的时间—频谱动力学：① 音节间隔是否像节拍器一样过度均匀；② 元音 F1–F2 空间与共振峰过渡是否被压窄或抹得过分平滑；③ 清辅音/摩擦音对比度是否缺失。依据是语音产生的协同构音与清浊交替规律；只作可解释旁证，<b>不直接改写综合概率</b>，也不等同于歌词识别或原唱逐字比对。</p></div><div class="sh-side"><span class="chip ${arTone}">${esc(ar.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${arTone}">
+          <div class="pv-score-k">咬字动力学异常指数</div>
+          <div class="pv-score-big"><b>${Number(ar.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥62 异常 · ≥54 弱疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${ar.source === 'vocals' ? '基于分离人声轨' : '基于混音音轨'}</span><span class="chip">分析 ${Number(ar.metrics?.analysis_seconds || 0).toFixed(1)} s</span><span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(ar.headline || '')}</div>
+          <p class="dim-summary">${esc(ar.summary || '')}</p>
+          <div class="pv-components">${arComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${arMetricsHtml}</section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的咬字线索</h3>${reasonList((ar.explanations?.for_ai || []).slice(0, 4), '未达到咬字动力学异常阈值。这只说明没有检出「过度均匀/过度平滑/辅音缺失」，不能反推为真人或自然咬字。')}</section>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 咬字动力学的局限与复核建议</h3><ul>${(ar.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
+  // ===== 录音环境 / 现场痕迹 =====
+  const env = r.environment || {};
+  const envAvail = !!(env.available && env.applicable);
+  const envTone = env.verdict === 'suspicious' ? 'ai' : (env.verdict === 'natural' ? 'real' : 'neutral');
+  const envComponentsHtml = (env.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}% · 贡献 ${Number(c.weighted || 0).toFixed(1)} 分</small></b><span>${scv.toFixed(0)}<small> / 100 异常倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const envMetricsHtml = (env.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const environmentBlock = envAvail ? `
+    <div class="section-head"><div><div class="eyebrow">RECORDING ENVIRONMENT · LIVE PRESENCE</div><h2>录音环境/现场痕迹：房间里有没有留下“人真的在这里唱”的物理证据</h2><p>检查三类环境旁证：① 乐句结束后的房间混响尾音（衰减是否过干）；② 近讲爆破音/呼吸气流低频瞬态；③ 人声动态范围与混音底噪/工频哼声。真人现场/手机直录通常会留下这些痕迹，但录音棚、降噪、修音与母带也会让真唱“过干过净”，因此<b>只作弱旁证、不直接改写综合概率</b>，检出环境声也不能证明真人。</p></div><div class="sh-side"><span class="chip ${envTone}">${esc(env.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${envTone}">
+          <div class="pv-score-k">环境合成感指数</div>
+          <div class="pv-score-big"><b>${Number(env.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥64 缺失疑点 · ≥56 偏干净（弱旁证）</div>
+          <div class="pv-tags"><span class="chip">${env.source === 'vocals' ? '人声轨 + 原始混音' : '混音音轨'}</span><span class="chip">分析 ${Number(env.metrics?.analysis_seconds || 0).toFixed(1)} s</span><span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(env.headline || '')}</div>
+          <p class="dim-summary">${esc(env.summary || '')}</p>
+          <div class="pv-components">${envComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${envMetricsHtml}</section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的环境/现场线索</h3>${reasonList((env.explanations?.for_ai || []).slice(0, 4), '未达到环境痕迹异常阈值；环境声处于常见范围（多数录音室/直播翻录样本都为中性）。')}</section>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 环境/现场痕迹的局限与复核建议</h3><ul>${(env.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -1326,6 +1386,22 @@ function renderResult(r) {
     ? `综合 AI 概率由<b>整曲校准后 ${Number(avBasePct).toFixed(1)}%</b>${avMusicPrefix} 经声画证据保守调整 <b>${avDeltaPct >= 0 ? '+' : ''}${avDeltaPct.toFixed(1)} 个百分点</b>（logit ${Number(avFusion.logit_delta) >= 0 ? '+' : ''}${Number(avFusion.logit_delta).toFixed(3)}）→ <b>${Number(avFusion.p_after_av_pct).toFixed(1)}%</b>`
     : `声画证据本次<b>未调整综合分</b>（整曲校准后 ${avBasePct != null ? Number(avBasePct).toFixed(1) + '%' : '—'}${avMusicPrefix}；声画指数需偏离 50 超过 6 分且置信度 ≥45 才触发，上限 ±0.40 logit）`;
   const avQuality = av.quality || {};
+  const ed = av.expression_dynamics || {};
+  const edAvail = !!(ed.available && ed.applicable);
+  const edTone = ed.verdict === 'suspicious' ? 'ai' : (ed.verdict === 'natural' ? 'real' : 'neutral');
+  const edComponentsHtml = (ed.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 异常倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const edMetricsHtml = (ed.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const expressionDynBlock = edAvail ? `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 表情微动态：眨眼规律性 · 上半脸参与度 · 上下半脸协同 <span class="chip ${edTone}" style="margin-left:8px">${esc(ed.label || '')} · ${Number(ed.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(ed.headline || '')}。表情微动态指数只作旁证、不改综合分：真人唱歌时眉眼/面中部常随发声与情绪一起动，眨眼间隔随机；只驱动口型的数字人或「表情表演」可能出现上半脸冻结、上下半脸各动各的或眨眼间隔异常规律。短片段 0–1 次眨眼可能完全正常。</p>
+      <div class="pv-components">${edComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${edMetricsHtml}</section>
+      ${reasonList((ed.explanations?.for_ai || []).slice(0, 3), '表情微动态未达到异常阈值。')}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 表情微动态的局限</h3><ul>${(ed.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>` : '';
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -1345,6 +1421,7 @@ function renderResult(r) {
       </div>
     </section>
     <section class="pv-metrics-grid">${avMetricsHtml}</section>
+    ${expressionDynBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -1370,6 +1447,8 @@ function renderResult(r) {
   if (isVideo) chips.push(`<span class="chip blue">视频 · 音轨 + 逐帧画面</span>`);
   if (pitch.available) chips.push(`<span class="chip ${pTone}">修音 ${pScore == null ? '—' : pScore.toFixed(0)} / 100 · ${esc(pitch.label || '')}</span>`);
   if (ph.available && ph.applicable) chips.push(`<span class="chip ${phTone}">生理约束 ${Number(ph.score || 0).toFixed(0)} / 100 · ${esc(ph.label || '')}</span>`);
+  if (ar.available && ar.applicable) chips.push(`<span class="chip ${arTone}">咬字动力学 ${Number(ar.score || 0).toFixed(0)} / 100 · ${esc(ar.label || '')}</span>`);
+  if (env.available && env.applicable) chips.push(`<span class="chip ${envTone}">环境痕迹 ${Number(env.score || 0).toFixed(0)} / 100 · ${esc(env.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
@@ -1491,6 +1570,10 @@ function renderResult(r) {
 
   ${physiologyBlock}
 
+  ${articulationBlock}
+
+  ${environmentBlock}
+
   ${visualBlock}
 
   ${avBlock}
@@ -1543,13 +1626,17 @@ function initResultInteractions(r, ctx) {
   const btnCopy = $('#btnCopy');
   if (btnCopy) btnCopy.addEventListener('click', async () => {
     const v = r.verdict || {}, sc = r.score || {};
-    const p = r.pitch || {}, vv = r.visual || {}, av = r.av_sync || {}, ph = r.physiology || {};
+    const p = r.pitch || {}, vv = r.visual || {}, av = r.av_sync || {}, ph = r.physiology || {}, arC = r.articulation || {}, envC = r.environment || {};
     const extra = [];
     if (p.available) extra.push(`修音痕迹指数：${p.score} / 100（${p.label || ''}）`);
     if (ph.available && ph.applicable) extra.push(`人声生理约束指数：${Number(ph.score || 0).toFixed(0)} / 100（${ph.label || ''}；跨音区音色/音高—力量/气口，仅旁证，不改分）`);
+    if (arC.available && arC.applicable) extra.push(`咬字动力学指数：${Number(arC.score || 0).toFixed(0)} / 100（${arC.label || ''}；音节节奏/共振峰/辅音对比，仅旁证，不改分）`);
+    if (envC.available && envC.applicable) extra.push(`环境合成感指数：${Number(envC.score || 0).toFixed(0)} / 100（${envC.label || ''}；房间尾音/近讲/动态，仅弱旁证，不改分）`);
     if (vv.available) extra.push(`画面 AI 概率：${Number(vv.p_ai).toFixed(1)}%（${vv.label || ''}）`);
     if (av.available && av.applicable) {
       extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
+      const edC = av.expression_dynamics || {};
+      if (edC.available && edC.applicable) extra.push(`表情微动态指数：${Number(edC.score || 0).toFixed(0)} / 100（${edC.label || ''}；眨眼/上半脸参与/上下半脸协同，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
@@ -2250,7 +2337,7 @@ function renderTech() {
     </section>
   </div>
 
-  <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL</div><h2>声画跨模态一致性：声音是否牵动了表情与口型</h2><p>真实演唱时，声带驱动的音节能量、元音开口度与基频会带动口型、唇形、眉眼和头部动作；对口型/表演式假唱则常表现为同步弱、零延迟反向、表情先于声音、元音开口与口型不匹配。以下为五项评分、档位与本机实测。</p></div></div>
+  <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL</div><h2>声画跨模态一致性：声音是否牵动了表情与口型</h2><p>真实演唱时，声带驱动的音节能量、元音开口度与基频会带动口型、唇形、眉眼和头部动作；对口型/表演式假唱则常表现为同步弱、零延迟反向、表情先于声音、元音开口与口型不匹配。以下为五项评分、档位与本机实测；同一批人脸关键点还会额外输出「表情微动态」旁证（眨眼/上半脸参与/上下半脸协同，不改分）。</p></div></div>
   <section class="panel panel-pad reveal" style="overflow-x:auto">
     <table class="tech-table"><thead><tr><th style="min-width:130px">分项（权重）</th><th>怎么测</th><th>科学依据</th><th>什么时候会失灵</th><th style="width:96px">分值含义</th></tr></thead><tbody>
       <tr><td><b>① 音节级口型—能量同步（30%）</b></td><td>MediaPipe Face Landmarker 以 15 fps 追踪 478 点，取 inner-lip gap、外唇面积、口宽合成口型开合；与人声 RMS / onset 包络做 1.5–6 Hz 带通后，±350 ms 搜索正相关峰值；120 次 2–6 s 循环移位替代检验给 p 值。</td><td>说/唱的音节重音由呼吸—声带—构音器官协同产生，口型开合应在 0–150 ms 内随能量增大；r 接近 0 或视觉大幅领先说明动作不是由这段声音驱动的。</td><td>手持麦遮挡口周、侧脸、低分辨率、快歌/说唱口型密集、慢歌口型幅度小；整体音画偏移（转码/蓝牙延迟）会造成统一滞后或领先，需结合各项延迟一起看。</td><td>r≥0.30 且延迟合理 →16 分；0.20–0.30 →28；0.12–0.20 →42；&lt;0.08 →68；大幅错位 →64</td></tr>
@@ -2272,6 +2359,37 @@ function renderTech() {
       <tr><td><b>③ 换气/气口充分性（20%）</b></td><td>寻找浊音段之间 0.06–1.5 s 的非浊音间隙作为乐句边界；用「高谱质心 &gt;1.8 kHz、谱平坦度 ≥0.045、高于噪声底 6 dB、后接起唱」估计气口样事件；统计乐句间隙数、气口率、最长连续浊音秒数、近乎无声硬切口比例。</td><td>真人连续演唱需要换气；歌越长而乐句边界完全无气口样湍流、或连续浊音超过 8–12 秒无换气、或绝大多数间隙是无声硬切口，与人类呼吸生理不符，更常见于逐句拼接/生成的音轨。</td><td>录音室可以剪掉气口；降噪会削弱气声；Demucs 分离会让人声轨的气口变淡；反过来 AI 歌曲也常采样真实呼吸声，所以「有气口」不能证明真人。短片段（&lt;4 个乐句边界）不触发。</td><td>≥4 个间隙且 0 气口 →+22；≥6 个间隙且气口率≤10% →+12；最长连续浊音≥8 s →+12，≥12 s 再 +8；硬切口占比≥75% →+8；权重 20%</td></tr>
     </tbody></table>
     <p class="extra-note" style="margin-top:10px"><b>本机小样本实测（只作工程验证，不是准确率声明）：</b>用户确认的 AI 假唱 0b740 生理指数 <b>72.2</b>（跨音区音色 d=0.795、R²=0.089、音域 8.3 半音 → 86 分；音高—质心 ρ=−0.235、音高—响度 ρ=+0.186 → 64 分；气口 6/12 未触发），是 8 个测试样本中唯一进入「存在生理约束疑点」的；另一 AI 样本 2146 为 64.0（d=0.794→78 分，其余中性）；真人 115205 为 47.6（d=1.052、ρ质心=+0.539），095615 为 47.6，db66 为 41.6（d=1.589 自然变化）；144228 为 41.6，125416 为 47.6。样本量小、片段短（15–50 s），且多数是直播翻录，阈值只作保守筛查；高分仍需人工听审换声点、极限音区，低分不能证明真人。</p>
+  </section>
+
+  <div class="section-head"><div><div class="eyebrow">ARTICULATION & ENVIRONMENT</div><h2>v1.7 新增：发音/咬字动力学与录音环境/现场痕迹（仅旁证，不改分）</h2><p>两项都只提供可解释指标与保守异常指数；达到阈值时才进入顶部证据栏。前者看字头、元音空间与节奏有没有「人味」，后者看房间与麦克风有没有留下物理痕迹。</p></div></div>
+  <div class="tech-grid-2">
+    <section class="panel tech-block reveal">
+      <h2>${icon('sliders', 19)} 发音/咬字动力学（音频，0–100 异常倾向）</h2>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 音节节奏连续性（35%）</b></td><td>10 ms RMS 包络平滑后找能量峰（prominence 0.06、间隔 ≥120 ms），统计音节速率与间隔变异系数 CV。</td><td>真人会因呼吸、连读、情绪、抢拍/拖拍产生弹性；CV&lt;0.20 像节拍器，可能按固定时值逐字合成或强量化。CV 0.36–0.90 只降到 45 分并视为自然波动。</td><td>电子舞曲、说唱、儿歌、强节拍编曲天然均匀；慢歌/长音会减少峰数。</td></tr>
+        <tr><td><b>② 元音空间与共振峰运动（35%）</b></td><td>浊音帧 12 阶 LPC 估计 F1/F2，算 F1–F2 协方差离散度（Hz）、相邻有效帧共振峰速度中位数与 &gt;25 Hz/10ms 快速过渡占比。</td><td>自然咬字在辅音—元音交界有快速共振峰滑动与协同构音欠冲；元音空间过窄且运动过平滑（&lt;45,000 且 &lt;35 Hz/10ms）提示拼接/合成或过度降噪。</td><td>Demucs 分离、混响、伴奏掩蔽、低码率会抹平过渡；不同声道长度未归一。</td></tr>
+        <tr><td><b>③ 辅音/清浊咬字对比（30%）</b></td><td>非浊音活跃帧占比；非浊音段 512 点 STFT 谱质心与 2–7 kHz 高频占比。</td><td>真人 b/p/t/k/s/sh 等清辅音会产生短促宽带摩擦/爆破；占比 &lt;1.5% 且高频弱提示字头被抹平或几乎无清辅音，常见于克隆歌声或强分离。</td><td>连音/气声唱法、慢歌、麦克风低通、Demucs 会把清音判成伴奏或被去掉；不能识别具体字词。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位：≥62 咬字动力学异常 · 54–61 弱疑点 · ≤44 自然 · 其余常见。本机 20+ 样本实测大多落在 44–53；本版<b>未实现</b>歌词识别与原唱逐字咬字比对。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('music', 19)} 录音环境/现场痕迹（音频，0–100 合成感）</h2>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 房间声/混响尾音（35%）</b></td><td>在人声活跃乐句结束后，测 RMS 下降 15 dB 的耗时（≥3 个可测尾音才评分）；&lt;0.04 s 加 14 分，&lt;0.07 s 加 8 分。</td><td>现场/手机直录的房间尾音通常 0.1–0.8 s；几乎瞬间消失的极干尾音更像干声合成或强降噪/分离。</td><td>录音棚静音室、强降噪、Demucs 分离、AI 叠加混响；短片段可测尾音不足则不评分。</td></tr>
+        <tr><td><b>② 近讲爆破音与现场细节（35%）</b></td><td>35–160 Hz 带通包络峰，要求比宽带更突出的低频瞬态；统计每分钟次数并配合人声动态范围。</td><td>手机近讲/现场常有喷麦、呼吸气流、低频近讲瞬态；完全检不到且动态范围很宽提示「过净」。</td><td>专业棚录、防喷罩、后期降噪、AI 采样呼吸/喷麦；不能识别具体喷麦音。</td></tr>
+        <tr><td><b>③ 动态范围/压缩（30%）</b></td><td>人声 RMS 的 p95–p5 动态范围与峰值因数；&lt;14 dB 加 12 分、&lt;20 dB 加 6 分、&gt;45 dB 减 6 分。</td><td>强压缩/限幅会抹平强弱变化；真人现场通常更宽。</td><td>母带压缩、直播平台限幅、录音棚压缩会让真唱变窄。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位：≥64 缺少环境/现场痕迹 · 56–63 偏干净 · ≤44 环境痕迹自然 · 其余常见。本机实测多数为中性 46–54，仅少数 AI 样本进入 57–59 弱疑点；<b>检出环境声不能证明真人</b>。</p>
+    </section>
+  </div>
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('visual', 19)} 表情微动态：眨眼规律性、上半脸参与度、上下半脸协同（视频，仅可见人脸）</h2>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI/对口型</th><th>什么时候失灵</th></tr></thead><tbody>
+      <tr><td><b>① 眨眼自然度（30%）</b></td><td>15 fps 眼裂关键点相对 1.2 s 局部中位基线下沉 &gt;60%、持续 1–4 帧且前后 2 帧内回升到基线 &gt;70% 记一次 V 形眨眼；统计每分钟次数与间隔 CV。</td><td>真人眨眼随机；数字人/对口型视频可能不眨眼、间隔固定或与表情脱钩。≥4 次且间隔 CV&lt;0.20 加 14 分；长片段 0 次仅加 5 分。</td><td>15 fps 抽帧/美颜平滑会漏掉短眨眼；短片段 0–1 次眨眼完全正常；墨镜/刘海遮挡。</td></tr>
+      <tr><td><b>② 上半脸参与度（35%）</b></td><td>抬眉幅度、眼裂幅度、口型幅度（p95–p5）及各自 CV；口型活跃（CV≥0.09）但抬眉幅度&lt;0.055 且眼裂&lt;0.12 时加 14 分。</td><td>真实演唱时眉眼、面中部与下颌常共同参与；只有嘴动、上半脸几乎冻结更像只驱动口型的数字人。</td><td>面无表情/投入闭眼/夸张瞪眼等表演风格；手持麦遮挡、侧脸关键点误差。</td></tr>
+      <tr><td><b>③ 上下半脸协同（35%）</b></td><td>4 Hz 时间线上抬眉—口型、眼裂—口型的 Spearman 相关与 p 值；两者显著同向 ≥0.18 减 8 分，显著反向加 10 分，都不相关且口型活跃加 6 分。</td><td>表情由同一套神经肌肉驱动时上下半脸多同向激活；显著反向或各动各的提示表情可能是分离动画/对嘴表演。</td><td>镜头切换/头部大幅运动/人脸抖动；表演风格与遮挡。</td></tr>
+    </tbody></table>
+    <p class="extra-note">表情微动态指数只作旁证、不改综合分；本机有脸样本实测多集中在 46–53（常见/自然），说明现有样本中未出现明显机械眨眼或上半脸冻结，该模块更可能在高拟真数字人/虚拟主播视频上才触发。</p>
   </section>
 
   <div class="section-head"><div><div class="eyebrow">SIX DIMENSIONS</div><h2>六维声学取证：原理、实测与局限</h2><p>所有指标都在本机用 NumPy/SciPy/librosa/WavLM 实时计算；不同内容类型会自动降权或标记不可测。</p></div></div>

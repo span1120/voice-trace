@@ -465,6 +465,36 @@ def build_explanations(
         for item in (av_exp.get("for_real") or [])[:3]:
             add(for_real, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
                 0.55 * float(item.get("strength", 0.3)))
+        # 表情微动态（眨眼/上半脸参与/上下半脸协同；仅旁证，不改分）
+        ed = av.get("expression_dynamics") or {}
+        if ed.get("applicable"):
+            ed_exp = ed.get("explanations") or {}
+            for item in (ed_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"表情微动态：{item.get('title', '')}", item.get("detail", ""),
+                    0.50 * float(item.get("strength", 0.3)))
+            for item in (ed_exp.get("for_real") or [])[:1]:
+                add(for_real, f"表情微动态：{item.get('title', '')}", item.get("detail", ""),
+                    0.45 * float(item.get("strength", 0.3)))
+    # —— 发音/咬字动力学（音频旁证，不改概率） ——
+    ar = result.get("articulation")
+    if ar and ar.get("applicable"):
+        ar_exp = ar.get("explanations") or {}
+        for item in (ar_exp.get("for_ai") or [])[:2]:
+            add(for_ai, f"咬字动力学：{item.get('title', '')}", item.get("detail", ""),
+                0.48 * float(item.get("strength", 0.3)))
+        for item in (ar_exp.get("for_real") or [])[:1]:
+            add(for_real, f"咬字动力学：{item.get('title', '')}", item.get("detail", ""),
+                0.38 * float(item.get("strength", 0.3)))
+    # —— 录音环境/现场痕迹（音频旁证，不改概率） ——
+    ev = result.get("environment")
+    if ev and ev.get("applicable"):
+        ev_exp = ev.get("explanations") or {}
+        for item in (ev_exp.get("for_ai") or [])[:2]:
+            add(for_ai, f"环境/现场痕迹：{item.get('title', '')}", item.get("detail", ""),
+                0.50 * float(item.get("strength", 0.3)))
+        for item in (ev_exp.get("for_real") or [])[:1]:
+            add(for_real, f"环境/现场痕迹：{item.get('title', '')}", item.get("detail", ""),
+                0.36 * float(item.get("strength", 0.3)))
     # —— 画面检测：作为跨模态旁证进入总证据栏（不改写音频 AI 概率；纯音频任务无 visual） ——
     vis = result.get("visual")
     if vis and vis.get("available") and vis.get("applicable", True):
@@ -505,6 +535,16 @@ def build_explanations(
             "人声生理约束筛查（跨音区音色统一度、音高—力量/明亮度耦合、换气/气口）只作为可解释旁证，不直接改写综合概率；"
             "训练有素的歌手可在宽音域保持统一音色，强修音/混响/和声叠轨会抹平音高—力量变化，录音室可剪掉气口，AI 歌曲也可采样真实呼吸。"
             "高分提示需人工听审换声点与极限音区，低分不能证明真人。"
+        )
+    if ar and ar.get("applicable"):
+        limitations.append(
+            "发音/咬字动力学（音节间隔变异、元音空间/共振峰过渡、清音对比度）只作可解释旁证，不直接改写综合概率；"
+            "Demucs 分离、伴奏掩蔽、混响、低码率与电子编曲/说唱/气声唱法都会显著影响指标，且本版不做歌词/原唱逐字比对。"
+        )
+    if ev and ev.get("applicable"):
+        limitations.append(
+            "录音环境/现场痕迹（房间尾音衰减、近讲爆破音、混音底噪/工频、动态范围）只作弱旁证，不直接改写概率；"
+            "录音棚静音室、降噪、修音、母带压缩与 Demucs 分离都可能让真实演唱呈现「过干过净」，检出环境声也不能证明真人。"
         )
     if content.get("content_type") == "song":
         if content.get("used_vocals"):

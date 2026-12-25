@@ -861,6 +861,40 @@ def _process_after_routing(
 
     physiology = pitch.pop("physiology", None) if isinstance(pitch, dict) else None
 
+    # ---------- 4b-2) 发音/咬字动力学 + 录音环境/现场痕迹（音频旁证，不改概率） ----------
+    emit({"type": "progress", "stage": "pitch", "pct": 95,
+          "label": "发音/咬字动力学与录音环境痕迹：音节节奏 · 共振峰 · 清音对比 · 房间声/近讲"})
+    try:
+        from .articulation import analyze_articulation, articulation_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("articulation import failed")
+        analyze_articulation = None
+        articulation_unavailable = None
+        model_errors.append(f"咬字动力学模块加载失败: {type(e).__name__}: {e}")
+    articulation = None
+    if analyze_articulation is not None:
+        try:
+            articulation = analyze_articulation(pitch_audio, SR, content_type=content_type, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("articulation analysis failed")
+            articulation = articulation_unavailable(f"咬字动力学分析异常：{type(e).__name__}: {e}", content_type=content_type, source=pitch_source)
+            model_errors.append(f"咬字动力学: {type(e).__name__}: {e}")
+    try:
+        from .environment import analyze_environment, environment_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("environment import failed")
+        analyze_environment = None
+        environment_unavailable = None
+        model_errors.append(f"环境痕迹模块加载失败: {type(e).__name__}: {e}")
+    environment = None
+    if analyze_environment is not None:
+        try:
+            environment = analyze_environment(audio16k, pitch_audio, SR, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("environment analysis failed")
+            environment = environment_unavailable(f"环境痕迹分析异常：{type(e).__name__}: {e}", source=pitch_source)
+            model_errors.append(f"环境痕迹: {type(e).__name__}: {e}")
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -932,6 +966,8 @@ def _process_after_routing(
         "sampled_windows": sampled,
         "pitch": pitch,
         "physiology": physiology,
+        "articulation": articulation,
+        "environment": environment,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1011,12 +1047,23 @@ def finalize_quick_from_array(
     except Exception:
         pass
     info_clean = _clean_info(info)
+    mic_phys = pitch.pop("physiology", None)
+    try:
+        from .articulation import analyze_articulation as _art_fn
+        mic_art = _art_fn(audio16k, SR, content_type=content_type, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_art = None
+    try:
+        from .environment import analyze_environment as _env_fn
+        mic_env = _env_fn(audio16k, audio16k, SR, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_env = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
-        "pitch": pitch, "physiology": pitch.pop("physiology", None),
+        "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},

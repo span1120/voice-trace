@@ -818,6 +818,164 @@ def _verdict(score: float) -> tuple[str, str, str]:
 # --------------------------------------------------------------------------- #
 # 主分析入口
 # --------------------------------------------------------------------------- #
+def _analyze_expression_dynamics(rows: list[dict[str, Any]], fps: float, analyze_s: float) -> dict[str, Any]:
+    """表情微动态（辅助）：眨眼规律性、上半脸参与度、上下半脸协同/脱节。基于同一批人脸关键点，不额外跑模型。"""
+    t0 = time.time()
+    valid = [r for r in rows if r.get("ok") and r.get("eye") is not None and r.get("brow") is not None and r.get("gap") is not None]
+    out_na = {
+        "available": False, "applicable": False, "verdict": "not_applicable", "label": "证据不足",
+        "headline": "表情微动态证据不足", "summary": "有效人脸帧不足，无法统计眨眼与上下半脸协同。", "score": None,
+        "components": [], "metrics": {}, "metrics_cards": [],
+        "explanations": {"for_ai": [], "for_real": [], "caveats": []}, "elapsed_seconds": 0.0,
+    }
+    if len(valid) < max(20, int(fps * 3.0)):
+        return out_na
+    eye = np.array([float(r["eye"]) for r in valid], dtype=float)
+    brow = np.array([float(r["brow"]) for r in valid], dtype=float)
+    gap = np.array([float(r["gap"]) for r in valid], dtype=float)
+    t = np.array([float(r["t"]) for r in valid], dtype=float)
+    dur = max(1.0, float(t[-1] - t[0]) + 1.0 / max(1.0, fps))
+    fps_eff = max(1.0, len(valid) / dur)
+
+    # 眨眼：眼裂相对局部中位基线下沉 >60%，持续 1–6 帧（约 0.07–0.40 s）
+    win = max(5, int(round(1.2 * fps_eff)))
+    eye_med = np.array([np.median(eye[max(0, i - win // 2): i + win // 2 + 1]) for i in range(len(eye))])
+    low = eye < 0.40 * eye_med
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < len(low):
+        if low[i]:
+            j = i
+            while j < len(low) and low[j]:
+                j += 1
+            if 1 <= (j - i) <= 4:
+                pre = eye[max(0, i - 2):i]
+                post = eye[j:min(len(eye), j + 2)]
+                if (len(pre) and float(np.max(pre)) > 0.70 * eye_med[i]) and (len(post) and float(np.max(post)) > 0.70 * eye_med[min(len(eye) - 1, j)]):
+                    runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    blink_times = np.array([t[(a + b) // 2] for a, b in runs], dtype=float)
+    n_blinks = len(blink_times)
+    blink_rate = float(n_blinks / dur * 60.0)
+    blink_cv = None
+    if n_blinks >= 3:
+        bi = np.diff(blink_times)
+        bi = bi[bi > 0.15]
+        if len(bi) >= 2:
+            blink_cv = float(np.std(bi) / (np.mean(bi) + 1e-9))
+
+    def _cv(x: np.ndarray) -> float:
+        return float(np.std(x) / (abs(np.mean(x)) + 1e-9))
+
+    def _rng(x: np.ndarray) -> float:
+        return float(np.percentile(x, 95) - np.percentile(x, 5))
+
+    brow_rng, eye_rng, mouth_rng = _rng(brow), _rng(eye), _rng(gap)
+    brow_cv, eye_cv, mouth_cv = _cv(brow), _cv(eye), _cv(gap)
+    bm = _spearman(brow, gap)
+    em = _spearman(eye, gap)
+
+    # ① 眨眼自然度（30%）
+    c_blink = 50.0
+    if dur >= 15.0:
+        if n_blinks == 0:
+            c_blink += 5.0
+        elif n_blinks >= 4 and blink_cv is not None and blink_cv < 0.20:
+            c_blink += 14.0
+        elif n_blinks >= 3 and blink_cv is not None and 0.28 <= blink_cv <= 0.95:
+            c_blink -= 5.0
+    c_blink = float(np.clip(c_blink, 5, 95))
+
+    # ② 上半脸参与度（35%）：嘴在动但眉/眼几乎不动
+    c_upper = 50.0
+    mouth_active = mouth_cv >= 0.09
+    if mouth_active and brow_rng < 0.055 and eye_rng < 0.12:
+        c_upper += 14.0
+    elif brow_rng < 0.060 and eye_rng < 0.15 and mouth_active:
+        c_upper += 7.0
+    elif brow_rng >= 0.09 or eye_rng >= 0.25:
+        c_upper -= 5.0
+    c_upper = float(np.clip(c_upper, 5, 95))
+
+    # ③ 上下半脸协同（35%）
+    c_coupl = 50.0
+    bp, ep = bm.get("p"), em.get("p")
+    br, er = bm.get("rho"), em.get("rho")
+    if br is not None and er is not None:
+        if br >= 0.18 and er >= 0.18 and (bp or 1) < 0.05 and (ep or 1) < 0.05:
+            c_coupl -= 8.0
+        elif br <= -0.15 or er <= -0.15:
+            if (bp is not None and bp < 0.05) or (ep is not None and ep < 0.05):
+                c_coupl += 10.0
+        elif abs(br) < 0.05 and abs(er) < 0.05 and mouth_active:
+            c_coupl += 6.0
+    c_coupl = float(np.clip(c_coupl, 5, 95))
+
+    score = float(np.clip(0.30 * c_blink + 0.35 * c_upper + 0.35 * c_coupl, 5, 95))
+    meta = [
+        ("blink_naturalness", "眨眼自然度", 0.30, c_blink,
+         f"约 {n_blinks} 次眨眼 / {dur:.1f} s（{blink_rate:.1f} 次/分钟），眨眼间隔 CV={('—' if blink_cv is None else f'{blink_cv:.2f}')}",
+         "真人眨眼间隔随机、受注意力/情绪调制；数字人/对口型视频可能不眨眼、固定间隔或与表情脱钩。"),
+        ("upper_face_participation", "上半脸参与度", 0.35, c_upper,
+         f"抬眉幅度 {brow_rng:.3f}（CV {brow_cv:.2f}），眼裂幅度 {eye_rng:.3f}（CV {eye_cv:.2f}），口型 CV {mouth_cv:.2f}",
+         "真实演唱时眉眼、面中部与下颌常共同参与；只有嘴动、上半脸几乎冻结更像只驱动口型的数字人或对口型。"),
+        ("face_coordination", "上下半脸协同", 0.35, c_coupl,
+         f"抬眉—口型 ρ={('—' if br is None else f'{br:+.2f}')}（p={('—' if bp is None else f'{bp:.2g}')}），眼裂—口型 ρ={('—' if er is None else f'{er:+.2f}')}（p={('—' if ep is None else f'{ep:.2g}')}）",
+         "表情由同一套神经肌肉驱动时上下半脸多呈同向激活；若显著反向或互不相关且口型持续活动，提示表情可能是分离动画/对嘴表演。"),
+    ]
+    comps: list[dict[str, Any]] = []
+    for key, name, w, val, detail, why in meta:
+        lvl = "ai" if val >= 58 else ("real" if val <= 42 else "neutral")
+        hl = ("异常：偏机械/隔离" if val >= 64 else "弱异常" if val >= 56 else "自然/协同" if val <= 44 else "常见范围")
+        comps.append({"key": key, "name": name, "weight": w, "score": round(val, 1), "weighted": round(val * w, 1),
+                      "level": lvl, "headline": hl, "detail": detail + " " + why})
+
+    if score >= 62:
+        verdict, label, headline = "suspicious", "表情微动态异常", "表情微动态存在异常（眨眼/上半脸参与/协同偏离自然演唱）"
+    elif score >= 54:
+        verdict, label, headline = "weak", "表情微动态弱疑点", "表情微动态存在弱疑点"
+    elif score <= 44:
+        verdict, label, headline = "natural", "表情微动态自然", "表情微动态呈现较自然的眨眼与上下半脸协同"
+    else:
+        verdict, label, headline = "normal", "表情微动态常见", "表情微动态处于常见范围"
+
+    for_ai: list[dict[str, Any]] = []
+    for_real: list[dict[str, Any]] = []
+    for c in comps:
+        st = round(abs(c["score"] - 50.0) / 50.0, 2)
+        item = {"title": f"{c['name']}：{c['headline']}", "detail": c["detail"], "strength": st, "key": c["key"]}
+        if c["score"] >= 58:
+            for_ai.append(item)
+        elif c["score"] <= 42:
+            for_real.append(item)
+    for_ai.sort(key=lambda x: x["strength"], reverse=True)
+    for_real.sort(key=lambda x: x["strength"], reverse=True)
+    caveats = [
+        "表情微动态只基于 2D 人脸关键点，不是微表情情感识别或身份认定；美颜滤镜、墨镜、刘海、手持麦遮挡、侧脸、低分辨率会让眼/眉关键点失真。",
+        "15 帧/秒的抽帧与缓动平滑会削弱眨眼与细微表情；短片段（<15 s）里 0 次或 1 次眨眼完全可能是正常个体差异，不能据此判假。",
+        "表演风格差异极大：投入闭眼、面无表情、舞蹈动作大、刻意瞪眼都会影响上半脸与眨眼统计。",
+        "仅作解释与旁证，不直接改写综合 AI 概率，也不单独定性；需与声画一致性、音轨与画面检测联合解读。",
+    ]
+    return {
+        "available": True, "applicable": True, "verdict": verdict, "label": label,
+        "headline": headline, "score": round(score, 1), "components": comps,
+        "metrics": {"analyzed_seconds": round(dur, 2), "blinks": n_blinks, "blink_rate_per_min": round(blink_rate, 1),
+                    "blink_interval_cv": None if blink_cv is None else round(blink_cv, 3),
+                    "brow_range": round(brow_rng, 4), "eye_range": round(eye_rng, 4), "mouth_range": round(mouth_rng, 4),
+                    "brow_cv": round(brow_cv, 3), "eye_cv": round(eye_cv, 3), "mouth_cv": round(mouth_cv, 3),
+                    "rho_brow_mouth": br, "p_brow_mouth": bp, "rho_eye_mouth": er, "p_eye_mouth": ep},
+        "metrics_cards": [
+            {"label": "眨眼", "value": f"{n_blinks} 次 · {blink_rate:.1f} 次/分钟", "hint": f"间隔 CV={('—' if blink_cv is None else f'{blink_cv:.2f}')}（≥3 次才可评规律性）"},
+            {"label": "上半脸参与", "value": f"抬眉幅度 {brow_rng:.3f} · 眼裂幅度 {eye_rng:.3f}", "hint": f"抬眉 CV {brow_cv:.2f} · 眼裂 CV {eye_cv:.2f} · 口型 CV {mouth_cv:.2f}"},
+            {"label": "上下半脸协同", "value": f"ρ眉—嘴={('—' if br is None else f'{br:+.2f}')} · ρ眼—嘴={('—' if er is None else f'{er:+.2f}')}", "hint": "Spearman；同向激活为自然，显著反向/全无相关为脱节"},
+        ],
+        "explanations": {"for_ai": for_ai, "for_real": for_real, "caveats": caveats},
+        "elapsed_seconds": round(time.time() - t0, 2),
+    }
+
+
 def analyze_av_sync(
     video_path: str | Path,
     workdir: str | Path,
@@ -1209,6 +1367,14 @@ def analyze_av_sync(
         {"label": "头部动作", "value": f"相对速度中位 {head_motion_rel:.3f} /s",
          "hint": f"口型动作能量 {mouth_motion:.4f} · 上半脸动作能量 {upper_motion:.4f}（描述性，不计分）"},
     ]
+    expr_dyn = _analyze_expression_dynamics(rows, fps, analyze_s)
+    if expr_dyn.get("available"):
+        metrics["expression_dynamics"] = expr_dyn.get("metrics")
+        _edm = expr_dyn.get("metrics") or {}
+        _bm = _edm.get("rho_brow_mouth")
+        metrics_cards.append({"label": "眨眼与表情协同",
+                              "value": f"{_edm.get('blinks', 0)} 次眨眼 · ρ眉—嘴={('—' if _bm is None else f'{_bm:+.2f}')}",
+                              "hint": f"表情微动态指数 {expr_dyn['score']:.0f}/100（上半脸参与/协同，仅旁证不改分）"})
 
     # 9) 绘图（失败不影响主结果）
     plot_url = None
@@ -1233,6 +1399,7 @@ def analyze_av_sync(
         "confidence": conf,
         "quality": meta,
         "components": components,
+        "expression_dynamics": expr_dyn,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,
