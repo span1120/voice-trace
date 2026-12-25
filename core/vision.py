@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -316,7 +318,19 @@ class VisionManager:
             import cv2
             if self._cascade is None:
                 xml = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-                self._cascade = cv2.CascadeClassifier(str(xml))
+                cascade_path = str(xml)
+                # OpenCV 的 FileStorage 在 Windows 上打不开含中文的路径（便携版目录即如此），
+                # 文件存在时先复制到 ASCII 临时目录再加载，避免人脸区域复核被静默跳过。
+                if xml.exists() and not str(xml).isascii():
+                    dst = Path(tempfile.gettempdir()) / "voicetrace_haarcascade_frontalface_default.xml"
+                    try:
+                        if (not dst.exists()) or dst.stat().st_size != xml.stat().st_size:
+                            dst.write_bytes(xml.read_bytes())
+                        if dst.exists() and str(dst).isascii():
+                            cascade_path = str(dst)
+                    except Exception as e:  # noqa: BLE001
+                        log.info("haar cascade temp copy failed: %s", e)
+                self._cascade = cv2.CascadeClassifier(cascade_path)
                 if self._cascade.empty():
                     raise RuntimeError("Haar 级联文件无法载入")
             boxes: list[list[int] | None] = []
@@ -593,6 +607,7 @@ def analyze_video_visual(
     n_above = sum(1 for v in frame_vals if v >= 50.0)
     face_frames = int(fc.get("count", 0)) if fc.get("available") else 0
     face_vals = [f["p_face_ai"] for f in frames_out if f["p_face_ai"] is not None]
+    face_high = bool(face_vals and p_face_v is not None and p_face_v >= 50.0)
 
     if p_ai_v >= 85.0:
         verdict, label = "likely_ai", "高度疑似 AI 画面"
@@ -604,6 +619,10 @@ def analyze_video_visual(
         verdict, label = "likely_real", "倾向真实画面"
     else:
         verdict, label = "real", "高度倾向真实画面"
+    # 全画面以真实背景/界面为主、但人脸裁剪区域稳定判为 AI：单独标出，避免只看到「高度倾向真实画面」而漏掉人脸线索
+    if face_high and p_ai_v < 50.0:
+        verdict = "face_ai_clue"
+        label = "全画面偏真实 · 人脸区域疑似 AI" if p_ai_v < 35.0 else "全画面证据混杂 · 人脸区域疑似 AI"
 
     # 分支描述
     if p_ai_v >= 50.0:
@@ -720,7 +739,8 @@ def analyze_video_visual(
             "title": "融合 AI 概率未达 50% 阈值",
             "detail": "；".join(bits) + f"；仅 {n_above}/{n} 帧 ≥50%，画面未呈现稳定的生成模型指纹。",
         })
-        if face_vals and p_face_v is not None:
+        # 只有人脸区域本身也不偏 AI 时，才能作为「反证」；若人脸区域 >=50%，它是 AI 线索（见下方 for_ai）
+        if face_vals and p_face_v is not None and p_face_v < 50.0:
             against.append({
                 "title": "人脸区域复核未提示 AI 生成",
                 "detail": f"检出人脸的 {face_frames}/{n} 帧中，人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%）。",
@@ -733,7 +753,8 @@ def analyze_video_visual(
     if face_vals and p_face_v is not None and p_face_v >= 50.0 and p_ai_v < 50.0:
         for_ai.append({
             "title": "人脸区域出现局部 AI 线索",
-            "detail": f"全画面融合概率只有 {p_ai_v:.1f}%，但检出人脸的 {face_frames}/{n} 帧中人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（最高 {faces_info['face_ai_max']}%）。可能是局部换脸/局部重绘，也可能是小脸裁剪后放大带来的伪影，需人工放大核验。",
+            "detail": f"全画面融合概率只有 {p_ai_v:.1f}%（背景/界面/衣服等大面积区域更像真实），但检出人脸的 {face_frames}/{n} 帧中人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%），逐帧稳定指向 AI。"
+                      "可能是局部换脸/局部重绘/数字人驱动，也可能是小脸裁剪后放大带来的伪影；建议对照采样帧联系表放大原帧人工核验。该线索只作画面旁证，不直接改写音频 AI 概率。",
         })
 
     caveats = [
@@ -756,7 +777,9 @@ def analyze_video_visual(
          "detail": f"{max(n_above, n - n_above)}/{n} 帧与最终方向一致 · 逐帧 {min(frame_vals):.1f}%–{max(frame_vals):.1f}%"},
     ]
 
-    if verdict in ("likely_ai", "possible_ai"):
+    if face_high and p_ai_v < 50.0:
+        headline = f"全画面偏真实（画面 AI 概率 {p_ai_v:.1f}%），但人脸区域疑似 AI（{p_face_v:.1f}%）"
+    elif verdict in ("likely_ai", "possible_ai"):
         headline = f"{label}（画面 AI 概率 {p_ai_v:.1f}%）"
     else:
         headline = f"{label}（画面 AI 概率 {p_ai_v:.1f}%）"

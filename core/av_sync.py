@@ -75,8 +75,12 @@ class _FaceEngine:
         from mediapipe.tasks import python as mpt  # type: ignore
         from mediapipe.tasks.python import vision  # type: ignore
 
+        # 用内存 buffer 而不是路径：MediaPipe 的 C++ 文件加载器在 Windows 上无法打开包含中文的路径，
+        # 便携版目录（如「声鉴VoiceTrace-便携版」）下 model_asset_path 会报 FileNotFoundError。
+        # 模型仅 3.7 MB，读入 bytes 交给 MediaPipe 由 C++ 内存解析，可彻底规避编码/路径问题。
+        self._model_buffer = AV_MODEL_PATH.read_bytes()
         opts = vision.FaceLandmarkerOptions(
-            base_options=mpt.BaseOptions(model_asset_path=str(AV_MODEL_PATH)),
+            base_options=mpt.BaseOptions(model_asset_buffer=self._model_buffer),
             running_mode=vision.RunningMode.VIDEO,
             num_faces=1,
             min_face_detection_confidence=0.5,

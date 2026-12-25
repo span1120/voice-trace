@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from .config import FUSION_WEIGHTS, MODEL_CARDS, SINGLE_VIEW_CONSENSUS
+from .config import FUSION_WEIGHTS, MODEL_CARDS, SINGING_CONSENSUS, SINGLE_VIEW_CONSENSUS
 from .models import calibrate_p_fake, sigmoid
 
 EPS = 1e-4
@@ -242,23 +242,34 @@ def build_explanations(
         lst.append({"title": title, "detail": detail, "strength": round(float(strength), 2)})
 
     # —— 模型证据 ——
+    # 说明：证据按模型自身 50% 判决边界归类，而不是只在 ≥62 / ≤38 时才显示，
+    # 否则「略偏 AI（50–62）」与「略偏真实（38–50）」会从两栏同时消失，导致证据链漏项、反证为 0。
     for m in active_models:
         p = m["p_fake_pct"]
         card = m.get("card", {})
         role = card.get("role_label", m.get("name"))
-        if p >= 62:
-            add(for_ai, f"{m['name']} 判为 AI（{p:.1f}%）",
-                f"{role}；{m.get('n_windows', 1)} 个 4.0 s 窗口平均 bona fide 得分 {m.get('score_mean', 0):+.3f}"
-                + (f"（作者阈值 {m.get('threshold', 0):+.3f}，越低越像伪造）" if m.get("threshold") is not None else
-                   f"，Spoof 类平均概率 {p:.1f}%") +
-                f"。单模型推理耗时 {m.get('seconds', 0):.2f} s。",
-                (p - 50) / 50)
-        elif p <= 38:
-            add(for_real, f"{m['name']} 倾向真实（AI 概率 {p:.1f}%）",
-                f"{role}；{m.get('n_windows', 1)} 个窗口平均得分 {m.get('score_mean', 0):+.3f}"
-                + (f"（阈值 {m.get('threshold', 0):+.3f}）" if m.get("threshold") is not None else "") +
-                f"，未达到伪造判决条件。",
-                (50 - p) / 50)
+        sm = m.get("score_mean")
+        thr = m.get("threshold")
+        if thr is not None and sm is not None:
+            score_detail = f"{m.get('n_windows', 1)} 个 4.0 s 窗口平均 bona fide 得分 {sm:+.3f}（作者阈值 {thr:+.3f}，越低越像伪造）"
+        elif sm is not None:
+            score_detail = f"{m.get('n_windows', 1)} 个窗口平均合成 log-odds {sm:+.3f}（>0 偏 AI）"
+        else:
+            score_detail = f"{m.get('n_windows', 1)} 个窗口平均 AI 概率 {p:.1f}%"
+        if p >= 50:
+            level = "判为 AI" if p >= 62 else "略偏 AI"
+            detail = (
+                f"{role}；{score_detail}；单模型 AI 概率 {p:.1f}%（≥50% 判决线），"
+                f"逐窗有 {m.get('windows_above_half', 0)}/{m.get('n_windows', 1)} 个窗口过半。推理耗时 {m.get('seconds', 0):.2f} s。"
+            )
+            add(for_ai, f"{m['name']} {level}（AI 概率 {p:.1f}%）", detail, (p - 50) / 50)
+        else:
+            level = "略偏真实" if p > 38 else "倾向真实"
+            detail = (
+                f"{role}；{score_detail}；单模型 AI 概率 {p:.1f}%（<50% 判决线），"
+                f"逐窗有 {m.get('windows_above_half', 0)}/{m.get('n_windows', 1)} 个窗口过半，未达到伪造判决条件。"
+            )
+            add(for_real, f"{m['name']} {level}（AI 概率 {p:.1f}%）", detail, (50 - p) / 50)
     # —— 时间轴/局部伪造 ——
     if fusion.get("partial"):
         segs = fusion.get("partial_segments") or []
@@ -267,6 +278,13 @@ def build_explanations(
             f"可疑区间：{seg_txt}；全片最低窗口仅 {fusion['low_p']:.1f}%（{_fmt_time(fusion['low_time'])}）。"
             "同一文件内出现「极高—极低」的窗口断层，符合局部替换/拼接或分段生成，建议逐段回放。",
             0.95)
+        low_p = float(fusion.get("low_p", 50.0))
+        if low_p <= 38.0:
+            add(for_real, f"时间轴存在明显低分区：最低窗口仅 {low_p:.1f}%（{_fmt_time(fusion['low_time'])}）",
+                f"全片窗口峰值 {fusion['peak_p']:.1f}%（{_fmt_time(fusion['peak_time'])}）而最低仅 {low_p:.1f}%（{_fmt_time(fusion['low_time'])}），"
+                f"标准差 {fusion['window_std']:.1f} 个百分点。说明并非全片都呈现 AI 指纹：低分区可能是清唱/谈话/纯伴奏/静音或真实片段，"
+                "会拉低整段音频的平均 AI 概率；也可能是局部受噪声影响，需逐段回放确认。",
+                0.45)
     elif fusion["window_std"] >= 22 and p_ai >= 0.65:
         add(for_ai, "伪造分数在多个时间段反复升高",
             f"窗口 AI 概率标准差 {fusion['window_std']:.1f} 个百分点，峰值 {fusion['peak_p']:.1f}% 出现在 {_fmt_time(fusion['peak_time'])}，并非单点偶然波动。",
@@ -306,6 +324,49 @@ def build_explanations(
                 f"且人声融合 ≥{cfg_sv['vocals_fused_min'] * 100:.0f}%、混音 {mix_f}% ≥{cfg_sv['mix_fused_min'] * 100:.0f}%；"
                 "混音偏低更可能是真实伴奏稀释了合成人声的伪影，而不是两个骨干同时误判；因此保留人声轨主判，并标注为单视角证据。",
                 0.72)
+        elif dv_mode == "singing-specialist-consensus":
+            vm2 = v_voc.get("models") or {}
+            mm2 = v_mix.get("models") or {}
+            cfg_sc = SINGING_CONSENSUS
+
+            def _cov_pct_ss(m: dict[str, Any]) -> float:
+                n = int(m.get("n_windows") or 0)
+                return 100.0 * float(m.get("windows_above_half") or 0) / n if n > 0 else 0.0
+
+            aas_v = float((vm2.get("aasist4") or {}).get("p_fake_pct") or 0.0)
+            spec_v = float((vm2.get("spectra") or {}).get("p_fake_pct") or 0.0)
+            sof_v = float((vm2.get("sofia") or {}).get("p_fake_pct") or 0.0)
+            sof_m = float((mm2.get("sofia") or {}).get("p_fake_pct") or 0.0)
+            wv = int(round(float(cfg_sc["score_blend_vocals"]) * 100))
+            add(for_ai, f"主模型 + 歌声专项一致：人声轨 AASIST4 {aas_v:.1f}%，SOFIA 人声 {sof_v:.1f}% / 混音 {sof_m:.1f}%",
+                f"双视角未同时达到 {dual_view.get('gate_threshold_pct')}% 交叉门槛（原始混音融合 {mix_f}%、分离人声融合 {voc_f}%），"
+                f"Spectra 在分离人声轨仅 {spec_v:.1f}%（未达单视角一致所需的 {SINGLE_VIEW_CONSENSUS['spectra_min'] * 100:.0f}%）；"
+                f"但主模型 AASIST4 在人声轨达 {aas_v:.1f}%（逐窗 {_cov_pct_ss(vm2.get('aasist4') or {}):.0f}% 窗口过半，要求 ≥{cfg_sc['aasist4_window_min'] * 100:.0f}%），"
+                f"歌声专项 SOFIA 在人声轨 {sof_v:.1f}%（逐窗 {_cov_pct_ss(vm2.get('sofia') or {}):.0f}% 过半，要求 ≥{cfg_sc['sofia_window_min'] * 100:.0f}%）"
+                f"且未分离的原始混音上也给出 {sof_m:.1f}%（≥{cfg_sc['sofia_mix_min'] * 100:.0f}%），两视角都支持 AI；"
+                f"Spectra {spec_v:.1f}% ≥{cfg_sc['spectra_min'] * 100:.0f}% 未反对，原始混音融合 {mix_f}% ≥{cfg_sc['mix_fused_min'] * 100:.0f}% 仍偏 AI。"
+                f"因此不按 65/35 把强人声信号稀释掉，而是按 人声 {wv}% / 混音 {100 - wv}% 逐窗 logit 保守 blend，综合 {dual_view.get('consensus_p_ai_pct')}%。",
+                0.66)
+            mix_models = v_mix.get("models") or {}
+            mix_parts = "；".join(
+                f"{MODEL_CARDS.get(k, {}).get('name', k)} {m.get('p_fake_pct')}%"
+                for k, m in mix_models.items() if m.get("p_fake_pct") is not None
+            )
+            if float(mix_f or 0.0) < 62.0:
+                add(for_real, f"原始混音视角偏弱：混音融合仅 {mix_f}%（分离人声 {voc_f}%）",
+                    f"未经 Demucs 的原始混音视角融合 {mix_f}%（{'略高于' if float(mix_f or 0) >= 50 else '低于'} 50% 判决线），逐模型混音：{mix_parts}。"
+                    "这说明 AI 痕迹在原始混音里并不明显（可能被真实伴奏/混响/低码率掩蔽），单看混音不足以判 AI；"
+                    "反过来也不能排除 Demucs 分离伪影把人声轨分数抬高。本结论依赖分离人声轨，保留这条反证供人工听审复核。",
+                    0.42 if float(mix_f or 0) >= 50 else 0.58)
+            spec_mix_p = (mm2.get("spectra") or {}).get("p_fake_pct")
+            if spec_v < 60.0:
+                spec_mix_txt = f"、原始混音 {float(spec_mix_p):.1f}%" if spec_mix_p is not None else ""
+                add(for_real, f"Spectra-AASIST3 在歌声上偏保守：人声轨 {spec_v:.1f}%{spec_mix_txt}",
+                    f"Spectra 是独立于 AASIST4 的另一套骨干，在分离人声轨只给出 {spec_v:.1f}%（逐窗 {_cov_pct_ss(vm2.get('spectra') or {}):.0f}% 过半）"
+                    f"{'，在原始混音上更只有 ' + f'{float(spec_mix_p):.1f}%' if spec_mix_p is not None else ''}，未达到单视角一致所需的 "
+                    f"{SINGLE_VIEW_CONSENSUS['spectra_min'] * 100:.0f}%。它没有反对 AI 结论（≥{cfg_sc['spectra_min'] * 100:.0f}%），但也没有形成强支持，"
+                    "说明「AI 人声」的判断并非三个模型一致，而是依赖 AASIST4 与 SOFIA；这是本次结论最需要人工复核的薄弱点。",
+                    0.30)
         elif dv_mode == "conflict-consensus":
             voc_model_vals = [m.get("p_fake_pct") for m in (v_voc.get("models") or {}).values()
                               if m.get("p_fake_pct") is not None]
@@ -320,6 +381,18 @@ def build_explanations(
                 add(for_real, f"双视角意见冲突 → 按原始混音为主保守折中（混音 {mix_f}% / 人声 {voc_f}%）", detail, 0.58)
             else:
                 add(for_ai, f"双视角意见冲突 → 保守折中后仍偏 AI（混音 {mix_f}% / 人声 {voc_f}%）", detail, 0.35)
+                # 最终虽然偏 AI，但原始混音视角本身未呈强 AI，这是真实存在的反向线索，必须如实展示
+                mix_models = v_mix.get("models") or {}
+                mix_parts = "；".join(
+                    f"{MODEL_CARDS.get(k, {}).get('name', k)} {m.get('p_fake_pct')}%"
+                    for k, m in mix_models.items() if m.get("p_fake_pct") is not None
+                )
+                if float(mix_f or 0.0) < 62.0:
+                    add(for_real, f"原始混音视角未呈强 AI：混音融合仅 {mix_f}%（分离人声 {voc_f}%）",
+                        f"未经 Demucs 的原始混音视角融合 {mix_f}%（{'略高于' if float(mix_f or 0) >= 50 else '低于'} 50% 判决线），逐模型混音：{mix_parts}。"
+                        "原始混音没有分离伪影，它偏弱说明 AI 痕迹在混音里不明显（可能被伴奏/混响/编码掩蔽），单看混音不足以判 AI；"
+                        "反过来也不能排除 Demucs 分离伪影把分数抬高。本结论按混音 65% / 人声 35% 折中后仍偏 AI，请结合分轨听审复核。",
+                        0.42 if float(mix_f or 0) >= 50 else 0.58)
         elif not dual_view.get("gate_passed"):
             # 兼容旧版 dual_view 结构
             add(for_real, f"双视角复核未同时达门槛（混音 {mix_f}% / 人声 {voc_f}%）",
@@ -335,6 +408,17 @@ def build_explanations(
         for item in (av_exp.get("for_real") or [])[:3]:
             add(for_real, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
                 0.55 * float(item.get("strength", 0.3)))
+    # —— 画面检测：作为跨模态旁证进入总证据栏（不改写音频 AI 概率；纯音频任务无 visual） ——
+    vis = result.get("visual")
+    if vis and vis.get("available") and vis.get("applicable", True):
+        vexp = vis.get("explanations") or {}
+        for item in (vexp.get("for_ai") or [])[:2]:
+            vtitle = item.get("title", "")
+            # 全画面以真实背景为主、但人脸区域稳定高 AI：这是画面侧最强的局部合成线索
+            vstrength = 0.70 if ("人脸" in vtitle and "局部" in vtitle) else 0.60
+            add(for_ai, f"画面检测：{vtitle}", item.get("detail", ""), vstrength)
+        for item in (vexp.get("against_ai") or [])[:2]:
+            add(for_real, f"画面检测：{item.get('title', '')}", item.get("detail", ""), 0.35)
     # —— 取证维度：支持 AI（仅中性以上的明确 ai 线索） ——
     for d in dimensions:
         s = d.get("ai_score")
@@ -367,6 +451,8 @@ def build_explanations(
                     limitations.append("双视角包络属于证据上界估计：仅当原始混音与分离人声两个视角各自融合 ≥55% 时才启用，且对每个模型取两视角中更强的逐窗证据；若某一视角被伴奏或分离伪影系统性推高，可能高估 AI 倾向，请对照双视角分项复核。")
                 elif dv_mode == "single-view-consensus":
                     limitations.append("单视角一致证据：双视角未同时达到交叉取证门槛，仅分离人声轨上 AASIST4 与 Spectra 均高度判为 AI；人声轨来自 Demucs 分离，若两模型都对分离伪影敏感则可能误报，请结合原始混音视角与人工听审复核。")
+                elif dv_mode == "singing-specialist-consensus":
+                    limitations.append("单视角一致（主模型 + 歌声专项）：双视角未同时达到交叉取证门槛，Spectra 在分离人声轨仅略偏 AI；结论依赖 AASIST4 极高逐窗得分与 SOFIA 在人声/混音双视角的支持，按 人声 75% / 混音 25% 保守折中。仍可能被 Demucs 分离伪影抬高或被真实伴奏掩蔽压低，请结合原始混音听审与人工复核。")
                 else:
                     limitations.append("双视角冲突：本次不做单视角定罪，按原始混音 65% / 分离人声 35% 保守折中；该折中可能低估只在人声轨中明显、但被伴奏掩蔽的合成痕迹，也可能保留少量分离伪影，属于证据不足时的保守处理。")
         else:
@@ -432,7 +518,7 @@ def build_explanations(
         seg_txt = "、".join(f"{_fmt_t(s['start'])}–{_fmt_t(s['end'])}（峰值 {s['max_p']:.0f}%）" for s in partial_segs[:4])
         partial_note = f"时间轴在 {seg_txt} 检测到局部高疑区间（融合概率 ≥78%）；若全片其余时段分数很低，可能提示部分片段合成/拼接，而不一定是整段合成，请重点复核对应时间段。"
         summary_text += " " + partial_note
-        add(for_ai, f"时间轴检测到 {len(partial_segs)} 段局部高疑区间", partial_note, 0.65)
+        # 顶部已经加入「时间轴呈局部高度可疑」证据，这里只补充摘要，不再重复加入 for_ai
 
     formula_terms = []
     for m in active_models:

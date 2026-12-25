@@ -188,6 +188,29 @@ SINGLE_VIEW_CONSENSUS = {
     "aasist4_window_min": 0.75,
     "spectra_window_min": 0.60,
 }
+# 1.4.1 修订：当 Spectra 在分离人声轨上没有过 65%（例如被伴奏/混响/低码率拖到 50% 出头），
+# 但主模型 AASIST4 极强、歌声专项 SOFIA 在「人声轨 + 原始混音」两个视角都支持 AI、
+# Spectra 本身也未反对（≥45%）且混音融合仍偏 AI（≥45%）时，不应按 65/35 折中把分数压低：
+# 这是「主模型 + 歌声专项」两个独立骨干的单视角一致证据，但原始混音仍弱，故只做保守 blend
+# （人声 75% / 混音 25% 逐窗 logit 折中），而不是直接采用人声轨 100%。
+# 校准样本（用户确认 AI 假唱）0b740d5e：人声 89.77（AASIST4 98.03 20/20窗、Spectra 53.78 13/20窗、
+# SOFIA 64.58 16/20窗），混音 52.25（AASIST4 54.81、Spectra 44.41、SOFIA 60.47）→ 触发，
+# 保守折中 83.9%；若直接 65/35 折中只有 69.4%。
+# 回归护栏（真实演唱）：115205（人声 50.3%，AASIST4 52.4%）与 095615（人声 53.6%，AASIST4 74.3%，
+# SOFIA 54.6%）均不触发；既有 envelope / single-view 样本不受影响；便携版另两例待确认样本
+# 5898a18（人声 76.6%、SOFIA 53.4%、混音 42.0%）与 7501968（人声 61.6%）亦不触发。
+SINGING_CONSENSUS = {
+    "vocals_fused_min": 0.80,
+    "aasist4_min": 0.82,
+    "spectra_min": 0.45,
+    "sofia_min": 0.58,
+    "sofia_mix_min": 0.52,
+    "mix_fused_min": 0.45,
+    "aasist4_window_min": 0.80,
+    "sofia_window_min": 0.60,
+    "min_view_gap_pct": 15.0,
+    "score_blend_vocals": 0.75,
+}
 
 # 元数据关键词线索
 AI_TOOL_KEYWORDS = [

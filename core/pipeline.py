@@ -21,6 +21,7 @@ from .config import (
     DUAL_VIEW_GATE,
     FUSION_WEIGHTS,
     MODEL_CARDS,
+    SINGING_CONSENSUS,
     SINGLE_VIEW_CONSENSUS,
     SPECTRA_T,
     SPECTRA_THRESHOLD,
@@ -265,19 +266,24 @@ def _conflict_consensus_outputs(
     voc_outputs: dict[str, dict[str, Any]],
     mix_outputs: dict[str, dict[str, Any]],
     weights: dict[str, float],
+    *,
+    w_vocals: float | None = None,
+    method: str = "dual-view-conflict-weighted",
 ) -> tuple[dict[str, dict[str, Any]] | None, float | None]:
-    """双视角冲突时的保守折中：按混音 0.65 / 人声 0.35 对每个模型的逐窗 logit 加权。
+    """双视角逐模型逐窗 logit 加权融合。
 
-    原始混音保留了完整演唱语境，不经过 Demucs，不会被分离伪影污染；分离人声轨只是辅助视角，
-    当两视角不一致（例如人声轨单模型高分、混音却强烈倾向真实）时，不能按单视角定罪。
+    默认权重是冲突时的保守折中 混音 0.65 / 人声 0.35：原始混音保留了完整演唱语境、
+    不经 Demucs，不被分离伪影污染；两视角不一致且没有足够独立证据时不能按单视角定罪。
+    「主模型 + 歌声专项一致」模式会传入 w_vocals=0.75 做偏向人声轨的保守 blend
+    （method=dual-view-singing-consensus）。
     """
     active = [k for k in weights if k in voc_outputs and k in mix_outputs
               and voc_outputs[k].get("available") and mix_outputs[k].get("available")
               and voc_outputs[k].get("window_p") is not None and mix_outputs[k].get("window_p") is not None]
     if not active:
         return None, None
-    w_v = float(DUAL_VIEW_CONFLICT_WEIGHTS["vocals"])
-    w_m = float(DUAL_VIEW_CONFLICT_WEIGHTS["mix"])
+    w_v = float(DUAL_VIEW_CONFLICT_WEIGHTS["vocals"] if w_vocals is None else w_vocals)
+    w_m = float(1.0 - w_v if w_vocals is not None else DUAL_VIEW_CONFLICT_WEIGHTS["mix"])
     wsum_vm = w_v + w_m or 1.0
     w_v, w_m = w_v / wsum_vm, w_m / wsum_vm
     cons_outputs: dict[str, dict[str, Any]] = {}
@@ -304,7 +310,7 @@ def _conflict_consensus_outputs(
             "threshold": vo.get("threshold"),
             "threshold_pct": vo.get("threshold_pct"),
             "seconds": float(vo.get("seconds", 0.0)) + float(mo.get("seconds", 0.0)),
-            "method": "dual-view-conflict-weighted",
+            "method": method,
         }
     wsum = sum(weights[k] for k in active) or 1.0
     n = min(len(cons_outputs[k]["window_p"]) for k in active)
@@ -324,11 +330,15 @@ def _build_dual_view(
 ) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]] | None]:
     """双视角交叉取证：原始混音 + Demucs 分离人声。
 
-    三种结果（mode）：
+    四种结果（mode）：
     - envelope：两个视角的融合 P(AI) 均 ≥ gate，启用逐模型 logit 包络（取较强视角）后融合；
     - single-view-consensus：未过门槛，但分离人声轨上 AASIST4（≥70%）与 Spectra（≥65%）
       两个独立骨干一致、逐窗覆盖达标（AASIST4 ≥75%、Spectra ≥60% 的窗口高于 50%）、
       人声融合 ≥75%、混音 ≥20%，保留人声轨结果（典型：AI 人声 + 真实伴奏稀释了混音）；
+    - singing-specialist-consensus：未过门槛且不满足 single-view（通常 Spectra 在歌声上偏保守），
+      但分离人声轨主模型 AASIST4 极强（≥82%、≥80% 窗口过半）、歌声专项 SOFIA 在「人声轨 ≥58%」
+      与「原始混音 ≥52%」双视角一致支持 AI、Spectra ≥45% 未反对、人声融合 ≥80% 且原始混音
+      仍偏 AI（≥45%，与人声差 ≥15 个百分点）。按 人声 0.75 / 混音 0.25 逐窗 logit 做保守 blend；
     - conflict-consensus：其余未过门槛的情况，不做单视角定罪，按原始混音 0.65 / 人声 0.35
       的保守 logit 加权折中返回新的 model_outputs（method=dual-view-conflict-weighted）。
     """
@@ -348,6 +358,7 @@ def _build_dual_view(
     mode = "conflict-consensus"
     mode_label = "双视角冲突 · 保守折中"
     single_consensus = False
+    singing_consensus = False
     if gate_passed:
         mode = "envelope"
         mode_label = "双视角包络合并"
@@ -391,8 +402,13 @@ def _build_dual_view(
         vm = vs.get("models") or {}
         aas_m = vm.get("aasist4") or {}
         spec_m = vm.get("spectra") or {}
+        sof_m = vm.get("sofia") or {}
+        mix_models = ms.get("models") or {}
+        mix_sof = mix_models.get("sofia") or {}
         aas_p = aas_m.get("p_fake_pct")
         spec_p = spec_m.get("p_fake_pct")
+        sof_p = sof_m.get("p_fake_pct")
+        sof_mix_p = mix_sof.get("p_fake_pct")
 
         def _window_cov(m: dict[str, Any]) -> float:
             n = int(m.get("n_windows") or 0)
@@ -400,6 +416,7 @@ def _build_dual_view(
 
         aas_cov = _window_cov(aas_m)
         spec_cov = _window_cov(spec_m)
+        sof_cov = _window_cov(sof_m)
         single_consensus = bool(
             voc_f >= SINGLE_VIEW_CONSENSUS["vocals_fused_min"] * 100.0
             and aas_p is not None and spec_p is not None
@@ -409,11 +426,32 @@ def _build_dual_view(
             and aas_cov >= SINGLE_VIEW_CONSENSUS["aasist4_window_min"]
             and spec_cov >= SINGLE_VIEW_CONSENSUS["spectra_window_min"]
         )
+        if not single_consensus:
+            cfg_sc = SINGING_CONSENSUS
+            singing_consensus = bool(
+                voc_f >= cfg_sc["vocals_fused_min"] * 100.0
+                and aas_p is not None and aas_p >= cfg_sc["aasist4_min"] * 100.0
+                and spec_p is not None and spec_p >= cfg_sc["spectra_min"] * 100.0
+                and sof_p is not None and sof_p >= cfg_sc["sofia_min"] * 100.0
+                and sof_mix_p is not None and sof_mix_p >= cfg_sc["sofia_mix_min"] * 100.0
+                and mix_f >= cfg_sc["mix_fused_min"] * 100.0
+                and aas_cov >= cfg_sc["aasist4_window_min"]
+                and sof_cov >= cfg_sc["sofia_window_min"]
+                and (voc_f - mix_f) >= cfg_sc["min_view_gap_pct"]
+            )
         if single_consensus:
             mode = "single-view-consensus"
             mode_label = "人声双骨干一致 · 单视角判定"
             consensus_pct = round(voc_f, 2)
             chosen_outputs = None  # 保留原始人声轨 model_outputs
+        elif singing_consensus:
+            mode = "singing-specialist-consensus"
+            mode_label = "主模型 + 歌声专项一致 · 单视角加权的保守折中"
+            chosen_outputs, consensus_pct = _conflict_consensus_outputs(
+                voc_outputs, mix_outputs, weights,
+                w_vocals=float(SINGING_CONSENSUS["score_blend_vocals"]),
+                method="dual-view-singing-consensus",
+            )
         else:
             mode = "conflict-consensus"
             mode_label = "双视角冲突 · 保守折中"
@@ -442,6 +480,30 @@ def _build_dual_view(
             f"人声融合 ≥{cfg_sv['vocals_fused_min'] * 100:.0f}%、混音 {mix_f:.1f}% ≥{cfg_sv['mix_fused_min'] * 100:.0f}%；"
             f"混音视角偏弱更可能是真实伴奏稀释，本次保留分离人声轨结果 {voc_f:.1f}%，并标注为「单视角一致」证据，提示仍需人工复核。"
         )
+    elif mode == "singing-specialist-consensus":
+        vm = vs.get("models") or {}
+        mm = ms.get("models") or {}
+        aas_p = (vm.get("aasist4") or {}).get("p_fake_pct", 0.0)
+        spec_p = (vm.get("spectra") or {}).get("p_fake_pct", 0.0)
+        sof_p = (vm.get("sofia") or {}).get("p_fake_pct", 0.0)
+        sof_mix_p = (mm.get("sofia") or {}).get("p_fake_pct", 0.0)
+        cfg_sc = SINGING_CONSENSUS
+
+        def _cov_pct(m: dict[str, Any]) -> float:
+            n = int(m.get("n_windows") or 0)
+            return 100.0 * float(m.get("windows_above_half") or 0) / n if n > 0 else 0.0
+
+        w_v_blend = float(cfg_sc["score_blend_vocals"])
+        note = (
+            f"双视角未同时达到 {gate * 100:.0f}% 门槛（混音 {mix_f:.1f}% · 人声 {voc_f:.1f}%），"
+            f"且 Spectra 在分离人声轨仅 {spec_p:.1f}%（未达单视角一致所需 {SINGLE_VIEW_CONSENSUS['spectra_min'] * 100:.0f}%）；"
+            f"但人声轨主模型 AASIST4 {aas_p:.1f}%（逐窗 {_cov_pct(vm.get('aasist4') or {}):.0f}% 过半，要求 ≥{cfg_sc['aasist4_window_min'] * 100:.0f}%）"
+            f"与歌声专项 SOFIA {sof_p:.1f}%（逐窗 {_cov_pct(vm.get('sofia') or {}):.0f}% 过半，要求 ≥{cfg_sc['sofia_window_min'] * 100:.0f}%）"
+            f"一致指认 AI，且 SOFIA 在未分离的原始混音上也给出 {sof_mix_p:.1f}%（≥{cfg_sc['sofia_mix_min'] * 100:.0f}%），"
+            f"Spectra {spec_p:.1f}%（≥{cfg_sc['spectra_min'] * 100:.0f}%）未反对、混音融合 {mix_f:.1f}%（≥{cfg_sc['mix_fused_min'] * 100:.0f}%）仍偏 AI；"
+            f"因此不按 65/35 把强人声信号稀释掉，改为「人声 {w_v_blend * 100:.0f}% / 混音 {(1 - w_v_blend) * 100:.0f}%」逐窗 logit 保守 blend，"
+            f"综合 {consensus_pct:.1f}%。这是「主模型 + 歌声专项」的单视角一致证据，仍保留原始混音偏弱这一反证，需人工复核。"
+        )
     else:
         w_v = float(DUAL_VIEW_CONFLICT_WEIGHTS["vocals"]) / (sum(DUAL_VIEW_CONFLICT_WEIGHTS.values()) or 1.0)
         w_m = 1.0 - w_v
@@ -465,6 +527,8 @@ def _build_dual_view(
         "envelope_p_ai_pct": env_fused_pct,
         "consensus_p_ai_pct": consensus_pct,
         "single_view_consensus": single_consensus,
+        "singing_specialist_consensus": singing_consensus,
+        "singing_blend_weights": ({"vocals": float(SINGING_CONSENSUS["score_blend_vocals"]), "mix": round(1.0 - float(SINGING_CONSENSUS["score_blend_vocals"]), 4)} if mode == "singing-specialist-consensus" else None),
         "conflict_weights": ({"vocals": DUAL_VIEW_CONFLICT_WEIGHTS["vocals"], "mix": DUAL_VIEW_CONFLICT_WEIGHTS["mix"]} if mode == "conflict-consensus" else None),
         "note": note,
     }
@@ -636,6 +700,9 @@ def _process_after_routing(
                         elif dv_mode == "single-view-consensus":
                             label = (f"双视角未过门槛，但人声轨 AASIST4/Spectra 双骨干一致（混音 {dual_view['views']['mix']['fused_p_ai_pct']}% / "
                                      f"人声 {dual_view['views']['vocals']['fused_p_ai_pct']}%）→ 保留人声轨单视角判定")
+                        elif dv_mode == "singing-specialist-consensus":
+                            label = (f"双视角未同过门槛，但人声轨主模型+歌声专项一致（混音 {dual_view['views']['mix']['fused_p_ai_pct']}% / "
+                                     f"人声 {dual_view['views']['vocals']['fused_p_ai_pct']}%）→ 人声75%/混音25%保守折中 {dual_view.get('consensus_p_ai_pct')}%")
                         elif dv_mode == "conflict-consensus":
                             label = (f"双视角冲突（混音 {dual_view['views']['mix']['fused_p_ai_pct']}% / 人声 {dual_view['views']['vocals']['fused_p_ai_pct']}%）"
                                      f"→ 混音 65% / 人声 35% 保守折中 {dual_view.get('consensus_p_ai_pct')}%")

@@ -1093,7 +1093,7 @@ function renderResult(r) {
     const aboveHalf = m.windows_above_half != null ? m.windows_above_half : (Array.isArray(m.window_pct) ? m.window_pct.filter((x) => Number(x) >= 50).length : null);
     const gap = m.boundary_gap != null ? Number(m.boundary_gap) : (m.score_mean != null ? Number(m.score_mean) - (m.threshold != null ? Number(m.threshold) : 0) : null);
     const vd = m.view_detail;
-    const viewLine = vd ? `<div class="mc-views">${icon('layers', 12)} <span>双视角：混音 <b>${vd.mix_pct == null ? '—' : Number(vd.mix_pct).toFixed(1) + '%'}</b> · 人声 <b>${vd.vocals_pct == null ? '—' : Number(vd.vocals_pct).toFixed(1) + '%'}</b>${vd.arbitration === 'envelope' ? ' · 逐窗包络已启用' : vd.arbitration === 'single-view-consensus' ? ' · 人声双骨干一致（单视角判定）' : vd.arbitration === 'conflict-consensus' ? ' · 冲突折中（混音 65% / 人声 35%）' : ' · 包络未启用（人声轨主判）'}</span></div>` : '';
+    const viewLine = vd ? `<div class="mc-views">${icon('layers', 12)} <span>双视角：混音 <b>${vd.mix_pct == null ? '—' : Number(vd.mix_pct).toFixed(1) + '%'}</b> · 人声 <b>${vd.vocals_pct == null ? '—' : Number(vd.vocals_pct).toFixed(1) + '%'}</b>${vd.arbitration === 'envelope' ? ' · 逐窗包络已启用' : vd.arbitration === 'single-view-consensus' ? ' · 人声双骨干一致（单视角判定）' : vd.arbitration === 'singing-specialist-consensus' ? ' · 主模型+歌声专项一致（人声 75% / 混音 25%）' : vd.arbitration === 'conflict-consensus' ? ' · 冲突折中（混音 65% / 人声 35%）' : ' · 包络未启用（人声轨主判）'}</span></div>` : '';
     return `<article class="model-card ${mc}" data-model-card="${esc(m.key)}">
       <div class="mc-head"><div><div class="mc-role">${esc(m.role_label || card.role_label || '')}</div><h3>${esc(m.name)}</h3><div class="mc-org">${esc(card.org || '')}${card.org && card.release ? ' · ' : ''}${esc(card.release || '')}${card.params ? ' · ' + esc(card.params) : ''}</div></div><span class="mc-verdict">${isAi ? '判为 AI' : '倾向真实'}</span></div>
       <div class="mc-score-row"><div class="mc-pct">${Number(m.p_fake_pct).toFixed(1)}<small>%</small></div><div class="muted" style="font-size:11.5px;text-align:right">窗口范围<br><b class="mono" style="color:var(--text-2);font-weight:500">${Number(m.window_min ?? 0).toFixed(1)}% – ${Number(m.window_max ?? 0).toFixed(1)}%</b></div></div>
@@ -1114,8 +1114,8 @@ function renderResult(r) {
   // 歌曲双视角交叉取证（原始混音 + 分离人声）
   const dv = r.dual_view || {};
   const dvMode = dv.mode || (dv.gate_passed ? 'envelope' : 'legacy');
-  const dvChip = dvMode === 'envelope' ? '包络合并已启用' : dvMode === 'single-view-consensus' ? '人声双骨干一致 · 单视角' : dvMode === 'conflict-consensus' ? '双视角冲突 · 保守折中' : '未达门槛 · 人声轨主判';
-  const dvTone = dvMode === 'envelope' || dvMode === 'single-view-consensus' ? 'ai' : 'neutral';
+  const dvChip = dvMode === 'envelope' ? '包络合并已启用' : dvMode === 'single-view-consensus' ? '人声双骨干一致 · 单视角' : dvMode === 'singing-specialist-consensus' ? '主模型+歌声专项一致 · 单视角' : dvMode === 'conflict-consensus' ? '双视角冲突 · 保守折中' : '未达门槛 · 人声轨主判';
+  const dvTone = dvMode === 'envelope' || dvMode === 'single-view-consensus' || dvMode === 'singing-specialist-consensus' ? 'ai' : 'neutral';
   const dualViewPanel = (dv.applicable && content.content_type === 'song') ? `
     <div class="panel panel-pad dv-panel reveal">
       <div class="dv-head"><h3>${icon('layers', 17)} 歌曲双视角交叉取证：原始混音 vs 分离人声</h3><span class="chip ${dvTone}">${dvChip}</span></div>
@@ -1128,7 +1128,7 @@ function renderResult(r) {
             <div class="dv-models">${Object.keys(mm).map((mk) => `<div class="dv-model"><span>${esc(MODEL_SHORT[mk] || mk)}</span><b>${Number(mm[mk].p_fake_pct).toFixed(1)}%</b><i>${Number(mm[mk].windows_above_half)}/${Number(mm[mk].n_windows)} 窗 ≥50%</i></div>`).join('')}</div></div>`;
         }).join('')}
       </div>
-      <p class="dv-foot">门槛 ${Number(dv.gate_threshold_pct || 55).toFixed(0)}%：两个视角融合都达到门槛 → 逐模型取较强 AI 证据（logit 包络）；仅人声轨 AASIST4 ≥70%、Spectra ≥65% 且逐窗覆盖 ≥75%/≥60%、人声融合 ≥75%、混音 ≥20% → 保留人声轨单视角判定；其余未达门槛情况按原始混音 65% / 分离人声 35% 保守折中（${dvMode === 'conflict-consensus' && dv.consensus_p_ai_pct != null ? `当前折中 ${Number(dv.consensus_p_ai_pct).toFixed(1)}%` : '避免把 Demucs 分离伪影当成 AI 证据'}）。模型权重：${Object.entries(dv.weights || {}).map(([k, w]) => `${esc(MODEL_SHORT[k] || k)} ${(Number(w) * 100).toFixed(0)}%`).join(' · ')}</p>
+      <p class="dv-foot">门槛 ${Number(dv.gate_threshold_pct || 55).toFixed(0)}%：两个视角融合都达到门槛 → 逐模型取较强 AI 证据（logit 包络）；仅人声轨 AASIST4 ≥70%、Spectra ≥65% 且逐窗覆盖 ≥75%/≥60%、人声融合 ≥75%、混音 ≥20% → 保留人声轨单视角判定；若 Spectra 未达 65% 但人声轨 AASIST4 ≥82%（≥80% 窗过半）、SOFIA 人声 ≥58%（≥60% 窗过半）且原始混音 SOFIA ≥52%、Spectra ≥45%、人声融合 ≥80%、混音 ≥45% → 「主模型+歌声专项一致」，按人声 75% / 混音 25% 保守折中；其余未达门槛情况按原始混音 65% / 分离人声 35% 保守折中（${(dvMode === 'conflict-consensus' || dvMode === 'singing-specialist-consensus') && dv.consensus_p_ai_pct != null ? `当前综合 ${Number(dv.consensus_p_ai_pct).toFixed(1)}%` : '避免把 Demucs 分离伪影当成 AI 证据'}）。模型权重：${Object.entries(dv.weights || {}).map(([k, w]) => `${esc(MODEL_SHORT[k] || k)} ${(Number(w) * 100).toFixed(0)}%`).join(' · ')}</p>
     </div>` : '';
 
   // 元数据
@@ -1206,7 +1206,7 @@ function renderResult(r) {
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
-  const vTone = Number(vis.p_ai ?? 0) >= 65 ? 'ai' : Number(vis.p_ai ?? 0) <= 35 ? 'real' : 'neutral';
+  const vTone = vis.verdict === 'face_ai_clue' || Number(vis.p_ai ?? 0) >= 65 ? 'ai' : Number(vis.p_ai ?? 0) <= 35 ? 'real' : 'neutral';
   const vReasonsFor = (vEx.for_ai || []).slice(0, 6);
   const vReasonsAgainst = (vEx.against_ai || []).slice(0, 6);
   const vComponentsHtml = (vis.components || []).map((c) => {
@@ -1228,7 +1228,7 @@ function renderResult(r) {
           <div class="pv-score-k">画面 AI 概率</div>
           <div class="pv-score-big"><b>${Number(vis.p_ai || 0).toFixed(1)}</b><small>%</small></div>
           <div class="pv-score-sub">置信度 ${Number(vis.confidence?.score || 0).toFixed(0)} / 100（${esc(vis.confidence?.label || '—')}）</div>
-          <div class="pv-tags">${vis.verdict === 'likely_ai' || vis.verdict === 'possible_ai' ? '<span class="chip ai">AI 画面线索占优</span>' : vis.verdict === 'real' || vis.verdict === 'likely_real' ? '<span class="chip real">真实画面线索占优</span>' : '<span class="chip neutral">证据混杂</span>'}<span class="chip">${Number(vis.elapsed_seconds || 0).toFixed(1)} s</span></div>
+          <div class="pv-tags">${vis.verdict === 'face_ai_clue' ? '<span class="chip ai">人脸区域疑似 AI（局部）</span><span class="chip real">全画面偏真实</span>' : vis.verdict === 'likely_ai' || vis.verdict === 'possible_ai' ? '<span class="chip ai">AI 画面线索占优</span>' : vis.verdict === 'real' || vis.verdict === 'likely_real' ? '<span class="chip real">真实画面线索占优</span>' : '<span class="chip neutral">证据混杂</span>'}<span class="chip">${Number(vis.elapsed_seconds || 0).toFixed(1)} s</span></div>
         </div>
         <div>
           <div class="dim-headline">${esc(vis.headline || '')}</div>
