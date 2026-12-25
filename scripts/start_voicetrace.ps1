@@ -1,4 +1,4 @@
-param([switch]$NoBrowser)
+﻿param([switch]$NoBrowser)
 # 声鉴 VoiceTrace 启动器：若本机 8765 端口尚未运行，则后台启动 FastAPI/Uvicorn 并等待就绪，然后打开浏览器。
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
