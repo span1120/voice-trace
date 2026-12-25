@@ -1,7 +1,7 @@
 'use strict';
 /* ==========================================================================
    声鉴 VoiceTrace — 前端应用
-   原生 JS 单页应用：首页 / 实时处理 / 取证结果 / 技术原理 / 历史 / 麦克风
+   原生 JS 单页应用：首页 / 实时处理 / 取证结果 / 听看辨别 / 技术原理 / 历史 / 麦克风
    ========================================================================== */
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -164,6 +164,7 @@ function parseHash() {
   const h = (location.hash || '#/').replace(/^#/, '');
   if (h.startsWith('/result/')) return { name: 'result', id: h.slice(8).split('?')[0] };
   if (h.startsWith('/job/')) return { name: 'job', id: h.slice(5).split('?')[0] };
+  if (h.startsWith('/guide')) return { name: 'guide' };
   if (h.startsWith('/tech')) return { name: 'tech' };
   if (h.startsWith('/history')) return { name: 'history' };
   return { name: 'home' };
@@ -173,6 +174,7 @@ async function route() {
   const token = ++state.routeToken;
   const r = parseHash();
   if (r.name === 'home') { setActiveNav('home'); renderHome(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'guide') { setActiveNav('guide'); renderGuide(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'tech') { setActiveNav('tech'); renderTech(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'history') { setActiveNav('history'); renderHistory(token); window.scrollTo({ top: 0 }); return; }
   setActiveNav('');
@@ -1537,6 +1539,580 @@ function initResultInteractions(r, ctx) {
     $$('.seg-chip[data-seek]').forEach((b) => b.addEventListener('click', () => { seek(Number(b.dataset.seek) || 0); if (!audioFailed && audio.paused) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
     $$('#segTableBody tr').forEach((tr) => tr.addEventListener('click', () => { const t = Number(tr.dataset.start) || 0; seek(t); if (!audioFailed) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
   }
+}
+
+/* ==========================================================================
+   听看辨别（科普页）：普通人能上手的耳朵与眼睛辨别法
+   ========================================================================== */
+const GUIDE_EAR_CUES = [
+  {
+    num: '01', kind: 'ear', tag: '听 · 气口',
+    title: '一口气太完美：没有吸气，或者吸在不该吸的地方',
+    lead: '长句之前不吸气，或者每次吸气都像同一个音效。',
+    rows: [
+      ['听什么', '换气的位置、深浅和声音是否随乐句长短变化。挑一句最长的乐句和一句最短的，比较歌手在哪里换气、气息够不够。'],
+      ['为什么', '气息是真实歌声的动力源：肺容量、姿势、紧张程度都会改变吸气的位置和长度。生成模型按音素和音符合成，很难自然算进“这句必须偷一口气”。'],
+      ['当场试', '循环主歌前 5 秒，数每个逗号前是不是都有气口；再找一个长句，留意他是在句首偷气、句中偷气，还是根本不用换气。'],
+      ['别误判', '后期可以剪掉呼吸声，专业歌手也会安静换气，部分最新 AI 已能合成呼吸声。要看气口的<b>位置和深浅是否随乐句变化</b>，而不是只看“有没有呼吸声”。', 'caution'],
+    ],
+    link: '气口与现场旁证时间点（仅作描述，不计分）',
+  },
+  {
+    num: '02', kind: 'ear', tag: '听 · 咬字',
+    title: '咬字太圆滑：字头不爆破，字尾不收束',
+    lead: '每个字都一样清楚、一样圆，听不到唇齿摩擦和字尾收束。',
+    rows: [
+      ['听什么', '字头（p / t / k、z / c / s、zh / ch / sh）、字尾鼻音，以及 f、v、h 的唇齿摩擦。真人唱快时会把字“吃”一半，慢歌里又会把某个字咬得特别重；合成声常均匀得像朗读。'],
+      ['为什么', '辅音由舌头、嘴唇、牙齿在几十毫秒内完成，还要配合节拍和呼吸；神经声码器容易把这些快速瞬态抹平或模式化。'],
+      ['当场试', '找一句同时有闭唇音和齿音的词（如“不明白”“不放手”），戴耳机听每个字的开头与结尾；再听同一句重复时，咬字是不是刻意地一模一样。'],
+      ['别误判', '方言、个人咬字习惯和唱法本来就不同；混响、手机外放、低码率压缩会遮住辅音。咬字含糊不等于 AI，像 z/zh、n/l 不分在流行唱法里也很常见。', 'caution'],
+    ],
+    link: '逐窗模型分数 + 时频细节（需结合原始文件人工复核）',
+  },
+  {
+    num: '03', kind: 'ear', tag: '听 · 尾音',
+    title: '尾音平得像线，颤音像节拍器，句尾一刀切',
+    lead: '长音没有自然起伏，滑音和颤音机械，收尾干净到不真实。',
+    rows: [
+      ['听什么', '句尾的渐弱、音高下滑、滑入音（scoop / portamento）与小装饰音。真人颤音的速度和幅度会变，越用力越快；硬修音会出现阶梯式音高瞬跳、颤音被拉直；AI 容易长音稳到没有呼吸感，或每个句子都收在同一个音量。'],
+      ['为什么', '人声由呼吸压力、声带张力与喉部肌肉持续微调；音高校正把基频吸附到半音网格，会留下平台和瞬跳；生成模型则容易把尾音直接接到下一句。'],
+      ['当场试', '听副歌最后一个字，让它拖 3 秒以上：有没有自然下滑、渐弱或轻微音高抖动？再听两遍同一句，颤音每个周期是不是完全相同。'],
+      ['别误判', '专业歌手尾音可以又稳又长；混响尾音会让句尾显得更“完整”。修音痕迹只说明“被音高校正过”，不能直接等同 AI 合成。', 'caution'],
+    ],
+    link: '修音检测（半音量化 / 水平平台 / 阶梯瞬跳 / 颤音缺失）',
+  },
+  {
+    num: '04', kind: 'ear', tag: '听 · 音色',
+    title: '高音和低音，音色像同一个预设',
+    lead: '不管唱多高、多用力，音色都像同一个音色包。',
+    rows: [
+      ['听什么', '音区与情绪变化时音色是否跟着变：真声到混声/假声通常会变薄、变亮或变柔；唱高音、强音时共鸣和用力方式会改变。AI 常见全程同一套音色，高音只靠加音量，而不是改变共鸣。'],
+      ['为什么', '不同音区声带闭合方式与共鸣腔体不同；身体用力会带出泛音、气声与紧张感。'],
+      ['当场试', '挑最低一句和最高一句连着听，闭上眼问自己：这像同一个人在同一状态唱的吗？主歌到副歌有没有“更用力”的质感变化，还是只变响了？'],
+      ['别误判', '能力强的歌手可以全曲保持统一音色；混音、压缩和均衡会抹平动态；“太稳”本身不能定罪。', 'caution'],
+    ],
+    link: '六维声学取证（音色纹理仅作弱旁证）',
+  },
+  {
+    num: '05', kind: 'ear', tag: '听 · 情绪',
+    title: '该有喘息、笑气、沙哑的地方，全都干干净净',
+    lead: '情绪最重处没有换气变急、轻微破音或自然抖动。',
+    rows: [
+      ['听什么', '句间吞咽、开口前的气声、激动处的轻微沙哑/破音、带笑或带哭腔的尾音抖动。真人即使音准很好，也很难把情绪带来的微小不完美全部修掉；AI 容易过于平滑，情绪像贴上去的。'],
+      ['为什么', '情绪由自主神经、呼吸和喉部肌肉改变，会带出声门下压与噪声的细小变化；真实声音的“毛边”往往来自这些控制不完美的瞬间。'],
+      ['当场试', '找歌词情绪最重的那一句，听它前后的 2 秒：换气变急了吗？声音变厚或轻微颤抖了吗？重复听两次，这些细节每次是否完全一样。'],
+      ['别误判', '录音棚可以精修，专业人员也能控制情绪，部分曲风本来就要求干净克制；听不懂歌词时更容易误读情绪，不要把“冷静”当“假”。', 'caution'],
+    ],
+    link: '微韵律与基频稳定性（多数情况为中性）',
+  },
+  {
+    num: '06', kind: 'ear', tag: '听 · 环境',
+    title: '人声和现场不在同一个空间，或两遍副歌分毫不差',
+    lead: '人声太干、太贴耳；现场很吵人声却很干净；同一段像复制粘贴。',
+    rows: [
+      ['听什么', '人声的混响尾巴和环境是否一致；欢呼、掌声与画面动作是否同步；两遍副歌的换气、装饰音、尾音是否完全一样。如果人声像棚录干声、背景却是嘈杂直播间，要怀疑声音与画面不同源；预录垫音则可能连换气都逐字一样。'],
+      ['为什么', '真实空间会给声音加上固定混响与噪声底；现场扩声和观众声在拾音时已经混合；逐字一致的重复通常来自音频复制、叠轨或预录。'],
+      ['当场试', '戴耳机听一段掌声/笑声之后的人声残响；再对比第一遍和第二遍副歌，专门听换气点和句尾装饰音是否分毫不差。'],
+      ['别误判', '录音室作品本来就会叠轨、复制副歌；直播也可能有调音台、和声垫轨或预录和声。重复不必然是假唱，必须结合口型和呼吸。', 'caution'],
+    ],
+    link: '说话人一致性（中性观察）/ 瞬态接缝 / 声场需人工复核',
+  },
+];
+
+const GUIDE_EYE_CUES = [
+  {
+    num: '08', kind: 'eye', tag: '看 · 同步',
+    title: '嘴比声音慢半拍，或每个字只有“大、小”两档',
+    lead: '嘴在出声后才张开，或整句口型像开关一样只有开合，没有元音形状。',
+    rows: [
+      ['看什么', '第一个音节前的吸气与张口；p / t / k 等塞音有没有短促蓄力；a→i→u 之间有没有连续形变。对口型常见：鼓点到了先摆动作，嘴像开关开合，或整句只有“大张/小张”两档，没有字与字之间的过渡。'],
+      ['为什么', '真实构音是连续协调动作，口型由正在发出的音素决定，并受下一个字“预先协同”影响；如果画面只是跟着节拍或音量开合，就会在该闭唇时不闭、该收圆时不圆。'],
+      ['当场试', '用 0.5 倍速循环一句 3 秒歌词：先只听不看，记下哪里该闭唇、哪里该圆唇；再睁眼对照。最后看最后一个字——声音停了，嘴是否还会动半拍。'],
+      ['别误判', '平台转码、蓝牙或直播链路可能让音画整体延迟 0.05–0.3 秒，这种偏移对所有字一致；只有不同口型之间也系统性乱掉，才是更强线索。镜头切换、伴奏盖住人声也会干扰。', 'caution'],
+    ],
+    link: '声画跨模态一致性（音节同步 / 零延迟 / 元音—口型 / 提前量）',
+  },
+  {
+    num: '09', kind: 'eye', tag: '看 · 呼吸',
+    title: '飙高音、拖长音时，肩颈和锁骨几乎不动',
+    lead: '嘴在很努力地唱，身体却像一张静态海报。',
+    rows: [
+      ['看什么', '吸气时肩胸或腹部微微抬起；长音前下颌打开、颈部肌肉绷紧；高音和强音时眉心、鼻翼、眼周是否参与。把麦克风拉远时，身体和嘴也应该跟着更用力。'],
+      ['为什么', '声门下压需要呼气肌群支撑；高音与强声会调动颈部、下颌和面部肌肉。数字人或简单口型驱动往往只有嘴在动，躯干是静止的，呼吸和用力脱节。'],
+      ['当场试', '看一个连续 5 秒以上的长音：先用手遮住嘴，只看肩颈、锁骨有没有吸气起伏；再遮住肩颈，只看下颌和颈部；最后看气口后的第一个字有没有身体蓄力。'],
+      ['别误判', '宽镜头、厚外套、坐姿会藏住动作；训练有素的歌手看起来可以毫不费力；表演风格克制不等于假唱，不要要求每个人都表情夸张。', 'caution'],
+    ],
+    link: '气口旁证 + 头部运动（仅描述，不计分）',
+  },
+  {
+    num: '10', kind: 'eye', tag: '看 · 表情',
+    title: '表情总比声音早半拍，或者整首都是同一个“舞台笑”',
+    lead: '眉眼先摆好，声音才跟上；嘴在唱，眼睛不参与。',
+    rows: [
+      ['看什么', '高音前有没有快速吸气、眼睛睁大；用力处眉毛、眼裂、鼻翼是否跟着变；情绪转折时眼神有没有落点；眨眼、吞咽、视线移动是否机械规律。可疑模式：眉眼或嘴角在发声前 0.25 秒以上就摆好，口型对但眼睛不参与，重复副歌表情逐帧复制。'],
+      ['为什么', '真唱时面部表情由正在进行的发声努力与情绪触发，存在神经肌肉延迟；“表演”则是把整套表情提前播出，再让嘴去追歌词。眼周肌肉对真实情绪很难伪装，也难被简单口型驱动覆盖。'],
+      ['当场试', '用手遮住嘴，只看眼睛和眉毛循环 3 秒；再用手遮住眼睛，只看嘴。最后合起来看高音前后 1 秒：眼睛和嘴谁先动？'],
+      ['别误判', '舞台经验丰富的歌手会管理表情；镜头远、刘海或妆容会遮住眼周；看提词器或歌词屏会让视线固定——不要凭“眼神飘”判断假唱。', 'caution'],
+    ],
+    link: '声画一致性「表情/动作提前量」分项（需稳定人脸，权重 15%）',
+  },
+  {
+    num: '11', kind: 'eye', tag: '看 · 物理',
+    title: '手把麦拉远，人声却一点没变小；欢呼和动作不在一个时间线上',
+    lead: '麦克风、导线、灯光反射和观众反应，没有跟着声音产生物理变化。',
+    rows: [
+      ['看什么', '手持麦距离变化是否带来近讲低频和呼吸感变化；导线与手部动作是否一致；眼镜/眼球反射里的灯光与舞台是否一致；观众鼓掌、欢呼的起落是否贴合歌曲段落；室外有没有风噪。'],
+      ['为什么', '麦克风距嘴越远，近讲低频和直达声/混响比都会变化；强压缩能减轻但不会完全抹掉。观众反应与舞台有因果时间线——如果音轨是棚录干声或 AI 生成的干净人声，硬贴现场画面就会出现“手在动、声不变；环境很吵、人声很干”。'],
+      ['当场试', '找歌手把麦拉远、转身或放下手的瞬间，听音量、低频和空间感是否跟着变；把最响的一阵欢呼与画面里观众抬手/张嘴对齐，用 0.5 倍速看是否同步。'],
+      ['别误判', '调音师会用压缩/限制器稳定音量；现场可能播放预录和声/垫音；PA 扩声本身有延迟，镜头切换也会打乱对齐。单个镜头对不上不等于整场假。', 'caution'],
+    ],
+    link: '声学取证 / 声画同步分项（辅助判断）',
+  },
+];
+
+const GUIDE_PHONEMES = [
+  {
+    key: 'closed', name: '双唇闭合', ipa: 'b / p / m', words: '不、别、怕、没、妈',
+    watch: '上下唇必须真正合上；“不明白”“不放手”最直观。',
+    svg: `<svg viewBox="0 0 120 76" aria-hidden="true"><ellipse cx="60" cy="38" rx="47" ry="25" fill="rgba(61,219,201,.05)" stroke="rgba(61,219,201,.2)"/><path d="M22 38 C38 23 82 23 98 38 C82 53 38 53 22 38 Z" fill="rgba(255,143,143,.16)" stroke="#8fe9dc" stroke-width="2.2"/><path d="M22 38 H98" stroke="#eef6ff" stroke-width="2.6" stroke-linecap="round"/><path d="M32 31 Q60 24 88 31" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.6"/></svg>`,
+  },
+  {
+    key: 'labio', name: '唇齿接触', ipa: 'f / v', words: '发、飞、风、放',
+    watch: '上排牙齿要碰到下唇；中文的 f 最容易观察。',
+    svg: `<svg viewBox="0 0 120 76" aria-hidden="true"><path d="M22 33 C40 20 80 20 98 33" fill="none" stroke="#8fe9dc" stroke-width="2.4" stroke-linecap="round"/><g fill="#dbe9f5"><rect x="42" y="29" width="8" height="13" rx="2"/><rect x="53" y="28" width="8" height="14" rx="2"/><rect x="64" y="29" width="8" height="13" rx="2"/><rect x="75" y="31" width="7" height="11" rx="2" opacity=".85"/></g><path d="M28 50 Q60 39 92 50" fill="rgba(255,143,143,.16)" stroke="#8fe9dc" stroke-width="2.4" stroke-linecap="round"/><path d="M44 43 Q60 40 76 43" fill="none" stroke="#ffd0d0" stroke-width="2" stroke-linecap="round"/></svg>`,
+  },
+  {
+    key: 'round', name: '圆唇', ipa: 'o / u / ü', words: '我、不、哭、雨',
+    watch: '嘴唇收成小圆孔；从 i 转到 u 时变化最明显。',
+    svg: `<svg viewBox="0 0 120 76" aria-hidden="true"><ellipse cx="60" cy="38" rx="25" ry="26" fill="rgba(255,143,143,.17)" stroke="#8fe9dc" stroke-width="2.4"/><ellipse cx="60" cy="38" rx="10.5" ry="13.5" fill="#07101a" stroke="#c7deee" stroke-width="1.4"/><path d="M47 27 Q60 21 73 27" fill="none" stroke="rgba(255,255,255,.55)" stroke-width="2.8" stroke-linecap="round"/><path d="M49 51 Q60 57 71 51" fill="none" stroke="rgba(255,160,160,.5)" stroke-width="2.2" stroke-linecap="round"/></svg>`,
+  },
+  {
+    key: 'spread', name: '展唇', ipa: 'i / e', words: '你、起、一、的',
+    watch: '嘴角向两边拉开、露出牙齿，口型变扁。',
+    svg: `<svg viewBox="0 0 120 76" aria-hidden="true"><path d="M13 38 Q60 21 107 38 Q60 55 13 38 Z" fill="rgba(255,143,143,.14)" stroke="#8fe9dc" stroke-width="2.4"/><rect x="32" y="34" width="56" height="9" rx="2.5" fill="#dbe9f5" opacity=".94"/><path d="M13 38 H107" stroke="#0a1420" stroke-width="1.1" opacity=".55"/><path d="M27 31 Q60 25 93 31" fill="none" stroke="rgba(255,255,255,.25)" stroke-width="1.5"/></svg>`,
+  },
+  {
+    key: 'open', name: '开口', ipa: 'a / ai / ao', words: '啊、爱、大、唱',
+    watch: '下颌明显下降；长音和高音时幅度最大。',
+    svg: `<svg viewBox="0 0 120 76" aria-hidden="true"><ellipse cx="60" cy="38" rx="23" ry="28" fill="rgba(255,143,143,.16)" stroke="#8fe9dc" stroke-width="2.4"/><ellipse cx="60" cy="41" rx="12" ry="16" fill="#07101a" stroke="#b7d2e6" stroke-width="1.3"/><path d="M47 27 Q60 22 73 27" fill="none" stroke="#dbe9f5" stroke-width="4.6" stroke-linecap="round"/><path d="M52 54 Q60 47 68 54" fill="none" stroke="#ff8f8f" stroke-width="4.2" stroke-linecap="round" opacity=".6"/></svg>`,
+  },
+];
+
+const GUIDE_MYTHS = [
+  ['“唱得稳、音准完美，就是 AI”', '专业歌手、录音棚精修、叠轨和音高校正都能让音准非常稳。真正要看的是呼吸链、咬字、音色与口型是否<b>同时在多处</b>脱节，而不是“太完美”。'],
+  ['“有呼吸声、有换气，就是真人”', '现代 AI 已能合成气声和换气；后期也会保留或人为加入呼吸。关键不是有没有，而是气口的<b>位置、深浅是否随乐句长短、体能和情绪变化</b>。'],
+  ['“有观众欢呼、有现场画面，就是真唱”', '观众声可能来自预录音效或另一路音轨；画面也可能是对口型。把欢呼出现的瞬间与观众抬手/张嘴对齐，并检查人声的空间感是否与现场一致。'],
+  ['“画面精致、滤镜重，就是 AI 换脸”', '美颜瘦脸、补帧、夜景降噪和低码率压缩都会让牙齿、手指、边缘变形。要看<b>连续多帧</b>的结构是否稳定，单帧截图不能当证据。'],
+  ['“有一个镜头口型对不上，就是假唱”', '转码、蓝牙、直播链路、镜头切换、麦克风挡嘴都会造成错位。只有<b>不同句子、不同口型都系统性对不上</b>，才值得进一步取证。'],
+  ['“修音分高，就是 AI 假唱”', '修音是给真人音高“校直线”，AI 是生成声音；前者保留真人的呼吸、咬字与唇齿噪声。报告里修音分与音频 AI 分是两套独立结论，要分开读。'],
+];
+
+function guideCueCard(c) {
+  const rows = c.rows.map(([k, v, cls]) => `<div class="guide-row ${cls || ''}"><span class="k">${k}</span><p>${v}</p></div>`).join('');
+  const ic = c.kind === 'ear' ? 'headphone' : 'visual';
+  return `<article class="panel guide-cue reveal ${c.wide ? 'wide' : ''}">
+    <div class="guide-cue-top"><span class="guide-cue-num">${c.num}</span><span class="guide-tag ${c.kind}">${icon(ic, 12)} ${c.tag}</span></div>
+    <h3>${c.title}</h3>
+    <p class="guide-lead">${c.lead}</p>
+    <div class="guide-cue-rows">${rows}</div>
+    ${c.link ? `<div class="guide-cue-link">${icon('target', 12)} 检测台对应：${c.link}</div>` : ''}
+  </article>`;
+}
+
+function guidePhonCard() {
+  const cards = GUIDE_PHONEMES.map((p) => `<div class="guide-phon">
+    <div class="guide-phon-svg">${p.svg}</div>
+    <h4>${p.name} <span class="mono">${p.ipa}</span></h4>
+    <div class="guide-phon-words">例字：<b>${p.words}</b></div>
+    <p>${p.watch}</p>
+  </div>`).join('');
+  return `<article class="panel guide-cue wide reveal">
+    <div class="guide-cue-top"><span class="guide-cue-num">07</span><span class="guide-tag eye">${icon('visual', 12)} 看 · 口型</span></div>
+    <h3>口型五道“必考题”：b / f / o / i / a 看清楚了吗？</h3>
+    <p class="guide-lead">不用懂语音学。盯住五种最常见、最容易分辨的嘴型，就能抓住大部分口型与元音不匹配。</p>
+    <div class="guide-phon-grid">${cards}</div>
+    <div class="guide-note guide-note--subtle">${icon('info', 14)}<span>麦克风挡嘴、侧脸/低头、胡须、美颜瘦脸、低分辨率和运镜都会遮住口型。这五个口型只负责帮你“找到疑点”，不负责“抓现行”。</span></div>
+  </article>`;
+}
+
+function guideVisualAiCard() {
+  return `<article class="panel guide-cue wide reveal">
+    <div class="guide-cue-top"><span class="guide-cue-num">12</span><span class="guide-tag eye">${icon('visual', 12)} 看 · 画面 AI</span></div>
+    <h3>画面本身是不是 AI 生成？——和声音分开判断</h3>
+    <p class="guide-lead">画面像 AI 生成，不代表声音也是 AI；声音是 AI，也不代表画面一定由 AI 生成。把“声音”“画面”“声画关系”拆成三条线找证据。</p>
+    <div class="guide-va-grid">
+      <div class="guide-va-card">
+        <h4>${icon('visual', 14)} 只指向「画面 AI」</h4>
+        <ul>
+          <li>连续几帧里手指数量、关节方向或握麦姿势前后不一致；</li>
+          <li>牙齿、牙龈、舌头在连续帧里融化、缺牙或数量变化；</li>
+          <li>耳环、发丝、衣领、眼镜框边缘逐帧闪烁或变形；</li>
+          <li>背景路人脸、招牌文字、时钟数字随帧改变；</li>
+          <li>转头时脸型、肤色、灯光反射突然漂移。</li>
+        </ul>
+      </div>
+      <div class="guide-va-card">
+        <h4>${icon('headphone', 14)} 只指向「声音 AI / 修音」</h4>
+        <ul>
+          <li><b>声音 AI：</b>回到 01–06，听气口、咬字、尾音、音色、情绪是否整条链脱节；</li>
+          <li><b>修音：</b>呼吸和咬字正常，但音高出现阶梯瞬跳、颤音被抹平；</li>
+          <li>只看画面异常，不能证明声音也是合成的。</li>
+        </ul>
+      </div>
+      <div class="guide-va-card">
+        <h4>${icon('harmony', 14)} 指向「声画不同源」</h4>
+        <ul>
+          <li>连续多个句子口型与元音形状系统性不符，而非整体固定延迟；</li>
+          <li>表情/眉眼比声音提前 0.25 秒以上；</li>
+          <li>长音、高音前肩颈不吸气，嘴部张合像开关；</li>
+          <li>手把麦拉远，音量与低频却毫无变化。</li>
+        </ul>
+      </div>
+      <div class="guide-va-card">
+        <h4>${icon('target', 14)} 怎么现场验证画面</h4>
+        <ul>
+          <li>只检查<b>连续三帧</b>：暂停在拿麦的手、笑露的牙齿、转头瞬间，逐帧看结构是否稳定；</li>
+          <li>只有一帧糊或变形，多半是运动模糊、美颜瘦脸、低码率压缩或夜景降噪；</li>
+          <li>连续几帧都出现同一处结构错误，才值得做画面取证。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="guide-cue-link">${icon('target', 12)} 检测台对应：画面 AI 检测（均匀抽 12 帧逐帧 + 人脸复核）/ 声画跨模态一致性（需稳定可见人脸）</div>
+  </article>`;
+}
+
+function readGuideChecks() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('vt_guide_checks_v1') || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (e) { return []; }
+}
+
+function updateGuideTally() {
+  const boxes = $$('[data-guide-check]');
+  let n = 0, earN = 0, eyeN = 0;
+  boxes.forEach((b) => {
+    const on = !!b.checked;
+    if (b.closest('.guide-check-item')) b.closest('.guide-check-item').classList.toggle('checked', on);
+    if (on) { n++; if (String(b.value || '').startsWith('e')) earN++; else eyeN++; }
+  });
+  const panel = $('.guide-check-panel');
+  const count = $('#guideCount');
+  if (count) count.textContent = String(n);
+  const meter = $('#guideMeter');
+  if (meter) meter.style.width = `${Math.round(n / 12 * 100)}%`;
+  const verdict = $('#guideVerdict');
+  if (verdict && panel) {
+    let tone = 'low', text = '';
+    if (n === 0) { tone = 'low'; text = '还没有勾选。先静音看一遍，再闭眼听一遍——不要一边看脸一边听，大脑会自动替口型“补声音”。'; }
+    else if (n <= 2) { tone = 'low'; text = '线索很少：更像主观感觉或环境干扰，暂不足以怀疑。先排除机位、麦克风、压缩、修音等非 AI 解释。'; }
+    else if (n <= 4) { tone = 'mid'; text = '有少量疑点：把可疑时间点记下来，先排除机位、麦克风、压缩和修音，再送到检测台复核。'; }
+    else if (n <= 7) { tone = 'mid'; text = '多处疑点：建议保存原始文件，记录时间点并送检测台逐条验证；不要只凭一个镜头下结论。'; }
+    else { tone = 'high'; text = '强信号组合：很值得取证。请勿仅凭清单公开指控——把原始文件、时间点和检测报告交给人工复核一起判断。'; }
+    panel.dataset.tone = tone;
+    verdict.textContent = text;
+    const split = $('#guideSplit');
+    if (split) split.textContent = `耳朵 ${earN} 项 · 眼睛 ${eyeN} 项${eyeN === 0 && earN > 0 ? '（没有画面时只看耳朵项即可）' : ''}`;
+  }
+  try { localStorage.setItem('vt_guide_checks_v1', JSON.stringify(boxes.filter((b) => b.checked).map((b) => b.value))); } catch (e) {}
+}
+
+function bindGuide() {
+  const saved = new Set(readGuideChecks());
+  $$('[data-guide-check]').forEach((b) => {
+    b.checked = saved.has(b.value);
+    b.addEventListener('change', updateGuideTally);
+  });
+  const reset = $('#guideReset');
+  if (reset) reset.addEventListener('click', () => {
+    $$('[data-guide-check]').forEach((b) => { b.checked = false; });
+    updateGuideTally();
+  });
+  $$('[data-guide-target]').forEach((btn) => btn.addEventListener('click', () => {
+    const el = document.getElementById(btn.dataset.guideTarget);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  updateGuideTally();
+}
+
+function renderGuide() {
+  cleanupResultCharts();
+  const earCards = GUIDE_EAR_CUES.map(guideCueCard).join('');
+  const eyeCards = [guidePhonCard(), ...GUIDE_EYE_CUES.map(guideCueCard), guideVisualAiCard()].join('');
+  const mythCards = GUIDE_MYTHS.map(([t, p], i) => `<article class="panel guide-myth reveal">
+    <span class="guide-myth-x">误区 ${String(i + 1).padStart(2, '0')}</span>
+    <h3>${t}</h3>
+    <p><b>更合理的解释：</b>${p}</p>
+  </article>`).join('');
+  const earChecks = [
+    ['e1', '长句前没有气口，或每次吸气声完全一样', '气口不随乐句长短、体能变化'],
+    ['e2', '字头、字尾含糊，每个字圆得一样', '双唇音、齿音、鼻音收束听不清'],
+    ['e3', '尾音又直又平，颤音像节拍器', '没有自然渐弱、下滑或颤音变化'],
+    ['e4', '高音和低音的音色像同一个预设', '音区变了，共鸣与用力质感没变'],
+    ['e5', '情绪最重处也没有喘息、笑气或自然抖动', '声音干净平滑到像贴上去的'],
+    ['e6', '人声和现场不在同一个空间，或两遍副歌分毫不差', '太干、太贴耳，或重复得像复制'],
+  ];
+  const eyeChecks = [
+    ['v1', '唱“不 / 妈 / 发 / 我 / 你”等字时口型不对', '该闭唇不闭、该咬唇不咬、该收圆不圆'],
+    ['v2', '嘴比声音慢半拍，或每个字口型只有“大、小”两档', '缺少 a→i→u 的连续过渡'],
+    ['v3', '长音、高音前肩颈和锁骨几乎不动', '看不到吸气起伏和身体蓄力'],
+    ['v4', '表情、眉眼比声音先动 0.25 秒以上', '或整首都是同一个“舞台笑”，眼睛不参与'],
+    ['v5', '手把麦克风拉远，音量、低频和空间感却没变', '声音与手、距离、现场环境脱节'],
+    ['v6', '连续 3 帧里手指、牙齿、耳环、背景文字在变形', '同一处结构错误在连续帧中重复出现'],
+  ];
+  const checkItem = ([v, title, sub]) => `<label class="guide-check-item">
+    <input type="checkbox" data-guide-check value="${v}">
+    <span><b>${title}</b><i>${sub}</i></span>
+  </label>`;
+
+  $('#app').innerHTML = `
+  <section class="panel guide-hero reveal">
+    <div class="guide-hero-copy">
+      <div class="eyebrow">HUMAN FIELD GUIDE · 人人能懂的听看辨别</div>
+      <h1>先别急着信模型：<br><span>用耳朵听破绽，用眼睛看破绽</span></h1>
+      <p>AI 假唱很少只露出一个马脚。更可靠的做法是：<b>先静音看一遍，再闭眼听一遍，最后把时间点对在一起</b>。下面把声乐、录音与口型研究的常识，整理成 6 条听觉线索、6 条视觉线索和一套 8 分钟实验——它不能替代检测报告，但能告诉你“哪里值得查”。</p>
+      <div class="guide-hero-actions">
+        <button class="btn btn-primary btn-lg" type="button" data-guide-target="guide-ear">${icon('headphone', 16)} 先学用耳朵听</button>
+        <button class="btn btn-ghost btn-lg" type="button" data-guide-target="guide-eye">${icon('visual', 16)} 再学用眼睛看</button>
+      </div>
+      <div class="guide-hero-meta">
+        <span>${icon('clock', 13)} 读完约 8 分钟</span>
+        <span>${icon('check', 13)} 附 12 条自查清单</span>
+        <span>${icon('shield', 13)} 只作辅助判断，不作指控依据</span>
+      </div>
+    </div>
+    <div class="guide-hero-art" aria-hidden="true">
+      <svg viewBox="0 0 460 270" role="img" aria-label="耳朵听气口、咬字、尾音；眼睛看口型、呼吸、延迟">
+        <defs>
+          <linearGradient id="gArtGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#52f2dc"/><stop offset="1" stop-color="#5f9dff"/></linearGradient>
+          <linearGradient id="gArtWarm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcf8a"/><stop offset="1" stop-color="#ff6b7a"/></linearGradient>
+        </defs>
+        <rect x="14" y="18" width="206" height="234" rx="24" fill="rgba(9,17,27,.72)" stroke="rgba(61,219,201,.28)"/>
+        <circle cx="117" cy="112" r="68" fill="rgba(61,219,201,.06)" stroke="rgba(61,219,201,.2)" stroke-dasharray="3 6"/>
+        <circle cx="117" cy="112" r="51" fill="rgba(61,219,201,.07)" stroke="rgba(61,219,201,.35)"/>
+        <g stroke="url(#gArtGrad)" stroke-width="3.2" fill="none" stroke-linecap="round">
+          <path d="M85 113v-9a32 32 0 0 1 64 0v9"/>
+          <rect x="76" y="108" width="13" height="30" rx="6.5" fill="rgba(61,219,201,.2)"/>
+          <rect x="145" y="108" width="13" height="30" rx="6.5" fill="rgba(61,219,201,.2)"/>
+        </g>
+        <g fill="url(#gArtGrad)">
+          <rect x="97" y="101" width="4" height="22" rx="2" opacity=".9"/>
+          <rect x="105" y="92" width="4" height="40" rx="2"/>
+          <rect x="113" y="84" width="4" height="56" rx="2"/>
+          <rect x="121" y="96" width="4" height="32" rx="2"/>
+          <rect x="129" y="104" width="4" height="16" rx="2" opacity=".85"/>
+          <rect x="137" y="99" width="4" height="26" rx="2" opacity=".7"/>
+        </g>
+        <text x="117" y="205" text-anchor="middle" fill="#e9f1f9" font-size="15" font-weight="700" font-family="Microsoft YaHei UI, sans-serif">耳朵听</text>
+        <text x="117" y="226" text-anchor="middle" fill="#8ea4ba" font-size="11.5" font-family="Microsoft YaHei UI, sans-serif">气口 · 咬字 · 尾音</text>
+        <rect x="240" y="18" width="206" height="234" rx="24" fill="rgba(9,17,27,.72)" stroke="rgba(95,157,255,.28)"/>
+        <circle cx="343" cy="112" r="68" fill="rgba(95,157,255,.05)" stroke="rgba(95,157,255,.16)" stroke-dasharray="3 6"/>
+        <path d="M286 108 Q343 70 400 108 Q343 146 286 108Z" fill="rgba(95,157,255,.08)" stroke="url(#gArtGrad)" stroke-width="3"/>
+        <circle cx="343" cy="108" r="17" fill="rgba(61,219,201,.16)" stroke="#7fdcf2" stroke-width="2.4"/>
+        <circle cx="343" cy="108" r="7.5" fill="#0b1620" stroke="#c5f7ff" stroke-width="2"/>
+        <circle cx="337" cy="102" r="2.2" fill="#fff" opacity=".8"/>
+        <g>
+          <ellipse cx="343" cy="176" rx="20" ry="11" fill="rgba(255,143,143,.18)" stroke="url(#gArtWarm)" stroke-width="2.4"/>
+          <path d="M326 176 H360" stroke="#ffd9d9" stroke-width="2.2" stroke-linecap="round"/>
+        </g>
+        <g opacity=".9">
+          <ellipse cx="310" cy="176" rx="9" ry="10" fill="rgba(255,143,143,.12)" stroke="rgba(255,175,150,.5)" stroke-width="1.8"/>
+          <path d="M376 167 Q389 176 376 185" fill="none" stroke="rgba(255,175,150,.55)" stroke-width="2" stroke-linecap="round"/>
+        </g>
+        <text x="343" y="205" text-anchor="middle" fill="#e9f1f9" font-size="15" font-weight="700" font-family="Microsoft YaHei UI, sans-serif">眼睛看</text>
+        <text x="343" y="226" text-anchor="middle" fill="#8ea4ba" font-size="11.5" font-family="Microsoft YaHei UI, sans-serif">口型 · 呼吸 · 延迟</text>
+      </svg>
+    </div>
+  </section>
+
+  <div class="section-head">
+    <div><div class="eyebrow">START HERE</div><h2>30 秒选路线：你手上是哪一种素材？</h2><p>素材不同，先看的地方不同。三条路线可以叠加，不必只选一条。</p></div>
+  </div>
+  <div class="guide-route-grid">
+    <button class="panel guide-route reveal" type="button" data-guide-target="guide-ear">
+      <div class="guide-route-top"><span class="guide-route-ico">${icon('headphone', 18)}</span><span class="guide-route-kicker">只有声音</span></div>
+      <h3>AI 翻唱、克隆语音、录音</h3>
+      <p>没有画面时，耳朵是最可靠的入口。把注意力轮流放在气口、咬字、尾音三件事上。</p>
+      <div class="guide-route-tags"><span>气口</span><span>咬字</span><span>尾音</span><span>音色</span></div>
+      <span class="guide-route-go">从 01 听起 ${icon('arrow', 13)}</span>
+    </button>
+    <button class="panel guide-route reveal reveal-d1" type="button" data-guide-target="guide-eye">
+      <div class="guide-route-top"><span class="guide-route-ico blue">${icon('visual', 18)}</span><span class="guide-route-kicker">有脸的视频</span></div>
+      <h3>直播、录屏、疑似对口型</h3>
+      <p>先静音看口型，再闭眼听声音。真实演唱是声音牵着表情走，不是表情等声音。</p>
+      <div class="guide-route-tags"><span>口型</span><span>呼吸</span><span>表情延迟</span><span>物理一致</span></div>
+      <span class="guide-route-go">从 07 看起 ${icon('arrow', 13)}</span>
+    </button>
+    <button class="panel guide-route reveal reveal-d2" type="button" data-guide-target="guide-diff">
+      <div class="guide-route-top"><span class="guide-route-ico amber">${icon('sliders', 18)}</span><span class="guide-route-kicker">真唱但像唱片</span></div>
+      <h3>先别喊 AI，可能是修音</h3>
+      <p>硬修音有“阶梯音高”和机器人味，但呼吸、咬字仍是真人。先把四种情况分开。</p>
+      <div class="guide-route-tags"><span>修音</span><span>预录</span><span>AI 合成</span><span>真唱</span></div>
+      <span class="guide-route-go">看四种区别 ${icon('arrow', 13)}</span>
+    </button>
+  </div>
+
+  <div class="section-head guide-anchor" id="guide-ear">
+    <div><div class="eyebrow">PART 01 · LISTEN</div><h2>用耳朵听：6 个最容易露馅的地方</h2><p>听的时候不要一边看脸——视觉会让大脑自动替口型“补声音”。先闭眼，把注意力轮流放在「气、字、尾」三件事上。</p></div>
+  </div>
+  <section class="panel guide-method reveal">
+    <div class="guide-method-title">${icon('headphone', 16)} 三遍听法：同一段听三次，每次只抓一件事</div>
+    <div class="guide-method-grid">
+      <div class="guide-method-item"><span class="n">第 1 遍</span><b>只听「气」</b><p>闭眼听主歌与副歌的衔接：长句前有没有偷气？气口位置和深浅是否随乐句变化？</p></div>
+      <div class="guide-method-item"><span class="n">第 2 遍</span><b>只听「字」</b><p>挑含闭唇音、齿音、鼻音的一句：字头有没有爆破，字尾有没有收束，还是全部圆滑带过？</p></div>
+      <div class="guide-method-item"><span class="n">第 3 遍</span><b>只听「尾」</b><p>盯住长音和句尾：有没有自然下滑与渐弱？颤音是否每个周期都一样？两遍副歌是否复制粘贴？</p></div>
+    </div>
+  </section>
+  <div class="guide-cue-grid">${earCards}</div>
+  <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>听完先记住：</b>音高太准、有修音阶梯，不等于 AI 合成。修音是“把真人唱的音高校直线”，AI 是“把声音生成出来”；两者在检测台里是两套独立分数（修音分 ≠ 音频 AI 分）。</span></div>
+
+  <div class="section-head guide-anchor" id="guide-eye">
+    <div><div class="eyebrow">PART 02 · LOOK</div><h2>用眼睛看：声音有没有牵着口型、呼吸和表情走</h2><p>真实演唱是一条单向链：呼吸 → 声带 → 元音 → 口型 → 表情/身体；对口型则是“先摆表情，再等声音”。先静音看一遍，很多破绽会自己浮出来。</p></div>
+  </div>
+  <section class="panel guide-chain reveal">
+    <div class="guide-chain-head"><b>${icon('layers', 16)} 两条链的差别</b><span>从上到下看，正常 vs 可疑</span></div>
+    <div class="guide-chain-scroll">
+      <div class="guide-chain-inner">
+        <div class="guide-chain-row real">
+          <div class="guide-chain-label"><b>真唱</b><span>声音牵着画面</span></div>
+          <div class="guide-chain-track">
+            <div class="guide-chain-step"><b>① 吸气</b><span>肩胸微起、气口随乐句变</span></div>
+            <div class="guide-chain-step"><b>② 成阻</b><span>b/p/m 闭唇、f 咬下唇</span></div>
+            <div class="guide-chain-step"><b>③ 元音</b><span>a 降下颌、i 展唇、u 收圆</span></div>
+            <div class="guide-chain-step"><b>④ 用力</b><span>高音时眉眼、颈部、下颌参与</span></div>
+            <div class="guide-chain-step"><b>⑤ 收尾</b><span>声音渐弱，嘴和身体跟着放松</span></div>
+          </div>
+        </div>
+        <div class="guide-chain-row fake">
+          <div class="guide-chain-label"><b>对口型</b><span>表情等声音</span></div>
+          <div class="guide-chain-track">
+            <div class="guide-chain-step"><b>① 表情先到</b><span>眉眼、嘴角提前 0.25 秒摆好</span></div>
+            <div class="guide-chain-step"><b>② 嘴一直半张</b><span>只有开合两档，没有元音形变</span></div>
+            <div class="guide-chain-step"><b>③ 该闭不闭</b><span>唱“不/妈/发”时嘴唇没到位</span></div>
+            <div class="guide-chain-step"><b>④ 身体静止</b><span>长音、高音前肩颈不吸气不蓄力</span></div>
+            <div class="guide-chain-step"><b>⑤ 嘴比声慢</b><span>声音停了嘴还在动，麦距变了声不变</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <div class="guide-cue-grid">${eyeCards}</div>
+
+  <div class="section-head guide-anchor" id="guide-test">
+    <div><div class="eyebrow">PART 03 · 8-MINUTE TEST</div><h2>8 分钟现场实验：把“感觉不对”变成时间点</h2><p>不需要专业设备，用手机相册或任意播放器的 0.5 倍速就能做。关键是<b>先分开看/听，再合起来验证</b>。</p></div>
+  </div>
+  <section class="panel guide-steps reveal">
+    <div class="guide-step-grid">
+      <div class="guide-step">
+        <span class="n">STEP 01 · 约 30 秒</span>
+        <h3>${icon('visual', 17)} 静音看一遍</h3>
+        <p>关掉声音，只看嘴、肩颈和眼睛。找“不明白 / 不 / 妈妈 / 发 / 我 / 你”这类口型明显的词，看双唇有没有合、圆唇有没有收到位、表情是不是比声音先摆好。</p>
+        <div class="tip">记下 3 个时间点，例如 00:12、00:26、00:41；不要写“感觉假”，写“看到了什么”。</div>
+      </div>
+      <div class="guide-step">
+        <span class="n">STEP 02 · 约 1 分钟</span>
+        <h3>${icon('headphone', 17)} 闭眼听一遍</h3>
+        <p>不看脸（可以闭眼或只看歌词），依次只关注“气 → 字 → 尾”。找没有气口的长句、含糊的字头字尾、平直像线的尾音，以及两遍副歌是否完全一样。</p>
+        <div class="tip">闭眼是为了绕过“看到脸就相信声音”的心理暗示；用耳机比手机外放更容易听出唇齿和气声。</div>
+      </div>
+      <div class="guide-step">
+        <span class="n">STEP 03 · 约 10 秒</span>
+        <h3>${icon('sliders', 17)} 慢放对齐</h3>
+        <p>选 3 秒短句，用 0.5 倍速循环：看“嘴型到位”和“声音发出”谁先谁后；再看句首吸气与句尾收嘴。真正值得警惕的是<b>不同句子都乱</b>，不是单个镜头对不上。</p>
+        <div class="tip">直播平台可能整体延迟 0.05–0.3 秒；如果所有字都同样晚，这是传输延迟，不是假唱。</div>
+      </div>
+    </div>
+  </section>
+  <section class="panel panel-pad guide-log-panel reveal">
+    <h3>${icon('file', 17)} 现场观察记录表（照着填，不用写长句）</h3>
+    <div class="guide-table-scroll">
+      <table class="tech-table guide-log-table">
+        <thead><tr><th style="width:86px">时间点</th><th>我看到的</th><th>我听到的</th><th>可能的非 AI 解释</th><th style="width:128px">怎么复核</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">00:12.4</td><td>唱“不明白”时双唇没有合上</td><td>该句咬字很滑，没听到明显气口</td><td>麦克风挡住嘴、侧脸、低分辨率</td><td>找另一个机位 / 同一句重复处对比</td></tr>
+          <tr><td class="mono">00:26.1</td><td>高音前肩膀几乎不动，嘴先张开</td><td>高音很稳，但没听到吸气</td><td>远景机位、厚衣服、剪辑切镜</td><td>0.5 倍速看眉眼是否也比声音先动</td></tr>
+          <tr><td class="mono">00:41.0</td><td>第二遍副歌口型与第一遍很像</td><td>两遍换气和尾音装饰音分毫不差</td><td>录音室叠轨、预录和声、导播切回放</td><td>看完播时间与画面切换点是否连续</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="extra-note">把表格里的 2–3 个时间点记下来；检测报告里逐窗分数、气口时间点与声画对齐图可以直接对照这些位置。上表只是填写示例，不代表任何具体视频的结论。</p>
+  </section>
+
+  <div class="section-head guide-anchor" id="guide-diff">
+    <div><div class="eyebrow">PART 04 · DON'T MIX THEM UP</div><h2>四种情况别混为一谈：AI、修音、预录对口型、真唱</h2><p>同一个“听起来不太对”，背后的技术完全不同；用错检测项，就会把修音当 AI，或者把预录对口型漏掉。</p></div>
+  </div>
+  <section class="panel panel-pad reveal">
+    <div class="guide-table-scroll">
+      <table class="tech-table guide-matrix">
+      <thead><tr><th style="min-width:118px">情况</th><th>它是什么</th><th>耳朵线索</th><th>眼睛线索</th><th style="min-width:140px">检测台里看哪项</th></tr></thead>
+      <tbody>
+        <tr><td><b>AI 生成歌声</b></td><td>人声由模型合成或声音克隆（AI 翻唱 / 假唱）</td><td>呼吸链、咬字、尾音、音色整条链异常；也可能刻意留呼吸</td><td>有脸视频常伴随口型/表情与声音不同步</td><td><b>音频 AI 分</b> + 声画一致性 + 修音分</td></tr>
+        <tr><td><b>真人 + 音高校正</b></td><td>真唱被 Auto-Tune / Melodyne 等修过音</td><td>阶梯式音高瞬跳、机器人味、颤音被拉直；换气与咬字仍像真人</td><td>口型、呼吸、身体基本同步</td><td><b>修音得分高</b>；音频 AI 分不一定高</td></tr>
+        <tr><td><b>真人预录 + 对口型</b></td><td>声音是提前录好或放原唱/垫音，现场只对口型</td><td>声音本身可能是真人；两遍副歌完全相同要留意</td><td>口型/呼吸/身体/时延不匹配；麦拉远声音不变</td><td><b>声画一致性</b> + 气口描述 + 音色一致性</td></tr>
+        <tr><td><b>现场真唱（有瑕疵）</b></td><td>真实演唱，可能有走音、破音、喘气、环境噪声</td><td>气口和咬字有变化，情绪真实，有微小不稳定</td><td>声音牵着口型与表情，动作与用力一致</td><td>多项倾向真实；<b>不要把瑕疵当 AI</b></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+  <div class="guide-note guide-note--amber reveal">${icon('music', 15)}<span><b>关于“跟原唱一模一样”：</b>如果连呼吸、换气、装饰音、尾音都跟原唱相同，首先可能是直接放了原唱或预录垫音再对口型，而不是“AI 生成”；也可能是模仿能力很强的翻唱。把两个版本并排对齐，听唱词前的吸气、句尾下滑和即兴装饰音是否逐字一致。当前检测台没有内置原唱参考库和逐字比对，所以只把“高度相似”当人工线索，不在报告里假装做过原唱比对。</span></div>
+
+  <div class="section-head guide-anchor" id="guide-check">
+    <div><div class="eyebrow">PART 05 · CHECKLIST</div><h2>可疑线索自查：把刚才看到的勾出来</h2><p>12 条线索只负责帮你整理观察，不是“定罪分数”。没有画面时只勾耳朵项；每条都要想一个非 AI 的解释。</p></div>
+  </div>
+  <section class="panel guide-check-panel reveal" data-tone="low">
+    <div class="guide-check-head">
+      <div>
+        <h3>${icon('check', 17)} 我实际观察到 / 听到的线索</h3>
+        <p>只勾你有把握、能指出具体时间点或词语的项；不确定的宁可不勾。</p>
+      </div>
+      <div class="guide-tally" aria-live="polite"><b id="guideCount">0</b><span>/ 12 已勾选</span></div>
+    </div>
+    <div class="guide-check-cols">
+      <div class="guide-check-group">
+        <h4>${icon('headphone', 15)} 耳朵听到（6 项）</h4>
+        ${earChecks.map(checkItem).join('')}
+      </div>
+      <div class="guide-check-group">
+        <h4>${icon('visual', 15)} 眼睛看到（6 项）</h4>
+        ${eyeChecks.map(checkItem).join('')}
+      </div>
+    </div>
+    <div class="guide-check-result">
+      <div class="guide-meter"><i id="guideMeter"></i></div>
+      <div class="guide-check-status"><span id="guideSplit">耳朵 0 项 · 眼睛 0 项</span><p id="guideVerdict"></p></div>
+    </div>
+    <div class="guide-check-actions">
+      <button class="btn btn-ghost" id="guideReset" type="button">${icon('refresh', 14)} 清空重选</button>
+      <a class="btn btn-primary" href="#/">带着时间点去检测 ${icon('arrow', 15)}</a>
+    </div>
+    <p class="extra-note">自查结果会自动保存在这台浏览器本地，方便你对照视频复核；公开体验版不会上传这些勾选。它不能替代检测报告，也不能作为公开指控、处分或诉讼的唯一依据。</p>
+  </section>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 06 · MYTHS &amp; LIMITS</div><h2>六个常见误判：不要冤枉真人，也不要放过拼贴</h2><p>人工听看最容易出错的地方，往往是把某一个现象当成铁证。每条“可疑”都要先找得到合理解释。</p></div>
+  </div>
+  <div class="guide-myth-grid">${mythCards}</div>
+  <div class="ethics-banner reveal">
+    <h3>${icon('shield', 18)} 为什么这些方法有科学道理，也有边界</h3>
+    <ul>
+      <li><b>它们都在检查同一条生理链：</b>真实歌声由「呼吸 → 声带 → 共鸣 → 构音 → 表情 → 身体」逐级驱动。AI 合成或对口型可以把其中某一级做得很像，但整条链上的时间关系、能量关系和环境物理很难全部对齐；人工听看找的是“链上脱节”，检测台用模型逐窗分数、修音检测、画面逐帧与声画一致性把这些脱节量化成证据。</li>
+      <li><b>人工观察只是假设生成器：</b>你记下的时间点和现象，最大的价值是决定“要不要送检、重点检查哪一段”。检测报告也会受压缩、遮挡、短音频和未知生成器影响，需要和原始文件、拍摄链、多机位素材一起复核。</li>
+      <li><b>不作公开指控或处罚的依据：</b>不要仅凭本页清单或单个检测分数给真人扣“假唱”帽子，更不要用于骚扰、网暴或商业化审判。高影响决定请结合人工听审、原始录制链和平台凭证。</li>
+      <li><b>没有画面时，就承认看不出来：</b>歌词录屏、纯音频、遮挡严重或无人脸的视频，声画一致性会返回“不适用”；此时只使用听觉线索与检测台的音频/修音结论，不要凭空推断口型。</li>
+    </ul>
+  </div>
+  <section class="panel guide-cta reveal">
+    <div>
+      <div class="eyebrow">TAKE IT TO FORENSICS</div>
+      <h2>把“我觉得不对劲”，变成可复核的证据</h2>
+      <p>把你记下的 2–3 个时间点，连同原始音视频拖进检测台：逐窗模型分数、修音痕迹、画面逐帧与声画一致性会分别回答不同的问题。</p>
+    </div>
+    <div class="guide-cta-actions">
+      <a class="btn btn-primary btn-lg" href="#/">去检测台上传文件 ${icon('arrow', 16)}</a>
+      <a class="btn btn-ghost btn-lg" href="#/tech">看技术原理</a>
+    </div>
+  </section>`;
+  bindGuide();
 }
 
 /* ==========================================================================
