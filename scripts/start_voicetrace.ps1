@@ -12,7 +12,8 @@ if (-not (Test-Path $py)) {
 $env:HF_HOME = Join-Path $root '.cache\hf'
 $env:HF_HUB_DISABLE_XET = '1'
 $env:PYTHONIOENCODING = 'utf-8'
-$port = if ($env:VOICETRACE_PORT) { [int]$env:VOICETRACE_PORT } else { 8765 }
+$port = 8765
+if ($env:VOICETRACE_PORT -match '^\d+$') { $port = [int]$env:VOICETRACE_PORT }
 $base = "http://127.0.0.1:$port"
 function Test-Health {
     try {
