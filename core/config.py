@@ -18,7 +18,7 @@ FFMPEG_CANDIDATES = [
 ]
 
 APP_NAME = "声鉴 VoiceTrace"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"
 HOST = os.environ.get("VOICETRACE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICETRACE_PORT", "8765"))
 
@@ -245,6 +245,36 @@ SINGING_CONSENSUS = {
     "sofia_window_min": 0.60,
     "min_view_gap_pct": 15.0,
     "score_blend_vocals": 0.75,
+}
+
+# 1.9.0 跨源强一致证据下限（仅歌曲路径、仅作「下限」不重复加分）
+# 背景：旧版权重把 Spectra（语音 EER 7.7%、歌声域偏移明显）放在歌曲 33% 权重，SOFIA 单分支占 15%
+# （公开 SONICS F1 仅 56.5，接近随机），双视角冲突时又按 混音 65% / 人声 35% 折中；结果部分
+# AI 整曲在分离人声上 AASIST4 达 94%–96% 且 100% 窗口过半、AST-Music 达 99.5%–100%，综合仍被
+# 压到 49%–67%。这里不再调高所有 AI 分，而是只在「独立来源强一致」时给一个保守下限：
+#   strong     ：AASIST4 人声 ≥90% 且 ≥90% 窗口过半；SOFIA 人声 ≥45%（不反对）；AST-Music ≥90% → 下限 86
+#   convergent ：AASIST4 人声 ≥65% 且 ≥65% 窗口过半；Spectra 人声 ≥50% 且 ≥50% 窗口过半；
+#                SOFIA 人声 ≥45%；AST-Music ≥90% → 下限 74
+# 不触发真实护栏：115205 / 095615 / b0b1 / f5f5 / db66 的 AASIST4 人声、Spectra 覆盖或 AST-Music 均不同时满足。
+# 阈值来自当前小样本工程校准，属于保守规则下限，不是大规模学习型 stacking；仍要求人工复核。
+SONG_CONSENSUS_FLOOR = {
+    "min_duration_s": 12.0,
+    "strong": {
+        "floor_pct": 86.0,
+        "aasist_vocals_min": 0.90,
+        "aasist_cov_min": 0.90,
+        "sofia_vocals_min": 0.45,
+        "ast_music_min": 0.90,
+    },
+    "convergent": {
+        "floor_pct": 74.0,
+        "aasist_vocals_min": 0.65,
+        "aasist_cov_min": 0.65,
+        "spectra_vocals_min": 0.50,
+        "spectra_cov_min": 0.50,
+        "sofia_vocals_min": 0.45,
+        "ast_music_min": 0.90,
+    },
 }
 
 # 元数据关键词线索

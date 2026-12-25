@@ -6,7 +6,14 @@ from typing import Any
 
 import numpy as np
 
-from .config import FUSION_WEIGHTS, MODEL_CARDS, MUSIC_GEN, SINGING_CONSENSUS, SINGLE_VIEW_CONSENSUS
+from .config import (
+    FUSION_WEIGHTS,
+    MODEL_CARDS,
+    MUSIC_GEN,
+    SINGING_CONSENSUS,
+    SINGLE_VIEW_CONSENSUS,
+    SONG_CONSENSUS_FLOOR,
+)
 from .models import calibrate_p_fake, sigmoid
 
 EPS = 1e-4
@@ -318,6 +325,30 @@ def build_explanations(
             add(for_ai, f"整曲 AI 音乐生成检测：{raw_mg_pct:.1f}%（{mg.get('status_label', '')}）", mg_detail, 0.85)
         elif mg_level == "real":
             add(for_real, f"整曲 AI 音乐生成检测未提示 AI：{raw_mg_pct:.1f}%（{mg.get('status_label', '')}）", mg_detail, 0.52)
+    # —— v1.9 跨源强一致校准（仅当旧融合被保守折中/低权重稀释时展示） ——
+    cc = result.get("consensus_calibration") or {}
+    if cc.get("matched"):
+        ck = cc.get("checks") or {}
+        cc_applied = bool(cc.get("applied"))
+        cc_title = (
+            f"跨源强一致校准：融合分 {float(cc.get('before_pct', 0.0)):.1f}% 低于多源证据下限 {float(cc.get('floor_pct', 0.0)):.0f}%（{cc.get('level_label', '')}）"
+            if cc_applied else
+            f"跨源强一致证据成立：当前分 {float(cc.get('before_pct', 0.0)):.1f}% 已不低于证据下限 {float(cc.get('floor_pct', 0.0)):.0f}%"
+        )
+        cc_detail = (
+            f"条件核对：AASIST4 分离人声 {ck.get('aasist_vocals_pct')}%（{ck.get('aasist_cov_pct')}% 窗口过半）、"
+            f"Spectra 分离人声 {ck.get('spectra_vocals_pct')}%（{ck.get('spectra_cov_pct')}% 窗口过半）、"
+            f"SOFIA 分离人声 {ck.get('sofia_vocals_pct')}%、整曲 AST-Music {ck.get('ast_music_pct')}%（四者相互独立）。"
+            "旧版歌曲融合把权重 33% 给了在歌声上域偏移明显的 Spectra（人声 EER 7.7%，部分样本低至 10%–20%）、"
+            "15% 给了接近随机的 SOFIA 单分支（公开 F1 56.5），双视角冲突时又以 65% 压向被伴奏掩蔽的原始混音，"
+            "整曲 AI 模型只占 0.10 权重与 ±0.40 logit 上限；当多个独立来源同时高置信指向 AI 时，综合分会被系统性稀释。"
+            f"本次原融合分 {float(cc.get('before_pct', 0.0)):.2f}% → 证据下限 {float(cc.get('floor_pct', 0.0)):.0f}%（不重复加 logit，只保证强一致证据不被低权重拖回中间档）。"
+            + ("触发后已写入最终分。" if cc_applied else "当前分已高于下限，未调整。")
+        )
+        if cc_applied:
+            add(for_ai, cc_title, cc_detail, 0.90)
+        elif float(cc.get("floor_pct") or 0.0) >= 74.0:
+            add(for_ai, cc_title, cc_detail, 0.70)
     # —— 时间轴/局部伪造 ——
     if fusion.get("partial"):
         segs = fusion.get("partial_segments") or []
@@ -580,6 +611,17 @@ def build_explanations(
                 "表演风格、闭眼投入、提词器、美颜滤镜、遮挡与 15 fps 抽帧都会削弱相关性，只作旁证、不改 AV 五分量与综合概率。"
             )
     if content.get("content_type") == "song":
+        cc_lim = result.get("consensus_calibration") or {}
+        if cc_lim.get("applied"):
+            limitations.append(
+                "v1.9 跨源强一致校准：当分离人声 AASIST4、逐窗覆盖、Spectra/SOFIA 与整曲 AST-Music 同时达到阈值时，"
+                "最终分设保守下限（强一致 86%，中高一致 74%）。阈值来自当前小样本工程校准而非大规模学习型 stacking，"
+                "仍可能因分离伪影、强混音/翻录或未知生成器误判，必须结合原始混音、未剪辑文件与人工听审复核。"
+            )
+        elif cc_lim.get("matched") and float(cc_lim.get("floor_pct") or 0.0) >= 74.0:
+            limitations.append(
+                "v1.9 跨源强一致条件已满足，但当前融合分本身已高于该证据下限，故未改动分数；该条件仅作旁证。"
+            )
         if content.get("used_vocals"):
             limitations.append("歌曲内容：已先做人声/伴奏分离再检测；分离会引入轻微伪影，且现有语音伪造模型在歌声上的公开 EER 明显高于说话。")
             if dual_view and dual_view.get("applicable"):
@@ -688,9 +730,12 @@ def build_explanations(
         l_before_av = logit(float(score_block.get("p_ai_after_music", pct)) / 100.0)
         d_av = float(av_adj.get("logit_delta") or 0.0)
         formula += (f"；声画一致性 ΔL = {d_av:+.3f} → L = {l_before_av + d_av:+.3f}，"
-                    f"P(AI) = sigmoid(L) = {pct:.1f}%")
-    else:
-        formula += f"；最终 P(AI) = {pct:.1f}%"
+                    f"P(AI) = sigmoid(L) = {float(av_adj.get('p_after_av_pct', pct)):.1f}%")
+    cc_adj = score_block.get("consensus_calibration") or {}
+    if cc_adj.get("applied"):
+        formula += (f"；v1.9 跨源强一致校准（{cc_adj.get('matched')}）证据下限 {float(cc_adj.get('floor_pct', 0.0)):.0f}%："
+                    f"P = {float(cc_adj.get('before_pct', pct)):.1f}% → {float(cc_adj.get('after_pct', pct)):.1f}%")
+    formula += f"；最终 P(AI) = {pct:.1f}%"
     return {
         "why_title": why_title,
         "summary": summary_text,
@@ -700,6 +745,125 @@ def build_explanations(
         "formula": formula,
         "partial_note": partial_note,
     }
+
+
+def _evaluate_song_consensus_floor(
+    dual_view: dict[str, Any] | None,
+    music_gen: dict[str, Any] | None,
+    content_type: str,
+    duration: float,
+    before_pct: float,
+) -> dict[str, Any]:
+    """v1.9 跨源强一致证据下限：只在多源高置信同向时给保守下限，不重复加分。"""
+    cfg = SONG_CONSENSUS_FLOOR
+    res: dict[str, Any] = {
+        "applied": False,
+        "matched": None,
+        "level": "none",
+        "level_label": "未触发",
+        "floor_pct": None,
+        "before_pct": round(float(before_pct), 2),
+        "after_pct": round(float(before_pct), 2),
+        "delta_pct": 0.0,
+        "checks": {},
+        "note": "",
+        "thresholds": {
+            "min_duration_s": float(cfg["min_duration_s"]),
+            "strong": dict(cfg["strong"]),
+            "convergent": dict(cfg["convergent"]),
+        },
+    }
+    if content_type != "song":
+        res["note"] = "非歌曲路径，不适用跨源强一致下限。"
+        return res
+    mg = music_gen or {}
+    if not mg.get("available") or mg.get("p_ai") is None:
+        res["note"] = "整曲 AI 音乐生成模型不可用或时长不足，未评估跨源强一致下限。"
+        return res
+    if float(duration or 0.0) < float(cfg["min_duration_s"]):
+        res["note"] = f"时长不足 {float(cfg['min_duration_s']):.0f} s，不启用跨源强一致下限。"
+        return res
+    if not dual_view or not dual_view.get("applicable"):
+        res["note"] = "缺少可用的原始混音/分离人声双视角结果，不启用跨源强一致下限。"
+        return res
+
+    vocals = (dual_view.get("views") or {}).get("vocals") or {}
+    vm = vocals.get("models") or {}
+
+    def _p(key: str) -> float:
+        m = vm.get(key) or {}
+        p = m.get("p_fake_pct")
+        return float(p) / 100.0 if p is not None else 0.0
+
+    def _cov(key: str) -> float:
+        m = vm.get(key) or {}
+        n = int(m.get("n_windows") or 0)
+        return float(m.get("windows_above_half") or 0) / n if n > 0 else 0.0
+
+    ast = float(mg.get("p_ai") or 0.0)
+    a_p, a_cov = _p("aasist4"), _cov("aasist4")
+    s_p, s_cov = _p("spectra"), _cov("spectra")
+    so_p = _p("sofia")
+    checks = {
+        "ast_music_pct": round(ast * 100.0, 2),
+        "aasist_vocals_pct": round(a_p * 100.0, 2),
+        "aasist_cov_pct": round(a_cov * 100.0, 1),
+        "spectra_vocals_pct": round(s_p * 100.0, 2),
+        "spectra_cov_pct": round(s_cov * 100.0, 1),
+        "sofia_vocals_pct": round(so_p * 100.0, 2),
+        "vocals_fused_pct": vocals.get("fused_p_ai_pct"),
+    }
+    res["checks"] = checks
+
+    matched = None
+    cs = cfg["strong"]
+    if (
+        a_p >= float(cs["aasist_vocals_min"])
+        and a_cov >= float(cs["aasist_cov_min"])
+        and so_p >= float(cs["sofia_vocals_min"])
+        and ast >= float(cs["ast_music_min"])
+    ):
+        matched = "strong"
+    if matched is None:
+        cv = cfg["convergent"]
+        if (
+            a_p >= float(cv["aasist_vocals_min"])
+            and a_cov >= float(cv["aasist_cov_min"])
+            and s_p >= float(cv["spectra_vocals_min"])
+            and s_cov >= float(cv["spectra_cov_min"])
+            and so_p >= float(cv["sofia_vocals_min"])
+            and ast >= float(cv["ast_music_min"])
+        ):
+            matched = "convergent"
+    if matched is None:
+        res["note"] = "未满足跨源强一致下限：AASIST4 人声、逐窗覆盖、Spectra/SOFIA 或整曲模型至少一项未达阈值。"
+        return res
+
+    floor_pct = float(cfg[matched]["floor_pct"])
+    res.update({
+        "matched": matched,
+        "level": matched,
+        "level_label": "AASIST4 人声 ≥90% + SOFIA 不反对 + AST-Music ≥90%" if matched == "strong"
+        else "AASIST4 ≥65% + Spectra ≥50% + SOFIA ≥45% + AST-Music ≥90%",
+        "floor_pct": floor_pct,
+        "note": (
+            f"触发「{matched}」证据下限：多源独立模型同向达到阈值，最终分不得低于 {floor_pct:.0f}%。"
+            "该规则只抬高被旧融合稀释的强一致样本，不重复加 logit，也不改变未触发样本的原始融合分。"
+        ),
+    })
+    if before_pct + 1e-9 < floor_pct:
+        res["applied"] = True
+        res["after_pct"] = round(floor_pct, 2)
+        res["delta_pct"] = round(floor_pct - float(before_pct), 2)
+        res["note"] = (
+            f"触发「{matched}」证据下限：旧融合分 {float(before_pct):.2f}% 被保守折中/低权重整曲模型稀释，"
+            f"按多源强一致下限校准为 {floor_pct:.2f}%。"
+        )
+    else:
+        res["note"] = (
+            f"满足「{matched}」条件，但当前分 {float(before_pct):.2f}% 已不低于下限 {floor_pct:.2f}%，不调整。"
+        )
+    return res
 
 
 def finalize_result(
@@ -910,6 +1074,16 @@ def finalize_result(
         if av_dim is not None:
             dimensions = list(dimensions) + [av_dim]
 
+    # ---------- v1.9 跨源强一致证据下限（仅歌曲，补偿旧融合对强 AI 证据的稀释） ----------
+    before_floor_pct = float(fusion["p_ai"]) * 100.0
+    after_av_p = float(fusion["p_ai"])
+    consensus_cal = _evaluate_song_consensus_floor(dual_view, mg, content_type, duration, before_floor_pct)
+    if consensus_cal.get("applied"):
+        fusion["p_ai"] = float(consensus_cal["after_pct"]) / 100.0
+    consensus_cal["p_before_floor_pct"] = round(before_floor_pct, 2)
+    consensus_cal["p_final_pct"] = round(float(fusion["p_ai"]) * 100.0, 2)
+    base["consensus_calibration"] = consensus_cal
+
     # 置信度：方向一致度（各模型在融合方向上偏离 50% 的程度）+ 判决边际 + 素材质量
     quality_rel = float(quality.get("reliability", 80)) / 100.0
     if active_ps:
@@ -971,13 +1145,24 @@ def finalize_result(
         "av_adjustment": {
             "applied": av_applied,
             "logit_delta": round(av_delta, 4),
-            "delta_pct": round((float(fusion["p_ai"]) - before_av_p) * 100, 2),
+            "delta_pct": round((after_av_p - before_av_p) * 100, 2),
             "p_after_music_pct": round(before_av_p * 100, 2),
             "p_before_av_pct": round(before_av_p * 100, 2),
-            "p_after_av_pct": round(float(fusion["p_ai"]) * 100, 2),
+            "p_after_av_pct": round(after_av_p * 100, 2),
             "av_score": av_sync.get("score") if av_sync else None,
             "av_confidence": (av_sync.get("confidence") or {}).get("score") if av_sync else None,
             "note": "综合 AI 概率先在语音/歌声模型与整曲 AI 音乐生成视角上完成音频级融合，再由声画一致性做上限 ±0.40 logit 的保守调整；p_ai_audio_only 为纯语音/歌声模型（双视角仲裁后）的原始融合分，p_ai_after_music 为叠加整曲视角后的音频分。",
+        },
+        "consensus_calibration": {
+            "applied": bool(consensus_cal.get("applied")),
+            "matched": consensus_cal.get("matched"),
+            "floor_pct": consensus_cal.get("floor_pct"),
+            "before_pct": round(before_floor_pct, 2),
+            "after_pct": round(float(fusion["p_ai"]) * 100.0, 2),
+            "delta_pct": round((float(fusion["p_ai"]) * 100.0) - before_floor_pct, 2),
+            "checks": consensus_cal.get("checks") or {},
+            "thresholds": consensus_cal.get("thresholds") or {},
+            "note": consensus_cal.get("note") or "",
         },
         "confidence": confidence,
         "weights": fusion["weights"],

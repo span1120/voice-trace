@@ -1500,7 +1500,8 @@ function renderResult(r) {
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
-  if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
+  if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
+  if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
   if (sc.conflict) chips.push(`<span class="chip neutral">模型意见分歧</span>`);
   if (r.sampled_windows) chips.push(`<span class="chip">长音频均匀抽样窗口</span>`);
@@ -1519,7 +1520,7 @@ function renderResult(r) {
       <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实录音」的反证</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到明确的反向证据。')}</div>
     </div>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 必须一起读的局限与复核建议</h3><ul>${limits || '<li>无额外限制。</li>'}</ul>
-      <div class="formula-box"><b>融合公式</b> · ${esc(ex.formula || '')}<br><b>参与权重（按可用模型自动归一化）</b> · ${esc(weightsStr || '—')}<br><b>概率校准</b> · p(AI)=sigmoid((阈值−bona fide logit)/T)：AASIST4 阈值 −0.8047 / T=1.05；Spectra 阈值 −1.0625 / T=1.10；SOFIA（歌声）直接取 softmax(合成歌曲类)。手工声学维度只作为解释与置信度旁证，不直接抬高或拉低 P(AI)。</div>
+      <div class="formula-box"><b>融合公式</b> · ${esc(ex.formula || '')}<br><b>参与权重（按可用模型自动归一化）</b> · ${esc(weightsStr || '—')}<br><b>概率校准</b> · p(AI)=sigmoid((阈值−bona fide logit)/T)：AASIST4 阈值 −0.8047 / T=1.05；Spectra 阈值 −1.0625 / T=1.10；SOFIA（歌声）直接取 softmax(合成歌曲类)。手工声学维度只作为解释与置信度旁证，不直接抬高或拉低 P(AI)。<br><b>v1.9 跨源强一致校准（仅歌曲）</b> · 旧歌曲融合把 33% 权重给在歌声上域偏移明显的 Spectra、15% 给接近随机的 SOFIA 单分支，并在双视角冲突时 65% 压向被伴奏掩蔽的混音；当多源独立模型同时高置信指向 AI 时，设保守证据下限：<b>强一致 86%</b>（AASIST4 人声 ≥90% 且 ≥90% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%），<b>中高一致 74%</b>（AASIST4 人声 ≥65% 且 ≥65% 窗口过半 + Spectra 人声 ≥50% 且 ≥50% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%）。只抬高被稀释的强一致样本，不重复加 logit、不改未触发样本的融合分。</div>
     </div>`;
   // 决策明细（置信度拆解 / 模型依赖 / 窗口离散度）
   const confParts = conf.parts || null;
@@ -1688,8 +1689,9 @@ function initResultInteractions(r, ctx) {
       extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
       const edC = av.expression_dynamics || {};
       if (edC.available && edC.applicable) extra.push(`表情微动态指数：${Number(edC.score || 0).toFixed(0)} / 100（${edC.label || ''}；眨眼/上半脸参与/上下半脸协同，仅旁证，不改分）`);
-      if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
+      if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
+    if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
   });
@@ -2460,6 +2462,30 @@ function renderTech() {
         <tr><td><b>② 语气反差—表情幅度匹配（45%）</b></td><td>语音尺度 = 0.4×音域/10 半音 + 0.3×响度范围/18 dB + 0.3×亮度范围/2 八度；表情尺度 = 0.5×抬眉幅度/0.08 + 0.5×眼裂幅度/0.30。仅在极端失配时加分：语音尺度≥1.55 且表情≤0.42 加 14；语音≥1.35 且表情≤0.52 加 8；表情≥1.55 且语音≤0.50 加 12；表情≥1.35 且语音≤0.65 加 6；两者都活跃且匹配减 4。</td><td>语气夸张但上半脸几乎完全不动，或表情非常夸张而语气很平，是「表情表演声音」的另一种表现；幅度都活跃时说明声音与表情共同被调动。</td><td>表情幅度个体差异大；遮挡、滤镜、镜头裁剪会低估眉眼幅度；害羞/酷感风格或夸张表演都可能失配；阈值设得较极端。</td></tr>
       </tbody></table>
       <p class="extra-note">档位：≥62 明显失配 · 56–61 弱疑点 · ≤44 自然 · 其余常见。本机有脸样本实测：125416 58.1（弱疑点：ρ=−0.502，p=8.4e−13）；67b3 55.0（常见但接近弱疑点）；144228 43.8（自然同向，ρ=+0.205）；0b740 49.9、ea22 48.2、f5f5 48.2 等均常见。只作旁证，不改 AV 五分量与综合概率。</p>
+    </section>
+  </div>
+
+  <div class="section-head"><div><div class="eyebrow">CALIBRATION V1.9</div><h2>歌曲融合校准：为什么有些「明显是 AI」的旧分偏低，现在怎么改</h2><p>不是所有 AI 都低，而是旧歌曲融合存在一个可定位的系统性稀释：<b>弱模型权重过高、混音视角压过强人声证据、整曲模型权重过低</b>。v1.9 用「跨源强一致证据下限」修正，不重新训练模型、不提高普通人样本的分数。</p></div></div>
+  <div class="tech-grid-2">
+    <section class="panel tech-block reveal">
+      <h2>${icon('target', 19)} 旧取值的三个问题（实测数据）</h2>
+      <table class="tech-table"><thead><tr><th>问题</th><th>旧取值</th><th>实测后果</th></tr></thead><tbody>
+        <tr><td><b>① Spectra 在歌声上域偏移明显，却占歌曲 33% 权重</b></td><td>歌曲权重 AASIST4 0.52 / Spectra 0.33 / SOFIA 0.15；Spectra 论文 EER 7.70%，是 AASIST4（4.05%）的近两倍</td><td>4322：人声 AASIST4 95.9%（16/16 窗）但 Spectra 18.9%（2/16），人声融合被压到 76.6%；混音 Spectra 7.7% 把 AASIST4 70.8% 拖到 42.0%。e0ce：人声 AASIST4 94.2%（31/31 窗），混音 Spectra 10.2% 把混音融合压到 45.9%。</td></tr>
+        <tr><td><b>② 双视角冲突时 65% 压向混音</b></td><td>冲突折中：原始混音 65% / 分离人声 35%</td><td>4322 人声 76.6 / 混音 42.0 → 55.1%；e0ce 人声 82.4 / 混音 45.9 → 60.7%；f969 人声 61.6 / 混音 29.1 → 39.8%。AI 整曲往往把合成人声嵌在密集伴奏里，混音被伴奏掩蔽并不意味着人声是真。</td></tr>
+        <tr><td><b>③ 整曲 AI 模型权重只有 0.10 + ±0.40 logit 上限</b></td><td>weight 0.10 / cap 0.40</td><td>AST-Music 对 4322 99.99%、e0ce 100%、f969 99.5% 判 AI，但分别只把音频分从 55.1→64.7、60.7→69.7、39.8→49.7。另需注意它并非万能：真唱倾向 f5f5 被它判 99.5%，所以不能单独提权。</td></tr>
+        <tr><td><b>④ SOFIA 单分支仅 15% 权重且接近随机</b></td><td>SOFIA 公开 SONICS F1 56.5（单分支）</td><td>它对多数样本给 53–56%，接近 50 中性；只把它当「不反对 AI」的弱约束，不能当强证据或强反证。</td></tr>
+        <tr><td><b>⑤ 语气/共鸣等 0–100 旁证不进入融合</b></td><td>prosody 0.52 只用于解释排序</td><td>所以 4322「语气共鸣 45.8」不代表「模型认为真」，只代表这一路启发式没有发现异常；它本来就不该直接抬分。真正问题是主融合把强模型证据稀释了。</td></tr>
+      </tbody></table>
+      <p class="extra-note">旧版对已确认或高度一致的 AI 样本：0b740 87.5、23840 90.47、9f1c 92.68、ea22 92.38、08438 87.5、2146 84.85 并不低；真正被压到 50–67 的是 4322 64.66、e0ce 66.95、f969 49.69，以及略低于 85 的 67b3 80.22。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('shield', 19)} v1.9 跨源强一致证据下限（仅歌曲，只保下限不重复加分）</h2>
+      <table class="tech-table"><thead><tr><th>档位 / 下限</th><th>必须同时满足的独立条件</th><th>设计理由</th></tr></thead><tbody>
+        <tr><td><b>强一致 → 下限 86%</b></td><td>时长 ≥12 s；AASIST4 分离人声 ≥90% 且 ≥90% 窗口过半；SOFIA 分离人声 ≥45%（不反对）；整曲 AST-Music ≥90%</td><td>AASIST4 是 EER 4.05% 的主模型，在整段人声上持续高置信；SOFIA 未反对；整曲模型从另一条输入（混音频谱）独立支持。三者同向时，旧版 65/35 折中与低权重没有理由把结果压回疑似/中间档。</td></tr>
+        <tr><td><b>中高一致 → 下限 74%</b></td><td>时长 ≥12 s；AASIST4 分离人声 ≥65% 且 ≥65% 窗口过半；Spectra 分离人声 ≥50% 且 ≥50% 窗口过半；SOFIA ≥45%；AST-Music ≥90%</td><td>三个语音/歌声模型在分离人声上都不反对且多数窗口过半，整曲模型强支持；即使混音视角被伴奏或低码率压低，证据已足以进入「疑似 AI 合成」而非「难以判定」。</td></tr>
+        <tr><td><b>不触发</b></td><td>任一条件不满足；非歌曲；时长不足 12 s；整曲模型不可用</td><td>完全保留原融合分。例如 b0b1（AST-Music 0.25%、Spectra 人声 19.8%）与 f5f5（AASIST4 人声 55.8%）均不触发，仍为 28.6% / 25.58% 的真人倾向。</td></tr>
+      </tbody></table>
+      <p class="extra-note">回归：4322 64.66→86.0、e0ce 66.95→86.0、67b3 80.22→86.0、f969 49.69→74.0；0b740 87.5、23840 90.47、9f1c 92.68、ea22 92.38、08438 87.5、2146 84.85 不变；真唱/真人倾向 f5f5 25.58、b0b1 28.6 不变。此规则是当前小样本上的保守工程校准，不是大规模学习型 stacking；长期仍应用更多带标签的真唱、AI 翻唱、AI 整曲与翻录样本做交叉验证，并按生成器类型分桶校准。</p>
     </section>
   </div>
 

@@ -1272,9 +1272,17 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     av_adj_line = ""
     if av_adj.get("applied"):
         av_adj_line = (
-            f"<div class='muted' style='margin-top:4px'>音视频融合：音频原分 {_esc(sc.get('p_ai_audio_only'))}% → "
+            f"<div class='muted' style='margin-top:4px'>音视频融合：音频校准分 {_esc(sc.get('p_ai_after_music', sc.get('p_ai_audio_only')))}% → "
             f"声画一致性（{_esc(av_adj.get('av_score'))}/100 不一致）保守调整 {float(av_adj.get('delta_pct') or 0):+.1f} 个百分点"
-            f"（logit {float(av_adj.get('logit_delta') or 0):+.3f}）→ 综合 {_esc(sc.get('p_ai'))}%</div>"
+            f"（logit {float(av_adj.get('logit_delta') or 0):+.3f}）→ AV 后 {_esc(av_adj.get('p_after_av_pct', sc.get('p_ai')))}%</div>"
+        )
+    cc_adj = sc.get("consensus_calibration") or {}
+    consensus_line = ""
+    if cc_adj.get("applied"):
+        consensus_line = (
+            f"<div class='muted' style='margin-top:4px'>v1.9 跨源强一致校准（{_esc(cc_adj.get('matched'))}）："
+            f"旧融合分 {_esc(cc_adj.get('before_pct'))}% 低于多源证据下限 {float(cc_adj.get('floor_pct') or 0):.0f}%，"
+            f"按证据下限校准为 {_esc(cc_adj.get('after_pct'))}%（不重复加 logit；AASIST4 / Spectra / SOFIA / 整曲 AST-Music 核对值见证据栏）</div>"
         )
     score_html = f"{p:.1f}%" if p is not None else "—"
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -1304,7 +1312,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div class="hero"><div class="muted">文件 {_esc(r.get('filename'))} · 时长 {_esc(r.get('audio',{}).get('duration'))} s · {_esc(r.get('content',{}).get('type_label'))}</div>
 <div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
-<div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}</div>
+<div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
 <h2>支持「疑似 AI」的证据</h2><ul>{reasons_ai or '<li>无</li>'}</ul>
 <h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>
 <h2>多模型独立判别</h2><table><tr><th>模型</th><th>AI 概率</th><th>平均得分</th><th>阈值</th><th>判决</th><th>耗时</th></tr>{rows_models}</table>
