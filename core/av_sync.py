@@ -976,6 +976,227 @@ def _analyze_expression_dynamics(rows: list[dict[str, Any]], fps: float, analyze
     }
 
 
+def _analyze_prosody_expression(
+    t_grid: np.ndarray,
+    fps: float,
+    midi_g: np.ndarray,
+    db_g: np.ndarray,
+    cent_g: np.ndarray,
+    brow_v: np.ndarray,
+    eye_v: np.ndarray,
+    voiced_g: np.ndarray,
+    noise_floor_db: float,
+) -> dict[str, Any]:
+    """语气—表情跨模态匹配（辅助）：慢变语气强度 vs 上半脸响应、语气反差 vs 表情幅度。
+
+    与已有「音高—表情/口型」不同：这里把音高、响度、谱质心（明亮度）合成为语气强度，
+    看整体语气起伏是否带动抬眉/眼裂，并检查「语气很夸张但表情几乎不动」或反过来的幅度失配。
+    只作旁证，不改 AV 五分量权重与综合概率。
+    """
+    t0 = time.time()
+    out_na = {
+        "available": False, "applicable": False, "verdict": "not_applicable", "label": "证据不足",
+        "headline": "语气—表情匹配证据不足", "summary": "有效人脸与浊音帧不足，无法比较语气与表情。", "score": None,
+        "components": [], "metrics": {}, "metrics_cards": [],
+        "explanations": {"for_ai": [], "for_real": [], "caveats": []}, "elapsed_seconds": 0.0,
+    }
+    n = len(t_grid)
+    if n < 24 or fps <= 0 or np.isfinite(cent_g).sum() < 10:
+        return out_na
+    active = (
+        voiced_g & np.isfinite(midi_g) & np.isfinite(db_g) & np.isfinite(cent_g)
+        & np.isfinite(brow_v) & np.isfinite(eye_v)
+        & (db_g > float(noise_floor_db) + 4.0)
+    )
+    dur = float(n / fps)
+    if int(active.sum()) < max(20, int(3.0 * fps)) or float(active.sum() / fps) < 2.0:
+        return out_na
+
+    # 复合语气强度：音高 + 响度 + 明亮度（谱质心取对数）；上半脸表情：抬眉 + 眼裂
+    cent_log = np.log2(np.maximum(cent_g, 50.0))
+    P = _z(_fill_nan(midi_g)) + _z(_fill_nan(db_g)) + _z(_fill_nan(cent_log))
+    U = _z(_fill_nan(brow_v)) + _z(_fill_nan(eye_v))
+    pu = _spearman(P[active], U[active])
+    bc = _spearman(cent_log[active], brow_v[active])
+    rho, pval = pu.get("rho"), pu.get("p")
+    n_pairs = int(pu.get("n") or int(active.sum()))
+
+    def _rng(x: np.ndarray, m: np.ndarray, q=(95, 5)) -> float | None:
+        xx = x[m & np.isfinite(x)]
+        if len(xx) < 10:
+            return None
+        return float(np.percentile(xx, q[0]) - np.percentile(xx, q[1]))
+
+    midi_rng = _rng(midi_g, active)
+    db_rng = _rng(db_g, active)
+    cent_rng = _rng(cent_log, active)
+    brow_rng = _rng(brow_v, active)
+    eye_rng = _rng(eye_v, active)
+
+    def _roll_rng(x: np.ndarray, win_s: float = 1.0, step_s: float = 0.25) -> float | None:
+        win = max(4, int(round(win_s * fps)))
+        step = max(1, int(round(step_s * fps)))
+        vals: list[float] = []
+        for i in range(0, len(x) - win + 1, step):
+            seg = x[i:i + win]
+            seg = seg[np.isfinite(seg)]
+            if len(seg) >= max(4, int(win * 0.6)):
+                vals.append(float(np.percentile(seg, 95) - np.percentile(seg, 5)))
+        return float(np.median(vals)) if vals else None
+
+    p_roll = _roll_rng(P)
+    u_roll = _roll_rng(U)
+    face_scale = None
+    voice_scale = None
+    if brow_rng is not None and eye_rng is not None:
+        face_scale = 0.5 * brow_rng / 0.08 + 0.5 * eye_rng / 0.30
+    if midi_rng is not None and db_rng is not None and cent_rng is not None:
+        voice_scale = 0.4 * midi_rng / 10.0 + 0.3 * db_rng / 18.0 + 0.3 * cent_rng / 2.0
+
+    # ① 语气强度—眉眼响应（55%）
+    c_coup = 50.0
+    if rho is not None and pval is not None and dur >= 3.0:
+        if rho <= -0.45 and pval < 0.001:
+            c_coup += 18.0
+        elif rho <= -0.32 and pval < 0.01:
+            c_coup += 9.0
+        elif rho <= -0.24 and pval < 0.05:
+            c_coup += 3.0
+        elif rho >= 0.35 and pval < 0.05:
+            c_coup -= 12.0
+        elif rho >= 0.20 and pval < 0.05:
+            c_coup -= 8.0
+        elif abs(rho) < 0.06 and dur >= 8.0:
+            c_coup += 3.0
+    c_coup = float(np.clip(c_coup, 5, 95))
+
+    # ② 语气反差—表情幅度匹配（45%）：只罚极端失配
+    c_range = 50.0
+    if face_scale is not None and voice_scale is not None and brow_rng is not None and eye_rng is not None:
+        if voice_scale >= 1.55 and face_scale <= 0.42:
+            c_range += 14.0
+        elif voice_scale >= 1.35 and face_scale <= 0.52:
+            c_range += 8.0
+        elif face_scale >= 1.55 and voice_scale <= 0.50:
+            c_range += 12.0
+        elif face_scale >= 1.35 and voice_scale <= 0.65:
+            c_range += 6.0
+        elif voice_scale >= 0.85 and face_scale >= 0.65:
+            c_range -= 4.0
+    c_range = float(np.clip(c_range, 5, 95))
+
+    score = float(np.clip(0.55 * c_coup + 0.45 * c_range, 5, 95))
+    weights = [("prosody_face_coupling", "语气强度—眉眼响应", 0.55), ("prosody_face_range_match", "语气反差—表情幅度匹配", 0.45)]
+    raw = {"prosody_face_coupling": c_coup, "prosody_face_range_match": c_range}
+    comps: list[dict[str, Any]] = []
+    for key, name, w in weights:
+        val = float(raw[key])
+        lvl = "ai" if val >= 58 else ("real" if val <= 42 else "neutral")
+        if key == "prosody_face_coupling":
+            if rho is None:
+                hl = "语气—眉眼相关无法计算"
+                detail = "有效配对帧不足，本分项按中性 50 处理。"
+            elif val >= 62:
+                hl = "语气越强，眉眼反而越收/越平（显著负相关）"
+                detail = (f"复合语气强度（音高+响度+明亮度）与上半脸（抬眉+眼裂）Spearman ρ={rho:+.2f}（p={pval:.2g}，n={n_pairs}）。"
+                          "真实用力演唱常伴随眉眼更参与；显著反向可能提示表情与声音按两套节奏表演。")
+            elif val >= 56:
+                hl = "语气强度与眉眼响应偏弱或反向"
+                detail = (f"复合语气强度与上半脸 Spearman ρ={rho:+.2f}（p={pval:.2g}，n={n_pairs}）。"
+                          "负相关或近零可能来自表演风格、遮挡或滤镜，仅作弱旁证。")
+            elif val <= 42:
+                hl = "语气越强，眉眼参与越明显（显著同向）"
+                detail = (f"复合语气强度与上半脸 Spearman ρ={rho:+.2f}（p={pval:.2g}，n={n_pairs}），"
+                          "呈现声音强度带动眉眼表达的同向关系。")
+            else:
+                hl = "语气强度与眉眼响应处于常见范围"
+                detail = (f"复合语气强度（音高+响度+明亮度）与上半脸 Spearman ρ={('—' if rho is None else f'{rho:+.2f}')}"
+                          f"（p={('—' if pval is None else f'{pval:.2g}')}，n={n_pairs}）。")
+            if bc.get("rho") is not None:
+                _bcp_txt = "—" if bc.get("p") is None else f"{bc.get('p'):.2g}"
+                detail += f" 其中明亮度—抬眉 ρ={bc['rho']:+.2f}（p={_bcp_txt}）。"
+        else:
+            if face_scale is None or voice_scale is None:
+                hl = "语气/表情幅度不足，无法比较"
+                detail = "有效音域或眉眼幅度不足，本分项按中性 50 处理。"
+            elif val >= 62:
+                hl = "语气起伏与表情幅度明显失配"
+                detail = (f"语音动态尺度 {voice_scale:.2f}（音域 {midi_rng:.1f} 半音 / 响度 {db_rng:.1f} dB / 亮度 {cent_rng:.2f} 八度）"
+                          f" vs 表情尺度 {face_scale:.2f}（抬眉幅度 {brow_rng:.3f} / 眼裂幅度 {eye_rng:.3f}）。"
+                          + ("语气很夸张但上半脸几乎不动。" if voice_scale > face_scale else "表情很夸张但语气起伏很小。")
+                          + " 只作旁证；表演风格、镜头滤镜与遮挡会显著影响。")
+            elif val >= 56:
+                hl = "语气与表情幅度偏不匹配"
+                detail = (f"语音动态尺度 {voice_scale:.2f} vs 表情尺度 {face_scale:.2f}；"
+                          f"抬眉幅度 {brow_rng:.3f}、眼裂幅度 {eye_rng:.3f}。")
+            else:
+                hl = "语气与表情幅度基本匹配" if val <= 46 else "语气与表情幅度处于常见范围"
+                detail = (f"语音动态尺度 {voice_scale:.2f}（音域 {midi_rng:.1f} 半音 / 响度 {db_rng:.1f} dB / 亮度 {cent_rng:.2f} 八度）"
+                          f" vs 表情尺度 {face_scale:.2f}（抬眉幅度 {brow_rng:.3f} / 眼裂幅度 {eye_rng:.3f}）；"
+                          "只按极端失配加分，常见波动不加分。")
+        comps.append({"key": key, "name": name, "weight": w, "score": round(val, 1), "weighted": round(val * w, 1),
+                      "level": lvl, "headline": hl, "detail": detail})
+
+    if score >= 62:
+        verdict, label, headline = "suspicious", "语气—表情失配", "语气与表情存在明显失配（语气强度/反差未带动上半脸）"
+    elif score >= 56:
+        verdict, label, headline = "weak", "语气—表情弱疑点", "语气与表情存在弱失配"
+    elif score <= 44:
+        verdict, label, headline = "natural", "语气—表情自然", "语气强度与眉眼表情呈现较自然的同向关系"
+    else:
+        verdict, label, headline = "normal", "语气—表情常见", "语气与表情匹配处于常见范围"
+
+    for_ai: list[dict[str, Any]] = []
+    for_real: list[dict[str, Any]] = []
+    for c in comps:
+        st = round(abs(c["score"] - 50.0) / 50.0, 2)
+        item = {"title": f"{c['name']}：{c['headline']}", "detail": c["detail"], "strength": st, "key": c["key"]}
+        if c["score"] >= 58:
+            for_ai.append(item)
+        elif c["score"] <= 42:
+            for_real.append(item)
+    for_ai.sort(key=lambda x: x["strength"], reverse=True)
+    for_real.sort(key=lambda x: x["strength"], reverse=True)
+    caveats = [
+        "语气—表情匹配只把音高、响度、谱质心合成为「语气强度」，把抬眉/眼裂合成为「表情强度」，不是情绪识别或读心术，无法知道实际想表达什么语气。",
+        "真人的表情会受性格、训练、舞台风格、闭眼投入、看歌词/提词器影响；面无表情唱高音或夸张表情配平缓歌声都可能出现，不能单凭失配判假。",
+        "MediaPipe 只追踪 2D 关键点，美颜瘦脸、墨镜、刘海、手持麦遮挡、侧脸、低分辨率与 15 fps 抽帧都会削弱抬眉/眼裂信号，导致幅度被低估或相关被稀释。",
+        "本项与「音高—表情/口型」「表情微动态」使用同一批关键点但关注慢变语气—表情匹配；只作旁证、不改 AV 五分量权重与综合 AI 概率。",
+    ]
+    metrics = {
+        "analyzed_seconds": round(dur, 2), "paired_frames": n_pairs,
+        "rho_prosody_upper": rho, "p_prosody_upper": pval,
+        "rho_brow_brightness": bc.get("rho"), "p_brow_brightness": bc.get("p"),
+        "voice_scale": None if voice_scale is None else round(voice_scale, 3),
+        "face_scale": None if face_scale is None else round(face_scale, 3),
+        "midi_range_st": None if midi_rng is None else round(midi_rng, 2),
+        "db_range_db": None if db_rng is None else round(db_rng, 1),
+        "brightness_range_oct": None if cent_rng is None else round(cent_rng, 2),
+        "brow_range": None if brow_rng is None else round(brow_rng, 4),
+        "eye_range": None if eye_rng is None else round(eye_rng, 4),
+        "rolling_prosody_range": None if p_roll is None else round(p_roll, 3),
+        "rolling_upper_face_range": None if u_roll is None else round(u_roll, 3),
+        "note": "语气—表情匹配只作旁证，不单独定性，也不改写 AV 五分量与综合概率；必须结合遮挡、滤镜与表演风格复核。",
+    }
+    metrics_cards = [
+        {"label": "语气—眉眼同步", "value": (f"ρ={rho:+.2f}" if rho is not None else "—"),
+         "hint": (f"复合语气强度（音高+响度+亮度） vs 上半脸（抬眉+眼裂）；p={('—' if pval is None else f'{pval:.2g}')}，n={n_pairs}；负值=语气越强眉眼越收")},
+        {"label": "语气 vs 表情幅度", "value": (f"语音 {voice_scale:.2f} · 表情 {face_scale:.2f}" if voice_scale is not None and face_scale is not None else "—"),
+         "hint": (f"音域 {('—' if midi_rng is None else f'{midi_rng:.1f}')} st / 响度 {('—' if db_rng is None else f'{db_rng:.1f}')} dB / 亮度 {('—' if cent_rng is None else f'{cent_rng:.2f}')} 八度 vs 抬眉 {('—' if brow_rng is None else f'{brow_rng:.3f}')} / 眼裂 {('—' if eye_rng is None else f'{eye_rng:.3f}')}；仅极端失配加分")},
+        {"label": "明亮度—抬眉", "value": (f"ρ={bc['rho']:+.2f}" if bc.get("rho") is not None else "—"),
+         "hint": ("谱质心（明亮/紧张度）与抬眉 Spearman，p="
+                  + ("—" if bc.get("p") is None else f"{bc.get('p'):.2g}")
+                  + "；负值=声音越亮眉越松")},
+    ]
+    return {
+        "available": True, "applicable": True, "verdict": verdict, "label": label,
+        "headline": headline, "score": round(score, 1), "components": comps,
+        "metrics": metrics, "metrics_cards": metrics_cards,
+        "explanations": {"for_ai": for_ai, "for_real": for_real, "caveats": caveats},
+        "elapsed_seconds": round(time.time() - t0, 2),
+    }
+
+
 def analyze_av_sync(
     video_path: str | Path,
     workdir: str | Path,
@@ -1091,6 +1312,7 @@ def analyze_av_sync(
     f1_g = _interp_to(tA, A["f1"], t_grid, max_gap=0.20) if np.isfinite(A["f1"]).sum() > 20 else np.full(len(t_grid), np.nan)
     f2_g = _interp_to(tA, A["f2"], t_grid, max_gap=0.20) if np.isfinite(A["f2"]).sum() > 20 else np.full(len(t_grid), np.nan)
     midi_g = _interp_to(tA, A["midi"], t_grid, max_gap=0.20) if np.isfinite(A["midi"]).sum() > 20 else np.full(len(t_grid), np.nan)
+    cent_g = _interp_to(tA, A["cent"], t_grid, max_gap=0.25) if np.isfinite(A["cent"]).sum() > 20 else np.full(len(t_grid), np.nan)
     voiced_g = _interp_to(tA, A["voiced"].astype(float), t_grid, max_gap=0.20) >= 0.5
     rms_z = _z(_fill_nan(db_g))
     onset_z = _z(_fill_nan(onset_g))
@@ -1375,6 +1597,15 @@ def analyze_av_sync(
         metrics_cards.append({"label": "眨眼与表情协同",
                               "value": f"{_edm.get('blinks', 0)} 次眨眼 · ρ眉—嘴={('—' if _bm is None else f'{_bm:+.2f}')}",
                               "hint": f"表情微动态指数 {expr_dyn['score']:.0f}/100（上半脸参与/协同，仅旁证不改分）"})
+    pros_expr = _analyze_prosody_expression(t_grid, fps, midi_g, db_g, cent_g, brow_v, eye_v, voiced_g, A["noise_floor_db"])
+    if pros_expr.get("available"):
+        metrics["prosody_expression"] = pros_expr.get("metrics")
+        _pem = pros_expr.get("metrics") or {}
+        _pr = _pem.get("rho_prosody_upper")
+        _pp = _pem.get("p_prosody_upper")
+        metrics_cards.append({"label": "语气—表情匹配",
+                              "value": f"ρ={('—' if _pr is None else f'{_pr:+.2f}')} · 指数 {pros_expr['score']:.0f}/100",
+                              "hint": f"复合语气强度 vs 上半脸 Spearman（p={('—' if _pp is None else f'{_pp:.2g}')}）；仅旁证不改分"})
 
     # 9) 绘图（失败不影响主结果）
     plot_url = None
@@ -1400,6 +1631,7 @@ def analyze_av_sync(
         "quality": meta,
         "components": components,
         "expression_dynamics": expr_dyn,
+        "prosody_expression": pros_expr,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

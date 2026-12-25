@@ -325,8 +325,8 @@ function renderHome() {
       ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
-      ['05', '多维取证 + 修音 + 生理/咬字/环境', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + AST 整曲模型'],
-      ['06', '声画一致性 + 表情微动态', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同'],
+      ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型'],
+      ['06', '声画一致性 + 表情微动态 + 语气—表情', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应/幅度匹配'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
@@ -1316,6 +1316,36 @@ function renderResult(r) {
     <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的环境/现场线索</h3>${reasonList((env.explanations?.for_ai || []).slice(0, 4), '未达到环境痕迹异常阈值；环境声处于常见范围（多数录音室/直播翻录样本都为中性）。')}</section>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 环境/现场痕迹的局限与复核建议</h3><ul>${(env.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
 
+  // ===== 语气与共鸣动力学 =====
+  const pros = r.prosody || {};
+  const prosAvail = !!(pros.available && pros.applicable);
+  const prosTone = pros.verdict === 'suspicious' ? 'ai' : (pros.verdict === 'natural' ? 'real' : 'neutral');
+  const prosComponentsHtml = (pros.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}% · 贡献 ${Number(c.weighted || 0).toFixed(1)} 分</small></b><span>${scv.toFixed(0)}<small> / 100 异常倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const prosMetricsHtml = (pros.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const prosodyBlock = prosAvail ? `
+    <div class="section-head"><div><div class="eyebrow">PROSODY & RESONANCE DYNAMICS</div><h2>语气与共鸣动力学：夸张反差、短时共鸣跳变与高低音“音色锁定”</h2><p>把「语气」操作为可测的语调/响度/明亮度短时动力学：① 1 秒内的音高、响度、明亮度极端摆动（反差）与密度；② 连续浊音、F0 稳定时 150 ms 前后谱包络与谱质心同时突变的“共鸣/音色跳变候选”；③ 把浊音按音高分低/中/高三个音区，比较低—高音色距离与高/低音区谱质心（明亮度）：人类换声区常伴随共鸣位置/明亮度/音色变化，若音域 ≥7 半音而音色距离很小、高音区甚至更暗或亮度几乎不变，就像“同一音色模板按音高拉伸”。短时夸张反差本身真人也能做到，<b>本模块只作可解释旁证，不直接改写综合概率</b>，也不做情绪识别或歌词识别。</p></div><div class="sh-side"><span class="chip ${prosTone}">${esc(pros.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${prosTone}">
+          <div class="pv-score-k">语气与共鸣异常指数</div>
+          <div class="pv-score-big"><b>${Number(pros.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥62 异常 · ≥54 弱疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${pros.source === 'vocals' ? '基于分离人声轨' : '基于混音音轨'}</span><span class="chip">有效浊音 ${Number(pros.metrics?.voiced_seconds || 0).toFixed(1)} s</span><span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(pros.headline || '')}</div>
+          <p class="dim-summary">${esc(pros.summary || '')}</p>
+          <div class="pv-components">${prosComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${prosMetricsHtml}</section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的语气/共鸣线索</h3>${reasonList((pros.explanations?.for_ai || []).slice(0, 4), '未达到语气/共鸣异常阈值。这只说明没有检出「夸张反差但音区音色不换」或高密度共鸣跳变，不能反推为真人或自然演唱。')}</section>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 语气/共鸣动力学的局限与复核建议</h3><ul>${(pros.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -1402,6 +1432,22 @@ function renderResult(r) {
       ${reasonList((ed.explanations?.for_ai || []).slice(0, 3), '表情微动态未达到异常阈值。')}
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 表情微动态的局限</h3><ul>${(ed.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>` : '';
+  const pe = av.prosody_expression || {};
+  const peAvail = !!(pe.available && pe.applicable);
+  const peTone = pe.verdict === 'suspicious' ? 'ai' : (pe.verdict === 'natural' ? 'real' : 'neutral');
+  const peComponentsHtml = (pe.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const peMetricsHtml = (pe.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const prosodyExprBlock = peAvail ? `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 语气—表情匹配：语气强度/反差是否带动眉眼与表情 <span class="chip ${peTone}" style="margin-left:8px">${esc(pe.label || '')} · ${Number(pe.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(pe.headline || '')}。把音高+响度+谱质心（明亮度）合成为「语气强度」，把抬眉+眼裂合成为「上半脸表情强度」：看语气越强/反差越大时，眉眼是否同向参与、表情幅度是否跟得上。只作旁证、不改 AV 五分量与综合分；表演风格、闭眼投入、滤镜、遮挡与 15 fps 抽帧都会影响结果。</p>
+      <div class="pv-components">${peComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${peMetricsHtml}</section>
+      ${reasonList((pe.explanations?.for_ai || []).slice(0, 3), '语气—表情未达到失配阈值；这不等于证明表情一定由声音驱动。')}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 语气—表情匹配的局限</h3><ul>${(pe.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>` : '';
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -1422,6 +1468,7 @@ function renderResult(r) {
     </section>
     <section class="pv-metrics-grid">${avMetricsHtml}</section>
     ${expressionDynBlock}
+    ${prosodyExprBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -1449,8 +1496,10 @@ function renderResult(r) {
   if (ph.available && ph.applicable) chips.push(`<span class="chip ${phTone}">生理约束 ${Number(ph.score || 0).toFixed(0)} / 100 · ${esc(ph.label || '')}</span>`);
   if (ar.available && ar.applicable) chips.push(`<span class="chip ${arTone}">咬字动力学 ${Number(ar.score || 0).toFixed(0)} / 100 · ${esc(ar.label || '')}</span>`);
   if (env.available && env.applicable) chips.push(`<span class="chip ${envTone}">环境痕迹 ${Number(env.score || 0).toFixed(0)} / 100 · ${esc(env.label || '')}</span>`);
+  if (pros.available && pros.applicable) chips.push(`<span class="chip ${prosTone}">语气共鸣 ${Number(pros.score || 0).toFixed(0)} / 100 · ${esc(pros.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
+  if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
   if (sc.conflict) chips.push(`<span class="chip neutral">模型意见分歧</span>`);
@@ -1573,6 +1622,8 @@ function renderResult(r) {
   ${articulationBlock}
 
   ${environmentBlock}
+
+  ${prosodyBlock}
 
   ${visualBlock}
 
@@ -2391,6 +2442,26 @@ function renderTech() {
     </tbody></table>
     <p class="extra-note">表情微动态指数只作旁证、不改综合分；本机有脸样本实测多集中在 46–53（常见/自然），说明现有样本中未出现明显机械眨眼或上半脸冻结，该模块更可能在高拟真数字人/虚拟主播视频上才触发。</p>
   </section>
+  <div class="section-head"><div><div class="eyebrow">PROSODY & RESONANCE</div><h2>v1.8 新增：语气与共鸣动力学、语气—表情匹配（仅旁证，不改分）</h2><p>把用户关心的「语气不对劲、短时反差夸张、共鸣位置断层、高低音换声区音色不变、表情和语气对不上」拆成可复核的声学/视觉指标。三项音频分量与两项视频分量都只给保守旁证，达到阈值才进入证据栏，<b>不进入概率融合</b>。</p></div></div>
+  <div class="tech-grid-2">
+    <section class="panel tech-block reveal">
+      <h2>${icon('wave', 19)} 语气与共鸣动力学（音频，0–100 异常倾向）</h2>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 语气动态与短时反差（32%）</b></td><td>10 ms 网格取 0.4 s 平滑状态（音高中位、响度中位、谱质心中位），比较间隔 0.35–1.0 s 的两两状态：Δ音高≥8 半音、Δ响度≥12 dB 或 Δ亮度≥1 八度记一次极端摆动，合并 1 s 内重复；统计每分钟事件数与最大 1 s 摆动。</td><td><b>短时反差本身不是 AI 铁证</b>（真人也能突然喊高/转轻）；只有反差事件多且与「换声区音色锁定」同时出现才加 8 分并给组合线索，提示「语气大幅调动但共鸣方式不变」。</td><td>戏剧化直播、喊麦、哭泣/大笑、突然转假声；阈值采用保守的 +3/+6 与组合加分，绝大多数样本为中性 50。</td></tr>
+        <tr><td><b>② 短时共鸣位置跳变候选（33%）</b></td><td>仅取连续浊音段；当 150 ms 前后 F0 中位差 ≤1 半音，而 MFCC(2–12) 标准化谱包络距离 ≥1.0 且谱质心变化 ≥0.3 八度时记一次候选；0.8 s 内合并取最大，统计每分钟密度与最大跳变。</td><td>正常换元音/辅音也有谱变化，因此只把高密度（≥20/分钟加 12 分、≥30/分钟加 18 分）或极大跳变（MFCC 距离 ≥1.6 且亮度变化 ≥0.8 八度）当弱疑点；连续浊音中 F0 稳定而音色突然换位，才更像拼接/变声/声码器局部切换。</td><td>不识别元音/辅音，正常换字、塞音爆破、滑音、颤音、混响、Demucs 分离与低码率都能触发；<b>不能说成「人类发不出这个声音」</b>。</td></tr>
+        <tr><td><b>③ 高低音换声区音色锁定（35%）</b></td><td>有效音域 P95–P5≥7 半音时，把浊音帧按音高分低 20% / 中 30% / 高 20% 三段；用 MFCC(2–12) 均值差除以合并帧内标准差，算低—高、低—中、中—高音色距离；再取高/低段谱质心中位比（log2 八度）。低—高距离 ≤0.86 加 18、≤0.95 加 10、≤1.05 加 6；高/低亮度 ≤0.10 加 12、≤0.35 加 8；两者同时满足再加 6。</td><td>人类从胸声/混声到头声/假声，常伴随共鸣位置、明亮度或音色变化；若音域跨 7 半音以上而高低音色距离很小、高音区甚至更暗（cent_oct&lt;0）或亮度几乎不变，更像「同一音色模板按音高拉伸」。</td><td>训练有素歌手可在宽音域保持统一音色；女高音/假声不一定更亮；麦克风均衡、修音、混响会改变质心；音域不足 7 半音时本项按中性 50。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位：≥62 语气/共鸣异常 · 54–61 弱疑点 · ≤44 自然 · 其余常见。本机 18 个样本实测：AI 假唱 0b740 62.6（音色锁定 86：d=0.810、高音反而比低音暗 0.49 八度）、fdf940… 65.9 异常（锁定 86 + 共鸣跳变 60，7 次/17.8 分钟）；23840 61.0、2146 61.2、9f1c 60.8、ea22 57.0、5d976 57.0、982c 54.8、08438 54.2 为弱疑点（23840 共鸣跳变 28.7 次/分钟并触发组合线索）；真人/真人倾向 115205 51.0、095615 50.0、db66 50.7、f5f5 51.4、b0b1 49.2 均未进入弱疑点。样本少、片段短，只作工程校准。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('visual', 19)} 语气—表情匹配（视频，仅可见人脸，0–100 失配倾向）</h2>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI/表演式假唱</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 语气强度—眉眼响应（55%）</b></td><td>把 10 ms 网格插值到 15 fps 人脸时间线；语气强度 = 标准化(音高) + 标准化(响度) + 标准化(log2 谱质心)，上半脸 = 标准化(抬眉) + 标准化(眼裂)。只在浊音且高噪底 +4 dB 的配对帧上算 Spearman ρ 与 p。</td><td>真实用力演唱时语气增强通常伴随眉眼更参与。若 ρ≤−0.45（p&lt;0.001）加 18、≤−0.32（p&lt;0.01）加 9、≤−0.24（p&lt;0.05）仅加 3；显著同向（ρ≥0.20/0.35）减 8/12。负相关表示「唱得越用力，眉眼反而越收」，可能提示表情和声音是两套表演。</td><td>闭眼投入、看提词器、面无表情风格、美颜滤镜、墨镜/刘海遮挡、侧脸与 15 fps 抽帧都会稀释相关性；不能当成情绪识别。</td></tr>
+        <tr><td><b>② 语气反差—表情幅度匹配（45%）</b></td><td>语音尺度 = 0.4×音域/10 半音 + 0.3×响度范围/18 dB + 0.3×亮度范围/2 八度；表情尺度 = 0.5×抬眉幅度/0.08 + 0.5×眼裂幅度/0.30。仅在极端失配时加分：语音尺度≥1.55 且表情≤0.42 加 14；语音≥1.35 且表情≤0.52 加 8；表情≥1.55 且语音≤0.50 加 12；表情≥1.35 且语音≤0.65 加 6；两者都活跃且匹配减 4。</td><td>语气夸张但上半脸几乎完全不动，或表情非常夸张而语气很平，是「表情表演声音」的另一种表现；幅度都活跃时说明声音与表情共同被调动。</td><td>表情幅度个体差异大；遮挡、滤镜、镜头裁剪会低估眉眼幅度；害羞/酷感风格或夸张表演都可能失配；阈值设得较极端。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位：≥62 明显失配 · 56–61 弱疑点 · ≤44 自然 · 其余常见。本机有脸样本实测：125416 58.1（弱疑点：ρ=−0.502，p=8.4e−13）；67b3 55.0（常见但接近弱疑点）；144228 43.8（自然同向，ρ=+0.205）；0b740 49.9、ea22 48.2、f5f5 48.2 等均常见。只作旁证，不改 AV 五分量与综合概率。</p>
+    </section>
+  </div>
 
   <div class="section-head"><div><div class="eyebrow">SIX DIMENSIONS</div><h2>六维声学取证：原理、实测与局限</h2><p>所有指标都在本机用 NumPy/SciPy/librosa/WavLM 实时计算；不同内容类型会自动降权或标记不可测。</p></div></div>
   <section class="panel panel-pad reveal" style="overflow-x:auto">

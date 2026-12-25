@@ -475,6 +475,16 @@ def build_explanations(
             for item in (ed_exp.get("for_real") or [])[:1]:
                 add(for_real, f"表情微动态：{item.get('title', '')}", item.get("detail", ""),
                     0.45 * float(item.get("strength", 0.3)))
+        # 语气—表情匹配（慢变语气强度 vs 上半脸响应、幅度匹配；仅旁证，不改分）
+        pe = av.get("prosody_expression") or {}
+        if pe.get("applicable"):
+            pe_exp = pe.get("explanations") or {}
+            for item in (pe_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"语气—表情匹配：{item.get('title', '')}", item.get("detail", ""),
+                    0.55 * float(item.get("strength", 0.3)))
+            for item in (pe_exp.get("for_real") or [])[:1]:
+                add(for_real, f"语气—表情匹配：{item.get('title', '')}", item.get("detail", ""),
+                    0.40 * float(item.get("strength", 0.3)))
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -494,6 +504,16 @@ def build_explanations(
                 0.50 * float(item.get("strength", 0.3)))
         for item in (ev_exp.get("for_real") or [])[:1]:
             add(for_real, f"环境/现场痕迹：{item.get('title', '')}", item.get("detail", ""),
+                0.36 * float(item.get("strength", 0.3)))
+    # —— 语气/共鸣动力学（短时反差、共鸣跳变候选、换声区音色锁定；仅旁证，不改概率） ——
+    pr = result.get("prosody")
+    if pr and pr.get("applicable"):
+        pr_exp = pr.get("explanations") or {}
+        for item in (pr_exp.get("for_ai") or [])[:2]:
+            add(for_ai, f"语气/共鸣动力学：{item.get('title', '')}", item.get("detail", ""),
+                0.52 * float(item.get("strength", 0.3)))
+        for item in (pr_exp.get("for_real") or [])[:1]:
+            add(for_real, f"语气/共鸣动力学：{item.get('title', '')}", item.get("detail", ""),
                 0.36 * float(item.get("strength", 0.3)))
     # —— 画面检测：作为跨模态旁证进入总证据栏（不改写音频 AI 概率；纯音频任务无 visual） ——
     vis = result.get("visual")
@@ -546,6 +566,19 @@ def build_explanations(
             "录音环境/现场痕迹（房间尾音衰减、近讲爆破音、混音底噪/工频、动态范围）只作弱旁证，不直接改写概率；"
             "录音棚静音室、降噪、修音、母带压缩与 Demucs 分离都可能让真实演唱呈现「过干过净」，检出环境声也不能证明真人。"
         )
+    if pr and pr.get("applicable"):
+        limitations.append(
+            "语气/共鸣动力学（短时反差、F0 稳定时的 150 ms 音色跳变候选、高低音音色/亮度锁定）只作可解释旁证，不直接改写综合概率；"
+            "真人也能夸张反差或保持统一音色，正常换字/换元音、强修音、混响、Demucs 与低码率也会触发共鸣跳变候选，"
+            "不能据此声称「人类发不出这个声音」。"
+        )
+    if av and av.get("applicable"):
+        _pe = av.get("prosody_expression") or {}
+        if _pe.get("applicable"):
+            limitations.append(
+                "语气—表情匹配把音高/响度/谱质心合成语气强度、把抬眉/眼裂合成表情强度，不是情绪识别；"
+                "表演风格、闭眼投入、提词器、美颜滤镜、遮挡与 15 fps 抽帧都会削弱相关性，只作旁证、不改 AV 五分量与综合概率。"
+            )
     if content.get("content_type") == "song":
         if content.get("used_vocals"):
             limitations.append("歌曲内容：已先做人声/伴奏分离再检测；分离会引入轻微伪影，且现有语音伪造模型在歌声上的公开 EER 明显高于说话。")

@@ -18,7 +18,7 @@ FFMPEG_CANDIDATES = [
 ]
 
 APP_NAME = "声鉴 VoiceTrace"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 HOST = os.environ.get("VOICETRACE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICETRACE_PORT", "8765"))
 

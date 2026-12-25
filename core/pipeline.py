@@ -894,6 +894,21 @@ def _process_after_routing(
             log.exception("environment analysis failed")
             environment = environment_unavailable(f"环境痕迹分析异常：{type(e).__name__}: {e}", source=pitch_source)
             model_errors.append(f"环境痕迹: {type(e).__name__}: {e}")
+    try:
+        from .prosody import analyze_prosody, prosody_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("prosody import failed")
+        analyze_prosody = None
+        prosody_unavailable = None
+        model_errors.append(f"语气共鸣模块加载失败: {type(e).__name__}: {e}")
+    prosody = None
+    if analyze_prosody is not None:
+        try:
+            prosody = analyze_prosody(pitch_audio, SR, content_type=content_type, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("prosody analysis failed")
+            prosody = prosody_unavailable(f"语气/共鸣动力学分析异常：{type(e).__name__}: {e}", content_type=content_type, source=pitch_source)
+            model_errors.append(f"语气/共鸣: {type(e).__name__}: {e}")
 
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
@@ -968,6 +983,7 @@ def _process_after_routing(
         "physiology": physiology,
         "articulation": articulation,
         "environment": environment,
+        "prosody": prosody,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1058,12 +1074,18 @@ def finalize_quick_from_array(
         mic_env = _env_fn(audio16k, audio16k, SR, source="mic")
     except Exception:  # noqa: BLE001
         mic_env = None
+    try:
+        from .prosody import analyze_prosody as _pros_fn
+        mic_pros = _pros_fn(audio16k, SR, content_type=content_type, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_pros = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
+        "prosody": mic_pros,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},
