@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Management;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -65,6 +66,8 @@ namespace VoiceTracePortable
         private volatile bool _browserOpened;
         private volatile bool _starting;
         private int _lastShownSec = -1;
+        private System.Windows.Forms.Timer _watchTimer;
+        private int _watchFails = 0;
 
         public LauncherForm(int port, bool noBrowser)
         {
@@ -78,6 +81,9 @@ namespace VoiceTracePortable
             _url = "http://127.0.0.1:" + _port + "/";
 
             BuildUi();
+            _watchTimer = new System.Windows.Forms.Timer();
+            _watchTimer.Interval = 2500;
+            _watchTimer.Tick += delegate { WatchHealth(); };
             Shown += delegate { BeginInitialize(); };
             FormClosing += OnFormClosing;
         }
@@ -440,18 +446,20 @@ namespace VoiceTracePortable
                 _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
                 if (alreadyRunning && !ours)
                 {
-                    _btnStop.Text = "关闭窗口";
-                    _lblHint.Text = "本机 " + _port + " 端口已有声鉴引擎在运行（由另一个启动窗口或服务启动）。可直接打开检测台；关闭本窗口不会停止该引擎，请到启动它的窗口点「停止并退出」。";
+                    _btnStop.Text = "停止并退出";
+                    _lblHint.Text = "检测到本机 " + _port + " 端口已有声鉴引擎在运行（可能来自开发服务或另一个启动窗口）。关闭本窗口时会一并停止该引擎；想继续使用请保持本窗口打开。";
                 }
                 else
                 {
                     _btnStop.Text = "停止并退出";
-                    _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。退出时请点「停止并退出」。";
+                    _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。关闭本窗口或点「停止并退出」会停止检测引擎。";
                 }
                 _btnOpen.Enabled = true;
                 _btnOpen.BackColor = Color.FromArgb(45, 212, 191);
                 _btnOpen.ForeColor = Color.FromArgb(6, 32, 28);
                 _lblUrl.Text = _url;
+                _watchFails = 0;
+                _watchTimer.Start();
             }
             catch { }
             if (!_noBrowser && !_browserOpened)
@@ -524,9 +532,134 @@ namespace VoiceTracePortable
             catch (InvalidOperationException) { }
         }
 
+        private void WatchHealth()
+        {
+            // 后台引擎已被其他窗口/外部关闭时，让当前窗口状态同步；不误杀其他程序
+            bool alive = false;
+            if (_server != null)
+            {
+                try { alive = !_server.HasExited; } catch { alive = false; }
+            }
+            if (!alive)
+            {
+                string h = GetHealth(450);
+                alive = h != null && h.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            if (alive)
+            {
+                _watchFails = 0;
+                return;
+            }
+            _watchFails++;
+            if (_watchFails < 2) return;
+            _watchTimer.Stop();
+            try
+            {
+                _bar.Style = ProgressBarStyle.Continuous;
+                _bar.Value = 0;
+                _lblStatus.ForeColor = Color.FromArgb(251, 191, 36);
+                _lblStatus.Text = "● 引擎已停止";
+                _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
+                _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请关闭本窗口后重新双击 声鉴VoiceTrace.exe。";
+                _btnOpen.Enabled = false;
+                _btnStop.Text = "退出";
+            }
+            catch { }
+        }
+
+        private static bool IsVoiceTraceServerProcess(int pid)
+        {
+            try
+            {
+                Process p = Process.GetProcessById(pid);
+                string name = p.ProcessName.ToLowerInvariant();
+                if (name != "python" && name != "pythonw") return false;
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                    "SELECT CommandLine FROM Win32_Process WHERE ProcessId = " + pid))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        object cmdObj = mo["CommandLine"];
+                        string cmd = cmdObj == null ? "" : cmdObj.ToString();
+                        if (cmd.IndexOf("uvicorn", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            cmd.IndexOf("app:app", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private int FindVoiceTraceListenerPid()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("netstat.exe", "-ano -p tcp");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(4000);
+                    string suffix = ":" + _port;
+                    foreach (string raw in output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string line = raw.Trim();
+                        if (line.IndexOf("LISTENING", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        string[] parts = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length < 5) continue;
+                        if (!parts[1].EndsWith(suffix, StringComparison.Ordinal)) continue;
+                        int pid;
+                        if (!int.TryParse(parts[parts.Length - 1], out pid)) continue;
+                        if (IsVoiceTraceServerProcess(pid)) return pid;
+                    }
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        private void StopExistingEngine()
+        {
+            int pid = FindVoiceTraceListenerPid();
+            if (pid <= 0) return;
+            try
+            {
+                Process p = Process.GetProcessById(pid);
+                p.Kill();
+                p.WaitForExit(4000);
+            }
+            catch { }
+            try
+            {
+                if (File.Exists(_pidFile))
+                {
+                    int filePid;
+                    if (int.TryParse(File.ReadAllText(_pidFile).Trim(), out filePid) && filePid == pid)
+                        File.Delete(_pidFile);
+                }
+            }
+            catch { }
+        }
+
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            if (_server != null && !_server.HasExited) StopOwnedServer();
+            try { if (_watchTimer != null) _watchTimer.Stop(); } catch { }
+            if (_server != null)
+            {
+                if (!_server.HasExited) StopOwnedServer();
+            }
+            else
+            {
+                // 便携版窗口检测到的已有声鉴服务（如开发服务或上次残留进程）：关闭窗口时一并停止
+                StopExistingEngine();
+            }
         }
     }
 }

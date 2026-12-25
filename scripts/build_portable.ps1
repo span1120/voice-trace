@@ -83,7 +83,7 @@ Write-Host '[5/7] 编译便携版启动器 声鉴VoiceTrace.exe…'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "未找到 C# 编译器：$csc" }
 $exe = Join-Path $outFull '声鉴VoiceTrace.exe'
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll (Join-Path $root 'scripts\portable_launcher.cs')
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll (Join-Path $root 'scripts\portable_launcher.cs')
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw '启动器编译失败' }
 
 Write-Host '[6/7] 写入版本标记并核对关键文件…'
