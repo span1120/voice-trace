@@ -18,6 +18,20 @@
 
 前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑无法本地跑**，只能用别人部署好的在线网页版（部署方法见 `deploy/README.md`）。
 
+### 绿色便携版（拿到 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹时用这个）
+
+`dist\声鉴VoiceTrace-v1.4.1-便携版\` 是**双击 exe 即用的绿色便携版**（约 **11.05 GB**，约 3.2 万个文件）：已内置独立 Python 3.12、PyTorch + CUDA 运行库、全部检测模型（AASIST4 / Spectra / AudioSet / WavLM / SOFIA / Demucs / Smaug / CommunityForensics / MediaPipe）、FFmpeg 与 MediaPipe 库。**目标电脑不需要安装 Python、pip，也不需要联网下模型。**
+
+1. 把**整个文件夹**解压/复制到本地固定目录（建议 `D:\VoiceTrace-Portable`；不要放 `C:\Program Files`，也不要放网盘同步目录；不要只复制 exe）。
+2. 双击 **`声鉴VoiceTrace.exe`**：出现深色启动窗口 → 自动在后台启动本机引擎 → 显示「引擎已就绪 · 你的显卡型号」后自动打开 `http://127.0.0.1:8765/`。冷启动约 5–40 秒。
+3. 启动窗口按钮：**打开检测台**（重新打开浏览器）、**停止并退出**（关闭引擎；直接关闭窗口也会停止本次启动的引擎）、**查看日志**（打开 `data\server.err.log`）。
+4. 端口被占用时可运行 `声鉴VoiceTrace.exe --port=8766`；同一台电脑重复双击 exe 时，第二个窗口只提示「检测到声鉴已在本机运行」，关闭它不会误停正在运行的引擎。
+5. 所有结果/历史/日志仍保存在便携文件夹的 `data\` 下，与本机一键安装版完全隔离。
+
+**为什么不是单独一个 `.exe` 文件**：模型 5.7 GB + PyTorch CUDA 运行库约 5 GB + FFmpeg 0.2 GB，单文件会到 11 GB 以上，每次启动都要先解压到临时目录，既慢又容易被安全软件拦截；「`声鉴VoiceTrace.exe` + 同目录运行库/模型」才是本地大模型软件常规的绿色便携形态。分享给别人时，把**整个文件夹**压缩成 zip/7z 发送，对方完整解压后双击 exe。完整使用说明见便携文件夹内的 `使用说明.txt`。
+
+本机想重新打包便携版（要求当前机器的 `.venv`、`models`、`tools`、`.cache\demucs_repo` 已就绪）：`powershell -ExecutionPolicy Bypass -File scripts\build_portable.ps1 -Force`。打包细节与体积取舍见 `scripts\build_portable.ps1` 与 `scripts\portable_readme.txt`。
+
 ### 已安装后直接运行
 
 1. 双击项目根目录的 **`启动声鉴.bat`**（或桌面快捷方式「声鉴 VoiceTrace」）。
@@ -80,6 +94,7 @@ py -3.12 -m venv .venv
 | 方式 | 适合谁 | 前提 | 说明 |
 | --- | --- | --- | --- |
 | Windows 本机版（自己一键部署） | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 25–30 GB 磁盘 | 免费、数据不出本机；**双击 `一键安装并启动.bat`** 自动装好 Python/依赖/FFmpeg/模型、创建桌面快捷方式并打开浏览器；之后双击桌面图标即可；详见 `配置清单.md` |
+| Windows 绿色便携版（解压双击 exe 即用） | 不想装 Python/不想等下载、要拷给别人的用户 | 同上显卡/内存要求；**约 11–12 GB 磁盘**存放便携文件夹，无需联网安装 | `dist\声鉴VoiceTrace-v1.4.1-便携版\`：内置独立 Python 3.12 + CUDA 依赖 + 模型 + FFmpeg，**双击 `声鉴VoiceTrace.exe`** 自动启动引擎并打开浏览器；启动窗口可「打开检测台 / 停止并退出 / 查看日志」；完整解压后使用，分享时压缩整个文件夹 |
 | 在线网页版（运营者一键部署，大众打开即用） | **普通大众：不装环境、不买显卡，打开网页输入口令即可** | 一台带 GPU 的云服务器（建议显存 ≥16 GB、Ubuntu 22.04/24.04 + NVIDIA 驱动、50 GB 磁盘）+ 域名 + 开放 80/443 | 已实现 `VOICETRACE_PUBLIC=1` 公开模式（访问口令、按 IP 每小时次数限制、排队上限、上传大小与时长限制、24 小时自动清理、隐藏全站历史与删除）与 `Dockerfile` / `docker-compose.yml` + Caddy 自动 HTTPS；在服务器上运行 `sudo bash deploy/start_server.sh` 一键部署，详见 `deploy/README.md` |
 | 轻量/商用版 | 需要大规模开放或商业运营 | 替换非商用模型或取得授权 + 正式运维 | 当前权重为 CC BY-NC 4.0 / 研究许可，不能直接商用 |
 
@@ -279,6 +294,9 @@ new-chat/
 | `scripts\start_voicetrace.ps1` | 启动器核心逻辑（`启动声鉴.bat` 调用；可加 `-NoBrowser` 只确保服务运行） |
 | `scripts\stop_voicetrace.ps1` | 停止监听端口的服务 |
 | `scripts\oneclick_windows.ps1` | 本机一键安装并启动核心逻辑（`一键安装并启动.bat` 调用：显卡/磁盘检查 → 安装 → 快捷方式 → 启动） |
+| `scripts\build_portable.ps1` | 构建绿色便携版文件夹（复制独立 Python/CUDA 依赖/模型/FFmpeg/Demucs 缓存 + 编译 `声鉴VoiceTrace.exe` 启动器）；`-Force` 重建，输出 `dist\声鉴VoiceTrace-v1.4.1-便携版\` |
+| `scripts\portable_launcher.cs` | 便携版启动器源码（C# WinForms：启动内置 Uvicorn、轮询 `/api/health`、自动开浏览器、停止并退出、查看日志） |
+| `scripts\make_portable_icon.py` | 生成便携版 `portable_icon.ico` 图标 |
 | `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut` |
 | `deploy\start_server.sh` | Linux 云 GPU 服务器一键部署（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS），见 `deploy/README.md` |
 | `scripts\setup_models.py` | 幂等下载全部模型（支持 `--check` 只检查；`fast_download.py` 负责 HF 镜像分段下载） |

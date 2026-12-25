@@ -1,0 +1,532 @@
+// 声鉴 VoiceTrace 便携版启动器（C# 5 / .NET Framework 4 WinForms，由 scripts/build_portable.ps1 编译）
+// 功能：双击后检查本机引擎 → 隐藏启动内置 Python/Uvicorn → 轮询健康检查 → 自动打开浏览器；
+//       窗口提供“打开检测台 / 停止并退出 / 查看日志”，退出时停止由便携版启动的引擎。
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace VoiceTracePortable
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            bool noBrowser = false;
+            int port = 8765;
+            int parsed;
+            string envPort = Environment.GetEnvironmentVariable("VOICETRACE_PORT");
+            if (!string.IsNullOrEmpty(envPort) && int.TryParse(envPort, out parsed) && parsed > 0 && parsed < 65536)
+                port = parsed;
+            foreach (string a in args)
+            {
+                if (string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase)) noBrowser = true;
+                if (a.StartsWith("--port=", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(a.Substring(7), out parsed) && parsed > 0 && parsed < 65536)
+                    port = parsed;
+            }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new LauncherForm(port, noBrowser));
+        }
+    }
+
+    internal sealed class LauncherForm : Form
+    {
+        private readonly int _port;
+        private readonly bool _noBrowser;
+        private readonly string _baseDir;
+        private readonly string _pythonExe;
+        private readonly string _pidFile;
+        private readonly string _outLog;
+        private readonly string _errLog;
+        private readonly string _url;
+        private readonly object _logLock = new object();
+
+        private Label _lblTitle;
+        private Label _lblSub;
+        private Label _lblStatus;
+        private Label _lblHint;
+        private Label _lblUrl;
+        private ProgressBar _bar;
+        private Button _btnOpen;
+        private Button _btnStop;
+        private Button _btnLog;
+
+        private Process _server;
+        private volatile bool _ownsServer;
+        private volatile bool _browserOpened;
+        private volatile bool _starting;
+        private int _lastShownSec = -1;
+
+        public LauncherForm(int port, bool noBrowser)
+        {
+            _port = port;
+            _noBrowser = noBrowser;
+            _baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            _pythonExe = Path.Combine(_baseDir, Path.Combine("runtime", Path.Combine("python", "python.exe")));
+            _pidFile = Path.Combine(_baseDir, Path.Combine("data", "server.pid"));
+            _outLog = Path.Combine(_baseDir, Path.Combine("data", "server.out.log"));
+            _errLog = Path.Combine(_baseDir, Path.Combine("data", "server.err.log"));
+            _url = "http://127.0.0.1:" + _port + "/";
+
+            BuildUi();
+            Shown += delegate { BeginInitialize(); };
+            FormClosing += OnFormClosing;
+        }
+
+        private void BuildUi()
+        {
+            Text = "声鉴 VoiceTrace";
+            ClientSize = new Size(580, 360);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            BackColor = Color.FromArgb(8, 13, 24);
+            ForeColor = Color.FromArgb(226, 232, 240);
+            Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            _lblTitle = new Label();
+            _lblTitle.Text = "声鉴 VoiceTrace";
+            _lblTitle.Font = new Font("Microsoft YaHei UI", 21F, FontStyle.Bold, GraphicsUnit.Point);
+            _lblTitle.ForeColor = Color.White;
+            _lblTitle.Bounds = new Rectangle(30, 20, 520, 42);
+
+            _lblSub = new Label();
+            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  绿色便携版 v1.4.1";
+            _lblSub.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            _lblSub.ForeColor = Color.FromArgb(45, 212, 191);
+            _lblSub.Bounds = new Rectangle(32, 64, 520, 22);
+
+            Panel divider = new Panel();
+            divider.BackColor = Color.FromArgb(30, 41, 59);
+            divider.Bounds = new Rectangle(30, 96, 520, 1);
+
+            _lblStatus = new Label();
+            _lblStatus.Text = "正在检查本地检测引擎…";
+            _lblStatus.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _lblStatus.ForeColor = Color.FromArgb(226, 232, 240);
+            _lblStatus.Bounds = new Rectangle(30, 112, 520, 44);
+
+            _bar = new ProgressBar();
+            _bar.Bounds = new Rectangle(30, 160, 520, 12);
+            _bar.Style = ProgressBarStyle.Marquee;
+            _bar.MarqueeAnimationSpeed = 25;
+
+            _lblHint = new Label();
+            _lblHint.Text = "首次启动需要加载模型，约 20–40 秒（显卡首次编译可能稍久）。检测全程在本机完成，不上传云端。";
+            _lblHint.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblHint.Bounds = new Rectangle(30, 180, 520, 70);
+
+            _btnOpen = new Button();
+            _btnOpen.Text = "打开检测台";
+            _btnOpen.Bounds = new Rectangle(30, 262, 168, 44);
+            _btnOpen.FlatStyle = FlatStyle.Flat;
+            _btnOpen.FlatAppearance.BorderSize = 0;
+            _btnOpen.BackColor = Color.FromArgb(45, 212, 191);
+            _btnOpen.ForeColor = Color.FromArgb(6, 32, 28);
+            _btnOpen.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point);
+            _btnOpen.UseVisualStyleBackColor = false;
+            _btnOpen.Enabled = false;
+            _btnOpen.Cursor = Cursors.Hand;
+            _btnOpen.Click += delegate { OpenBrowser(); };
+
+            _btnStop = new Button();
+            _btnStop.Text = "停止并退出";
+            _btnStop.Bounds = new Rectangle(212, 262, 148, 44);
+            _btnStop.FlatStyle = FlatStyle.Flat;
+            _btnStop.FlatAppearance.BorderSize = 1;
+            _btnStop.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
+            _btnStop.BackColor = Color.FromArgb(30, 41, 59);
+            _btnStop.ForeColor = Color.FromArgb(226, 232, 240);
+            _btnStop.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _btnStop.UseVisualStyleBackColor = false;
+            _btnStop.Cursor = Cursors.Hand;
+            _btnStop.Click += delegate { Close(); };
+
+            _btnLog = new Button();
+            _btnLog.Text = "查看日志";
+            _btnLog.Bounds = new Rectangle(374, 262, 108, 44);
+            _btnLog.FlatStyle = FlatStyle.Flat;
+            _btnLog.FlatAppearance.BorderSize = 1;
+            _btnLog.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
+            _btnLog.BackColor = Color.FromArgb(15, 23, 42);
+            _btnLog.ForeColor = Color.FromArgb(148, 163, 184);
+            _btnLog.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            _btnLog.UseVisualStyleBackColor = false;
+            _btnLog.Cursor = Cursors.Hand;
+            _btnLog.Click += delegate { OpenLog(); };
+
+            _lblUrl = new Label();
+            _lblUrl.Text = _url;
+            _lblUrl.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _lblUrl.ForeColor = Color.FromArgb(100, 116, 139);
+            _lblUrl.Bounds = new Rectangle(30, 320, 520, 20);
+
+            Controls.Add(_lblTitle);
+            Controls.Add(_lblSub);
+            Controls.Add(divider);
+            Controls.Add(_lblStatus);
+            Controls.Add(_bar);
+            Controls.Add(_lblHint);
+            Controls.Add(_btnOpen);
+            Controls.Add(_btnStop);
+            Controls.Add(_btnLog);
+            Controls.Add(_lblUrl);
+        }
+
+        private void BeginInitialize()
+        {
+            if (_starting) return;
+            _starting = true;
+            Thread t = new Thread(InitWorker);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void InitWorker()
+        {
+            string health = GetHealth(1000);
+            if (health != null && health.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                Ui(delegate { OnReady(health, false, true); });
+                return;
+            }
+
+            // 端口已被占用但健康接口尚未返回：给另一个正在启动的声鉴实例最多 25 秒
+            if (health == null && IsPortListening(_port))
+            {
+                for (int i = 0; i < 50; i++)
+                {
+                    Thread.Sleep(500);
+                    health = GetHealth(800);
+                    if (health != null) break;
+                }
+                if (health != null)
+                {
+                    Ui(delegate { OnReady(health, false, true); });
+                }
+                else
+                {
+                    Ui(delegate
+                    {
+                        OnFailed("本机端口 " + _port + " 已被其他程序占用。请关闭占用该端口的程序，或用命令行参数 --port=8766 启动本程序。");
+                    });
+                }
+                return;
+            }
+
+            if (!File.Exists(_pythonExe))
+            {
+                Ui(delegate
+                {
+                    OnFailed("未找到内置运行环境 runtime\\python\\python.exe。请把整个便携版文件夹完整解压后再运行，不要只复制 exe 文件。");
+                });
+                return;
+            }
+
+            try
+            {
+                StartServerProcess();
+            }
+            catch (Exception ex)
+            {
+                Ui(delegate { OnFailed("无法启动本地引擎：" + ex.Message); });
+                return;
+            }
+
+            DateTime started = DateTime.Now;
+            int timeoutSec = 240;
+            while (true)
+            {
+                if (_server != null && _server.HasExited)
+                {
+                    int code = -1;
+                    try { code = _server.ExitCode; } catch { }
+                    Ui(delegate
+                    {
+                        OnFailed("检测引擎提前退出（退出码 " + code + "）。请点「查看日志」排查，常见原因：显卡驱动过旧、显存不足、安全软件拦截或端口被占用。");
+                    });
+                    return;
+                }
+
+                health = GetHealth(1000);
+                if (health != null && health.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    health.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Ui(delegate { OnReady(health, true, false); });
+                    return;
+                }
+
+                int elapsed = (int)(DateTime.Now - started).TotalSeconds;
+                if (elapsed >= timeoutSec)
+                {
+                    Ui(delegate
+                    {
+                        OnFailed("等待超过 " + timeoutSec + " 秒引擎仍未就绪。请点「查看日志」查看模型加载日志；若为首次启动，可关闭后重试。");
+                    });
+                    return;
+                }
+                if (elapsed != _lastShownSec)
+                {
+                    _lastShownSec = elapsed;
+                    int shown = elapsed;
+                    Ui(delegate { UpdateStarting(shown); });
+                }
+                Thread.Sleep(500);
+            }
+        }
+
+        private void StartServerProcess()
+        {
+            string dataDir = Path.Combine(_baseDir, "data");
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(Path.Combine(dataDir, "jobs"));
+            Directory.CreateDirectory(Path.Combine(dataDir, "demos"));
+            try
+            {
+                File.WriteAllText(_outLog, "", new UTF8Encoding(false));
+                File.WriteAllText(_errLog, "", new UTF8Encoding(false));
+            }
+            catch { }
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = _pythonExe;
+            psi.Arguments = "-m uvicorn app:app --host 127.0.0.1 --port " + _port;
+            psi.WorkingDirectory = _baseDir;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = new UTF8Encoding(false);
+            psi.StandardErrorEncoding = new UTF8Encoding(false);
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["VOICETRACE_PORT"] = _port.ToString();
+            psi.EnvironmentVariables["HF_HUB_OFFLINE"] = "1";
+            psi.EnvironmentVariables["TRANSFORMERS_OFFLINE"] = "1";
+            psi.EnvironmentVariables["HF_HUB_DISABLE_TELEMETRY"] = "1";
+            psi.EnvironmentVariables["HF_HOME"] = Path.Combine(_baseDir, Path.Combine(".cache", "hf"));
+            psi.EnvironmentVariables["TORCH_HOME"] = Path.Combine(_baseDir, Path.Combine(".cache", "torch"));
+            psi.EnvironmentVariables["MPLCONFIGDIR"] = Path.Combine(dataDir, ".mplconfig");
+            psi.EnvironmentVariables["NUMBA_CACHE_DIR"] = Path.Combine(dataDir, ".numba_cache");
+            psi.EnvironmentVariables["PYTHONPATH"] = _baseDir + ";" + Path.Combine(_baseDir, Path.Combine("tools", "mp_libs"));
+            if (psi.EnvironmentVariables.ContainsKey("PYTHONHOME")) psi.EnvironmentVariables.Remove("PYTHONHOME");
+
+            Process p = new Process();
+            p.StartInfo = psi;
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) AppendLog(_outLog, e.Data);
+            };
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) AppendLog(_errLog, e.Data);
+            };
+            if (!p.Start()) throw new InvalidOperationException("Process.Start 返回 false");
+            _server = p;
+            _ownsServer = true;
+            try { File.WriteAllText(_pidFile, p.Id.ToString(), new UTF8Encoding(false)); } catch { }
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+        }
+
+        private void AppendLog(string path, string line)
+        {
+            try
+            {
+                lock (_logLock)
+                {
+                    File.AppendAllText(path, line + Environment.NewLine, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        private string GetHealth(int timeoutMs)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + _port + "/api/health");
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.Proxy = null;
+                req.KeepAlive = false;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    if ((int)resp.StatusCode != 200) return null;
+                    return sr.ReadToEnd();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsPortListening(int port)
+        {
+            try
+            {
+                using (TcpClient c = new TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect("127.0.0.1", port, null, null);
+                    bool ok = ar.AsyncWaitHandle.WaitOne(400, false);
+                    if (!ok) return false;
+                    c.EndConnect(ar);
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void StopOwnedServer()
+        {
+            int myPid = -1;
+            try
+            {
+                if (_server != null && !_server.HasExited)
+                {
+                    myPid = _server.Id;
+                    _server.Kill();
+                    _server.WaitForExit(4000);
+                }
+            }
+            catch { }
+            try
+            {
+                // 只清理本次启动器对应的 pid 文件，不误删其他声鉴实例的标记
+                if (myPid > 0 && File.Exists(_pidFile) && File.ReadAllText(_pidFile).Trim() == myPid.ToString())
+                    File.Delete(_pidFile);
+            }
+            catch { }
+        }
+
+        private void UpdateStarting(int elapsed)
+        {
+            _lblStatus.ForeColor = Color.FromArgb(226, 232, 240);
+            _lblStatus.Text = "正在启动本地检测引擎…  已等待 " + elapsed + " 秒";
+            _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblHint.Text = "正在加载检测模型（首次约 20–40 秒，显卡首次编译可能稍久）。请不要关闭本窗口。检测全程在本机完成，不上传云端。";
+        }
+
+        private void OnReady(string health, bool ours, bool alreadyRunning)
+        {
+            _ownsServer = ours;
+            try
+            {
+                Match m = Regex.Match(health, "\"gpu\"\\s*:\\s*\"([^\"]*)\"");
+                string gpu = m.Success ? m.Groups[1].Value : "";
+                _bar.Style = ProgressBarStyle.Continuous;
+                _bar.Value = 100;
+                _lblStatus.ForeColor = Color.FromArgb(74, 222, 128);
+                _lblStatus.Text = alreadyRunning ? "● 检测到声鉴已在本机运行" : "● 引擎已就绪";
+                if (gpu.Length > 0 && gpu != "cpu") _lblStatus.Text += "  ·  " + gpu;
+                _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+                if (alreadyRunning && !ours)
+                {
+                    _btnStop.Text = "关闭窗口";
+                    _lblHint.Text = "本机 " + _port + " 端口已有声鉴引擎在运行（由另一个启动窗口或服务启动）。可直接打开检测台；关闭本窗口不会停止该引擎，请到启动它的窗口点「停止并退出」。";
+                }
+                else
+                {
+                    _btnStop.Text = "停止并退出";
+                    _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。退出时请点「停止并退出」。";
+                }
+                _btnOpen.Enabled = true;
+                _btnOpen.BackColor = Color.FromArgb(45, 212, 191);
+                _btnOpen.ForeColor = Color.FromArgb(6, 32, 28);
+                _lblUrl.Text = _url;
+            }
+            catch { }
+            if (!_noBrowser && !_browserOpened)
+            {
+                _browserOpened = true;
+                OpenBrowser();
+            }
+        }
+
+        private void OnFailed(string message)
+        {
+            _starting = false;
+            try
+            {
+                _bar.Style = ProgressBarStyle.Continuous;
+                _bar.Value = 0;
+                _lblStatus.ForeColor = Color.FromArgb(248, 113, 113);
+                _lblStatus.Text = "启动失败";
+                _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
+                _lblHint.Text = message;
+                _btnOpen.Enabled = false;
+                _btnStop.Text = "退出";
+            }
+            catch { }
+        }
+
+        private void OpenBrowser()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(_url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法自动打开浏览器：\n" + ex.Message + "\n\n请手动在浏览器打开：\n" + _url,
+                    "声鉴 VoiceTrace", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void OpenLog()
+        {
+            string path = _errLog;
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length == 0) path = _outLog;
+                if (File.Exists(path) && new FileInfo(path).Length > 0)
+                {
+                    Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                }
+                else
+                {
+                    MessageBox.Show(this, "日志尚未生成：\n" + path, "声鉴 VoiceTrace", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法打开日志：" + ex.Message + "\n" + path, "声鉴 VoiceTrace", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void Ui(Action action)
+        {
+            try
+            {
+                if (IsDisposed || Disposing) return;
+                if (IsHandleCreated && InvokeRequired) BeginInvoke(action);
+                else action();
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private void OnFormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_server != null && !_server.HasExited) StopOwnedServer();
+        }
+    }
+}
