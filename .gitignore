@@ -23,4 +23,4 @@ tools/mp_libs/
 .env.*
 *.local
 Thumbs.db
-.DS_Store
+.DS_Storedist/

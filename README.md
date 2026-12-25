@@ -224,6 +224,7 @@ new-chat/
 ├─ THIRD_PARTY_NOTICES.md       # 第三方模型/组件许可与限制
 ├─ CONTRIBUTING.md              # 贡献指南
 ├─ README.md                    # 本文件
+├─ 开源与发布指南.md             # 无账号如何发布到 GitHub/Gitee、大众在线版路线
 ├─ TECHNICAL_REPORT.md          # 技术白皮书（方法、公式、阈值、实测、局限）
 ├─ requirements.txt             # Python 依赖版本
 ├─ app.py                       # FastAPI：任务队列、上传/进度/结果/报告/麦克风 WebSocket
