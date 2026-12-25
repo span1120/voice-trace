@@ -1,0 +1,1045 @@
+"""声鉴 VoiceTrace · FastAPI 服务入口。
+
+启动：.venv\\Scripts\\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import datetime as dt
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from core.audio_io import find_ffmpeg, run_cmd, write_wav
+from core.config import (
+    APP_NAME,
+    APP_VERSION,
+    DATA_DIR,
+    DEMOS_DIR,
+    FFMPEG_CANDIDATES,
+    HOST,
+    JOBS_DIR,
+    MODEL_CARDS,
+    MODELS_DIR,
+    PORT,
+    ROOT,
+    STATIC_DIR,
+    WIN_SAMPLES,
+    SR,
+)
+from core.models import ModelManager, calibrate_p_fake, sigmoid
+from core.pipeline import finalize_quick_from_array, process_file, _run_speech_models
+from core.config import AASIST4_THRESHOLD, AASIST4_T, SPECTRA_THRESHOLD, SPECTRA_T
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+log = logging.getLogger("voicetrace.app")
+
+manager = ModelManager()
+MAIN_LOOP: asyncio.AbstractEventLoop | None = None
+JOB_STATE: dict[str, dict[str, Any]] = {}
+JOB_EVENTS: dict[str, list[dict[str, Any]]] = {}
+WS_CONNS: dict[str, set[WebSocket]] = {}
+MIC_CONNS: set[WebSocket] = set()
+ALLOWED_EXT = {
+    ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".amr", ".ape",
+    ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".ts", ".flv", ".3gp", ".wmv", ".mpeg", ".mpg",
+}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global MAIN_LOOP
+    MAIN_LOOP = asyncio.get_running_loop()
+    JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    DEMOS_DIR.mkdir(parents=True, exist_ok=True)
+    # 后台加载权重，缩短首个任务等待时间
+    def _warm():
+        try:
+            manager.warmup(["aasist4", "spectra", "audioset", "wavlm_sv"])
+            try:
+                from core.singing import sofia_ready, _load_sofia
+                if sofia_ready():
+                    _load_sofia(manager)
+                    log.info("SOFIA-RawNet2 已预热")
+            except Exception as e:  # noqa: BLE001
+                log.warning("SOFIA warmup failed: %s", e)
+            try:
+                from core.vision import VISION_MANAGER
+                VISION_MANAGER.warmup()
+                log.info("vision warmup: %s", VISION_MANAGER.status())
+            except Exception as e:  # noqa: BLE001
+                log.warning("vision warmup failed: %s", e)
+            log.info("warmup status: %s", manager.status())
+        except Exception as e:  # noqa: BLE001
+            log.warning("warmup failed: %s", e)
+    threading.Thread(target=_warm, daemon=True, name="vt-warmup").start()
+    yield
+
+
+app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# --------------------------------------------------------------------------- #
+# 工具
+# --------------------------------------------------------------------------- #
+def _emit_threadsafe(job_id: str, event: dict[str, Any]) -> None:
+    JOB_EVENTS.setdefault(job_id, []).append(event)
+    loop = MAIN_LOOP
+    if loop is None:
+        return
+    try:
+        loop.call_soon_threadsafe(lambda: asyncio.create_task(_broadcast(job_id, event)))
+    except Exception:
+        pass
+
+
+async def _broadcast(job_id: str, event: dict[str, Any]) -> None:
+    conns = list(WS_CONNS.get(job_id, set()))
+    dead = []
+    for ws in conns:
+        try:
+            await ws.send_json(event)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        WS_CONNS.get(job_id, set()).discard(ws)
+
+
+def _ensure_playback(job_dir: Path, source: Path) -> Path:
+    out = job_dir / "playback.mp3"
+    if out.exists() and out.stat().st_size > 1000:
+        return out
+    try:
+        ff = find_ffmpeg()
+        proc = run_cmd([ff, "-y", "-v", "error", "-nostdin", "-i", str(source), "-vn", "-sn", "-dn",
+                        "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "4", str(out)], timeout=300)
+        if proc.returncode == 0 and out.exists() and out.stat().st_size > 1000:
+            return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("playback transcode failed: %s", e)
+    try:
+        if out.exists():
+            out.unlink()
+    except Exception:
+        pass
+    # 兜底：直接返回源文件（由调用方按后缀给 media type）
+    return source
+
+
+def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: int):
+    workdir = JOBS_DIR / job_id
+    state = JOB_STATE[job_id]
+    try:
+        state["status"] = "running"
+        result = process_file(
+            source, workdir, filename, mode, manager,
+            emit=lambda ev: _emit_threadsafe(job_id, ev),
+            job_id=job_id, file_size=file_size,
+        )
+        _ensure_playback(workdir, source)
+        state["status"] = "done"
+        state["result"] = result
+        state["finished_at"] = time.time()
+        _emit_threadsafe(job_id, {"type": "result", "pct": 100, "result": result})
+    except Exception as e:  # noqa: BLE001
+        log.exception("job %s failed", job_id)
+        state["status"] = "error"
+        state["error"] = f"{type(e).__name__}: {e}"
+        _emit_threadsafe(job_id, {"type": "error", "message": state["error"]})
+
+
+def _load_result_from_disk(job_id: str) -> dict[str, Any] | None:
+    p = JOBS_DIR / job_id / "result.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _summarize_job(result: dict[str, Any]) -> dict[str, Any]:
+    verdict = result.get("verdict", {})
+    sc = result.get("score", {})
+    return {
+        "id": result.get("job_id"),
+        "filename": result.get("filename"),
+        "created_at": result.get("created_at"),
+        "duration": result.get("audio", {}).get("duration"),
+        "content_type": result.get("content", {}).get("content_type"),
+        "type_label": result.get("content", {}).get("type_label"),
+        "p_ai": sc.get("p_ai"),
+        "verdict_key": verdict.get("key"),
+        "verdict_label": verdict.get("label"),
+        "verdict_tone": verdict.get("tone"),
+        "confidence": sc.get("confidence", {}).get("score"),
+        "is_video": result.get("audio", {}).get("info", {}).get("is_video", False),
+        "live": result.get("content", {}).get("live", False),
+        "has_spectrogram": bool(result.get("spectrogram_ok")),
+        "pitch_score": (result.get("pitch") or {}).get("score") if (result.get("pitch") or {}).get("available") else None,
+        "pitch_label": (result.get("pitch") or {}).get("label") if (result.get("pitch") or {}).get("available") else None,
+        "visual_p_ai": (result.get("visual") or {}).get("p_ai") if (result.get("visual") or {}).get("available") else None,
+        "visual_label": (result.get("visual") or {}).get("label") if (result.get("visual") or {}).get("available") else None,
+        "has_visual": bool((result.get("visual") or {}).get("available")),
+        "av_score": (result.get("av_sync") or {}).get("score") if (result.get("av_sync") or {}).get("applicable") else None,
+        "av_label": (result.get("av_sync") or {}).get("label") if (result.get("av_sync") or {}).get("available") else None,
+        "av_applicable": bool((result.get("av_sync") or {}).get("applicable")),
+        "av_adjusted": bool(((result.get("score") or {}).get("av_adjustment") or {}).get("applied")),
+        "p_ai_audio_only": (result.get("score") or {}).get("p_ai_audio_only"),
+    }
+
+
+def _demo_manifest() -> list[dict[str, Any]]:
+    p = DEMOS_DIR / "demos.json"
+    if not p.exists():
+        return []
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+# --------------------------------------------------------------------------- #
+# 页面与基础 API
+# --------------------------------------------------------------------------- #
+@app.get("/")
+def index():
+    f = STATIC_DIR / "index.html"
+    if not f.exists():
+        return HTMLResponse("<h1>声鉴 VoiceTrace</h1><p>前端尚未构建。</p>", status_code=200)
+    return FileResponse(str(f), media_type="text/html; charset=utf-8")
+
+
+@app.get("/favicon.ico")
+def favicon():
+    ico = STATIC_DIR / "favicon.svg"
+    if ico.exists():
+        return FileResponse(str(ico), media_type="image/svg+xml")
+    return JSONResponse({}, status_code=204)
+
+
+def _vision_status() -> dict[str, Any]:
+    try:
+        from core.vision import VISION_MANAGER
+        return VISION_MANAGER.status()
+    except Exception as e:  # noqa: BLE001
+        return {"available": False, "loaded": [], "errors": {"import": str(e)}}
+
+
+def _av_status() -> dict[str, Any]:
+    try:
+        from core import av_sync as avm
+        return {
+            "available": bool(avm.AV_MODEL_PATH.exists() and avm.AV_MP_LIBS.exists()),
+            "model": bool(avm.AV_MODEL_PATH.exists()),
+            "libs": bool(avm.AV_MP_LIBS.exists()),
+            "loaded": avm._FACE_ENGINE is not None,
+            "error": avm._FACE_ENGINE_ERROR,
+            "tracker": "MediaPipe Face Landmarker 478 pts · 15 fps",
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"available": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.get("/api/health")
+def health():
+    st = manager.status()
+    vram = manager.vram_info()
+    ff_ok = any(Path(p).exists() for p in FFMPEG_CANDIDATES)
+    return {
+        "ok": True,
+        "name": APP_NAME,
+        "version": APP_VERSION,
+        "device": st["device"],
+        "gpu": st["gpu"],
+        "vram": vram,
+        "ffmpeg": ff_ok,
+        "models": st,
+        "ready": bool(st["files_ready"].get("aasist4") and st["files_ready"].get("spectra")),
+        "vision": _vision_status(),
+        "av_sync": _av_status(),
+        "model_cards": MODEL_CARDS,
+        "server_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+@app.post("/api/warmup")
+def warmup():
+    st = manager.warmup(["aasist4", "spectra", "audioset", "wavlm_sv"])
+    try:
+        from core.singing import sofia_ready, _load_sofia
+        if sofia_ready():
+            _load_sofia(manager)
+    except Exception as e:  # noqa: BLE001
+        log.warning("SOFIA warmup failed: %s", e)
+    try:
+        from core.vision import VISION_MANAGER
+        VISION_MANAGER.warmup()
+    except Exception as e:  # noqa: BLE001
+        log.warning("vision warmup failed: %s", e)
+    return {"ok": True, "status": st}
+
+
+@app.get("/api/demos")
+def list_demos():
+    out = []
+    for d in _demo_manifest():
+        item = dict(d)
+        item["audio_url"] = f"/api/demos/{d['id']}/audio"
+        if d.get("report_id"):
+            item["report_url"] = f"/api/jobs/{d['report_id']}/result"
+        out.append(item)
+    return {"demos": out}
+
+
+@app.get("/api/demos/{demo_id}/audio")
+def demo_audio(demo_id: str):
+    if not re.fullmatch(r"[a-zA-Z0-9_\-]+", demo_id):
+        raise HTTPException(400, "invalid demo id")
+    for ext in (".mp3", ".wav", ".m4a"):
+        p = DEMOS_DIR / f"{demo_id}{ext}"
+        if p.exists():
+            mt = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}[ext]
+            return FileResponse(str(p), media_type=mt, filename=p.name)
+    raise HTTPException(404, "demo audio not found")
+
+
+# --------------------------------------------------------------------------- #
+# 上传与任务
+# --------------------------------------------------------------------------- #
+@app.post("/api/jobs")
+async def create_job(file: UploadFile = File(...), mode: str = Form("auto")):
+    mode = mode if mode in ("auto", "speech", "song") else "auto"
+    filename = file.filename or "upload.bin"
+    ext = Path(filename).suffix.lower()
+    if ext and ext not in ALLOWED_EXT:
+        # 不直接按后缀拒绝：容器可能没有扩展名；只对明显不支持的提示
+        log.info("unusual extension: %s", ext)
+    job_id = uuid.uuid4().hex[:12]
+    workdir = JOBS_DIR / job_id
+    workdir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r"[^\w\u4e00-\u9fff.\-]+", "_", Path(filename).name)[-80:] or "upload.bin"
+    source = workdir / ("source" + (ext if re.fullmatch(r"\.[a-z0-9]{1,6}", ext) else ".bin"))
+    total = 0
+    try:
+        with open(source, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024 * 2)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 600 * 1024 * 1024:
+                    raise HTTPException(413, "文件超过 600 MB 上限")
+                f.write(chunk)
+    except HTTPException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    except Exception as e:  # noqa: BLE001
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(500, f"保存上传文件失败：{e}")
+    if total == 0:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(400, "空文件")
+    state = {
+        "id": job_id, "status": "queued", "filename": safe_name, "original_filename": filename,
+        "file_size": total, "mode": mode, "created_at": time.time(), "workdir": str(workdir),
+        "source": str(source),
+    }
+    JOB_STATE[job_id] = state
+    JOB_EVENTS[job_id] = []
+    t = threading.Thread(target=_job_thread, args=(job_id, source, safe_name, mode, total), daemon=True, name=f"job-{job_id}")
+    t.start()
+    return {"job_id": job_id, "status": "queued", "filename": safe_name, "mode": mode, "file_size": total}
+
+
+@app.get("/api/jobs")
+def list_jobs(limit: int = 30):
+    items = []
+    if JOBS_DIR.exists():
+        for p in JOBS_DIR.iterdir():
+            if not p.is_dir():
+                continue
+            rp = p / "result.json"
+            if not rp.exists():
+                continue
+            try:
+                r = json.loads(rp.read_text(encoding="utf-8"))
+                items.append(_summarize_job(r))
+            except Exception:
+                continue
+    items.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return {"jobs": items[: max(1, min(limit, 100))]}
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    state = JOB_STATE.get(job_id)
+    if state:
+        return {
+            "id": job_id, "status": state["status"], "filename": state.get("filename"),
+            "file_size": state.get("file_size"), "mode": state.get("mode"),
+            "error": state.get("error"), "events": JOB_EVENTS.get(job_id, []),
+            "result": state.get("result"),
+        }
+    result = _load_result_from_disk(job_id)
+    if result:
+        return {"id": job_id, "status": "done", "filename": result.get("filename"), "events": [], "result": result}
+    raise HTTPException(404, "任务不存在")
+
+
+@app.get("/api/jobs/{job_id}/result")
+def job_result(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    state = JOB_STATE.get(job_id)
+    if state and state.get("result"):
+        return state["result"]
+    r = _load_result_from_disk(job_id)
+    if not r:
+        raise HTTPException(404, "结果尚未生成")
+    return r
+
+
+@app.get("/api/jobs/{job_id}/audio")
+def job_audio(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    workdir = JOBS_DIR / job_id
+    pb = workdir / "playback.mp3"
+    if pb.exists() and pb.stat().st_size > 1000:
+        return FileResponse(str(pb), media_type="audio/mpeg")
+    # 尝试现转码
+    srcs = list(workdir.glob("source.*"))
+    if not srcs:
+        raise HTTPException(404, "源文件不存在")
+    out = _ensure_playback(workdir, srcs[0])
+    if out.suffix.lower() == ".mp3" and out.exists():
+        return FileResponse(str(out), media_type="audio/mpeg")
+    return FileResponse(str(out), media_type="application/octet-stream")
+
+
+@app.get("/api/jobs/{job_id}/spectrogram.png")
+def job_spectrogram(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    p = JOBS_DIR / job_id / "spectrogram.png"
+    if not p.exists():
+        raise HTTPException(404, "频谱图不存在")
+    return FileResponse(str(p), media_type="image/png")
+
+
+@app.get("/api/jobs/{job_id}/visual_contact.png")
+def job_visual_contact(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    p = JOBS_DIR / job_id / "visual_contact.png"
+    if not p.exists():
+        raise HTTPException(404, "画面联系表不存在")
+    return FileResponse(str(p), media_type="image/png")
+
+
+@app.get("/api/jobs/{job_id}/av_sync.png")
+def job_av_sync(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    p = JOBS_DIR / job_id / "av_sync.png"
+    if not p.exists():
+        raise HTTPException(404, "声画一致性图不存在")
+    return FileResponse(str(p), media_type="image/png")
+
+
+@app.get("/api/jobs/{job_id}/report.html")
+def job_report_html(job_id: str):
+    """服务端渲染的独立取证报告（用于打印/保存 PDF 或离线归档）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    state = JOB_STATE.get(job_id)
+    r = state.get("result") if state else None
+    r = r or _load_result_from_disk(job_id)
+    if not r:
+        raise HTTPException(404, "结果不存在")
+    html = _render_report_html(r, job_id)
+    return HTMLResponse(html, headers={"Content-Disposition": f'inline; filename="voicetrace-report-{job_id}.html"'})
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    p = JOBS_DIR / job_id
+    if p.exists():
+        shutil.rmtree(p, ignore_errors=True)
+    JOB_STATE.pop(job_id, None)
+    JOB_EVENTS.pop(job_id, None)
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# WebSocket：文件任务实时进度
+# --------------------------------------------------------------------------- #
+@app.websocket("/ws/jobs/{job_id}")
+async def ws_job(ws: WebSocket, job_id: str):
+    await ws.accept()
+    WS_CONNS.setdefault(job_id, set()).add(ws)
+    try:
+        snapshot = list(JOB_EVENTS.get(job_id, []))
+        state = JOB_STATE.get(job_id)
+        status = state.get("status") if state else ("done" if (JOBS_DIR / job_id / "result.json").exists() else "unknown")
+        await ws.send_json({"type": "snapshot", "status": status, "events": snapshot})
+        if state and state.get("result"):
+            await ws.send_json({"type": "result", "result": state["result"]})
+        elif status == "unknown":
+            r = _load_result_from_disk(job_id)
+            if r:
+                await ws.send_json({"type": "result", "result": r})
+        while True:
+            msg = await ws.receive_text()
+            if msg == "ping":
+                await ws.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.debug("ws_job closed: %s", e)
+    finally:
+        WS_CONNS.get(job_id, set()).discard(ws)
+
+
+# --------------------------------------------------------------------------- #
+# WebSocket：麦克风实时检测
+# --------------------------------------------------------------------------- #
+def _score_live_window(window: np.ndarray) -> dict[str, Any]:
+    """对单个 4.04 s 窗口做双旗舰模型推理，返回实时融合结果（供麦克风使用）。"""
+    starts = [0]
+    outs, errors = _run_speech_models(manager, window, starts, lambda e: None, 0, 100, enable_sofia=False, content_type="speech")
+    weights = {"aasist4": 0.72, "spectra": 0.28}
+    active = [k for k in weights if k in outs]
+    wsum = sum(weights[k] for k in active) or 1.0
+    L = 0.0
+    for k in active:
+        p = min(max(float(outs[k]["window_p"][0]), 1e-4), 1 - 1e-4)
+        L += (weights[k] / wsum) * float(np.log(p / (1 - p)))
+    p_ai = sigmoid(L)
+    return {
+        "p_ai": round(p_ai * 100, 2),
+        "models": {k: round(float(outs[k]["window_p"][0]) * 100, 2) for k in active},
+        "errors": errors,
+    }
+
+
+@app.websocket("/ws/mic")
+async def ws_mic(ws: WebSocket):
+    await ws.accept()
+    MIC_CONNS.add(ws)
+    rolling = np.zeros(0, dtype=np.float32)
+    chunks: list[np.ndarray] = []
+    total_samples = 0
+    samples_since_score = 0
+    scored = 0
+    window_events: list[dict[str, Any]] = []
+    try:
+        await ws.send_json({"type": "mic_ready", "sample_rate": SR, "window_seconds": WIN_SAMPLES / SR, "hop_seconds": 2.0})
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                raw = msg["bytes"]
+                if len(raw) < 4:
+                    continue
+                # 容错：只取 4 字节对齐部分
+                raw = raw[: len(raw) // 4 * 4]
+                x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+                if not np.isfinite(x).all():
+                    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+                x = np.clip(x, -2.0, 2.0)
+                chunks.append(x.copy())
+                total_samples += len(x)
+                rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
+                samples_since_score += len(x)
+                if len(rolling) >= WIN_SAMPLES and (scored == 0 or samples_since_score >= int(2.0 * SR)):
+                    window = rolling[-WIN_SAMPLES:].copy()
+                    if scored == 0 and len(rolling) > WIN_SAMPLES:
+                        window = rolling[:WIN_SAMPLES].copy()
+                    t0 = time.time()
+                    try:
+                        res = await asyncio.to_thread(_score_live_window, window)
+                    except Exception as e:  # noqa: BLE001
+                        await ws.send_json({"type": "mic_error", "message": f"实时推理失败：{e}"})
+                        res = None
+                    if res is not None:
+                        start_t = (total_samples - len(window)) / SR if scored else 0.0
+                        end_t = start_t + WIN_SAMPLES / SR
+                        ev = {
+                            "index": scored, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
+                            "p_ai": res["p_ai"], "models": res["models"],
+                            "latency_ms": round((time.time() - t0) * 1000),
+                        }
+                        window_events.append(ev)
+                        scored += 1
+                        await ws.send_json({"type": "mic_window", **ev})
+                    samples_since_score = 0
+                    rolling = rolling[-WIN_SAMPLES:].copy()
+                # 防止客户端发来超长会话；超过 15 分钟后自动停止
+                if total_samples > 15 * 60 * SR:
+                    await ws.send_json({"type": "mic_error", "message": "单次实时检测最长 15 分钟，请停止并开始新会话"})
+            elif msg.get("text"):
+                try:
+                    cmd = json.loads(msg["text"])
+                except Exception:
+                    cmd = {"type": msg["text"]}
+                typ = cmd.get("type")
+                if typ == "ping":
+                    await ws.send_json({"type": "pong"})
+                elif typ == "reset":
+                    rolling = np.zeros(0, dtype=np.float32)
+                    chunks = []
+                    total_samples = 0
+                    samples_since_score = 0
+                    scored = 0
+                    window_events = []
+                    await ws.send_json({"type": "mic_reset"})
+                elif typ == "stop":
+                    if not chunks:
+                        await ws.send_json({"type": "mic_error", "message": "还没有收到麦克风音频"})
+                        continue
+                    full = np.concatenate(chunks)
+                    chunks = [full]
+                    if len(full) < int(4.05 * SR):
+                        await ws.send_json({"type": "mic_error", "message": "录音不足 4.1 秒，至少需要一个完整分析窗口"})
+                        continue
+                    await ws.send_json({"type": "mic_finalizing", "message": "正在生成完整取证报告…", "duration": round(len(full) / SR, 2)})
+                    job_id = uuid.uuid4().hex[:12]
+                    workdir = JOBS_DIR / job_id
+                    try:
+                        result = await asyncio.to_thread(
+                            finalize_quick_from_array, full, manager, job_id, "麦克风实时录音.wav", "speech", lambda e: None, workdir
+                        )
+                        write_wav(workdir / "source.wav", full, SR)
+                        _ensure_playback(workdir, workdir / "source.wav")
+                        JOB_STATE[job_id] = {"id": job_id, "status": "done", "filename": "麦克风实时录音.wav", "file_size": len(full) * 4, "mode": "speech", "created_at": time.time(), "result": result}
+                        JOB_EVENTS[job_id] = []
+                        await ws.send_json({"type": "mic_result", "job_id": job_id, "result": result, "window_events": window_events})
+                    except Exception as e:  # noqa: BLE001
+                        log.exception("mic finalize failed")
+                        await ws.send_json({"type": "mic_error", "message": f"生成报告失败：{e}"})
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("ws_mic error: %s", e)
+    finally:
+        MIC_CONNS.discard(ws)
+
+
+# --------------------------------------------------------------------------- #
+# 独立报告 HTML
+# --------------------------------------------------------------------------- #
+def _esc(s: Any) -> str:
+    import html
+    return html.escape(str(s if s is not None else ""))
+
+
+def _render_report_html(r: dict[str, Any], job_id: str) -> str:
+    v = r.get("verdict", {})
+    sc = r.get("score", {})
+    ex = r.get("explanations", {})
+    models = r.get("models", [])
+    dims = r.get("dimensions", [])
+    info = r.get("audio", {}).get("info", {})
+    p = sc.get("p_ai")
+    tone = v.get("tone", "neutral")
+    color = {"ai": "#ff5c5c", "ai_soft": "#ff9f43", "real": "#22d3a6", "real_soft": "#4fd1c5", "neutral": "#e8b84b"}.get(tone, "#e8b84b")
+    spec_url = f"/api/jobs/{job_id}/spectrogram.png" if r.get("spectrogram_ok") else ""
+    rows_models = "".join(
+        f"<tr><td><b>{_esc(m['name'])}</b><br><span class='muted'>{_esc(m.get('role_label',''))}</span></td>"
+        f"<td class='mono'>{_esc(m.get('p_fake_pct'))}%</td><td class='mono'>{_esc(m.get('score_mean'))}</td>"
+        f"<td class='mono'>{_esc(m.get('threshold')) if m.get('threshold') is not None else 'softmax'}</td>"
+        f"<td>{'AI' if m.get('p_fake_pct',0)>=50 else '真实'}</td><td class='mono'>{_esc(m.get('seconds'))} s</td></tr>"
+        for m in models
+    )
+    # ---- 歌曲双视角交叉取证 ----
+    dv = r.get("dual_view") or {}
+    dual_view_html = ""
+    if dv.get("applicable"):
+        dv_views = dv.get("views") or {}
+        dv_rows = ""
+        for vkey in ("vocals", "mix"):
+            vw = dv_views.get(vkey) or {}
+            mdet = " · ".join(
+                f"{_esc((MODEL_CARDS.get(k) or {}).get('name', k))} {_esc(m.get('p_fake_pct'))}%"
+                f"（{_esc(m.get('windows_above_half'))}/{_esc(m.get('n_windows'))} 窗 ≥50%）"
+                for k, m in (vw.get("models") or {}).items()
+            )
+            dv_rows += (
+                f"<tr><td><b>{_esc(vw.get('label') or vkey)}</b></td>"
+                f"<td class='mono'>{_esc(vw.get('fused_p_ai_pct'))}%</td><td>{mdet}</td></tr>"
+            )
+        dv_mode = dv.get("mode") or ("envelope" if dv.get("gate_passed") else "legacy")
+        if dv_mode == "envelope":
+            dv_state = "已启用逐模型 logit 包络合并（证据上界估计）"
+        elif dv_mode == "single-view-consensus":
+            dv_state = "未过门槛，但人声轨 AASIST4/Spectra 双骨干一致，保留人声轨单视角判定"
+        elif dv_mode == "conflict-consensus":
+            dv_state = "未过门槛，双视角冲突：按原始混音 65% / 分离人声 35% 保守折中，不做单视角定罪"
+        else:
+            dv_state = "未同时达到门槛，本次仍以分离人声轨主判"
+        dual_view_html = (
+            "<div class='card' style='border-left:4px solid #4f9cff'>"
+            "<b>歌曲双视角交叉取证（原始混音 vs 分离人声）</b>"
+            f"<p>{_esc(dv.get('note'))}</p>"
+            f"<table><tr><th>视角</th><th>视角融合 P(AI)</th><th>逐模型 P(AI)</th></tr>{dv_rows}</table>"
+            f"<p class='muted'>门槛：两个视角自身融合均 ≥{_esc(dv.get('gate_threshold_pct'))}% 才启用包络合并；当前状态：{dv_state}。"
+            f"当前权重：{_esc(json.dumps(dv.get('weights') or {}, ensure_ascii=False))}。"
+            "包络合并只放大「两个视角互相印证」的 AI 证据；双视角冲突时按混音 0.65 / 人声 0.35 保守折中，避免把 Demucs 分离伪影当成 AI 证据。</p></div>"
+        )
+    rows_dims = "".join(
+        f"<tr><td><b>{_esc(d['name'])}</b></td><td>{_esc(d.get('headline',''))}<br><span class='muted'>{_esc(d.get('summary',''))}</span>"
+        + (f"<div class='metrics'>{''.join(f'<span><i>{_esc(x['label'])}</i> {_esc(x['value'])}</span>' for x in d.get('metrics', [])[:7])}</div>" if d.get('metrics') else "")
+        + f"</td><td class='mono'>{_esc(d.get('ai_score') if d.get('ai_score') is not None else '—')}</td></tr>"
+        for d in dims
+    )
+    reasons_ai = "".join(f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}</li>" for x in ex.get("for_ai", []))
+    reasons_real = "".join(f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}</li>" for x in ex.get("for_real", []))
+    limits = "".join(f"<li>{_esc(x)}</li>" for x in ex.get("limitations", []))
+    timeline = r.get("timeline") or []
+    rows_windows = "".join(
+        f"<tr><td class='mono'>{i + 1:02d}</td><td class='mono'>{_esc(w.get('start'))}–{_esc(w.get('end'))} s</td>"
+        f"<td class='mono'>{_esc(w.get('p_ai'))}%</td><td class='mono'>{_esc(w.get('fused_logit'))}</td>"
+        + "".join(f"<td class='mono'>{_esc((w.get('models') or {}).get(m.get('key'), '—'))}%</td>" for m in models)
+        + f"<td>{'高度可疑' if w.get('flag') == 'suspicious' else ('倾向真实' if w.get('flag') == 'low' else '混合')}</td></tr>"
+        for i, w in enumerate(timeline)
+    )
+    model_heads = "".join(f"<th>{_esc(m.get('name'))}</th>" for m in models)
+    conf = sc.get("confidence") or {}
+    parts = conf.get("parts") or {}
+    conf_line = ""
+    if parts:
+        pen_txt = "".join(f"；{p.get('label')}: {p.get('delta'):+.0f}" for p in parts.get("penalties", []))
+        conf_line = (
+            f"<div class='muted' style='margin-top:4px'>置信度拆解：基础 {_esc(parts.get('base_pts'))} + 一致度 {_esc(parts.get('agreement_pts'))}"
+            f" + 判决边际 {_esc(parts.get('margin_pts'))} + 素材质量 {_esc(parts.get('quality_pts'))}{_esc(pen_txt)}"
+            f" = {_esc(parts.get('unclipped'))} → 裁剪后 {_esc(parts.get('clipped'))}</div>"
+        )
+    unc = sc.get("uncertainty") or {}
+    sens = sc.get("sensitivity") or []
+    trace_line = ""
+    if unc.get("n_windows") or sens:
+        bits = []
+        if unc.get("n_windows"):
+            bits.append(
+                f"窗口 logit 均值 {unc.get('mean_logit'):+.3f}，窗口间标准差 {unc.get('std_logit')}，描述性正态波动带 "
+                f"{unc.get('band_low_pct')}%–{unc.get('band_high_pct')}%（重叠窗不独立，非严格置信区间）"
+            )
+        if sens:
+            bits.append("留一模型敏感度：" + "；".join(f"去掉 {s.get('name')} 后 {s.get('p_ai_pct')}%" for s in sens))
+        trace_line = "<div class='muted' style='margin-top:4px'>" + _esc("；".join(bits)) + "</div>"
+    report_keys: list[str] = []
+    for k in [m.get("key") for m in r.get("models", [])] + ["audioset", "wavlm_sv"] + (["sofia"] if r.get("content", {}).get("sofia_available") else []):
+        if k and k in MODEL_CARDS and k not in report_keys and MODEL_CARDS[k].get("role") != "rejected":
+            report_keys.append(k)
+    model_notes = "".join(
+        f"<p><b>{_esc(c.get('name'))}</b>（{_esc(c.get('release'))}，{_esc(c.get('params'))}）：{_esc(c.get('backbone'))}；{_esc(c.get('benchmark'))}；许可：{_esc(c.get('license'))}。</p>"
+        for k in report_keys
+        for c in [MODEL_CARDS[k]]
+    )
+    # ---- 修音检测章节 ----
+    pitch = r.get("pitch") or {}
+    pitch_html = ""
+    if pitch.get("available") and pitch.get("score") is not None:
+        pscore = float(pitch.get("score") or 0)
+        pconf = pitch.get("confidence") or {}
+        pex = pitch.get("explanation") or {}
+        pcolor = "#ff6b6b" if pscore >= 70 else ("#22d3a6" if pscore < 30 else "#e8b84b")
+        pcomps = "".join(
+            "<div style='margin-bottom:8px'><div style='display:flex;justify-content:space-between;font-size:12.5px'>"
+            f"<b>{_esc(c.get('name'))}</b><span class='mono'>{_esc(c.get('score'))} / {_esc(c.get('max'))}</span></div>"
+            "<div class='bar'><i style='width:"
+            f"{max(0.0, min(100.0, float(c.get('score') or 0) / max(1.0, float(c.get('max') or 100)) * 100)):.0f}%'></i></div>"
+            f"<div class='muted'>{_esc(c.get('detail'))}</div></div>"
+            for c in pitch.get("components", [])
+        )
+        pmetrics = "".join(
+            f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
+            for m in pitch.get("metrics_cards", [])
+        )
+        snaps = pitch.get("snap_events") or []
+        psnap = "".join(
+            f"<tr><td class='mono'>{i+1:02d}</td><td class='mono'>{_esc(e.get('time'))} s</td>"
+            f"<td class='mono'>{_esc(e.get('from_midi'))} → {_esc(e.get('to_midi'))}</td>"
+            f"<td class='mono'>{_esc(e.get('from_hz'))} → {_esc(e.get('to_hz'))} Hz</td>"
+            f"<td class='mono'>{_esc(e.get('jump_cents'))} 音分</td><td class='mono'>{_esc(e.get('transition_ms'))} ms</td>"
+            f"<td>{'落回半音附近' if e.get('near_semitone') else '偏离半音'}</td></tr>"
+            for i, e in enumerate(snaps)
+        )
+        psnap_table = (
+            "<table><tr><th>#</th><th>时间</th><th>MIDI 音高</th><th>频率</th><th>跃迁幅度</th><th>过渡时长</th><th>落点</th></tr>"
+            f"{psnap}</table>" if psnap else "<p class='muted'>未检出满足条件的阶梯瞬跳事件。</p>"
+        )
+        p_for = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in pex.get("for_corrected", []))
+        p_against = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in pex.get("against", []))
+        hist = pitch.get("histogram") or {}
+        hc, hv = hist.get("centers") or [], hist.get("counts_pct") or []
+        hist_txt = "；".join(
+            f"{float(hc[i]):+.1f} 音分 {float(hv[i]):.1f}%"
+            for i in range(min(len(hc), len(hv))) if float(hv[i]) >= 2.0
+        )[:400]
+        pitch_html = (
+            f"<h2>修音（音高校正）痕迹检测</h2>"
+            f"<div class='card' style='border-left:4px solid {pcolor}'>"
+            f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
+            f"<div><span class='muted'>修音痕迹指数</span><div class='score-sm' style='color:{pcolor}'>{pscore:.1f} <span style='font-size:14px' class='muted'>/ 100</span></div></div>"
+            f"<div><span class='tag'>结论：{_esc(pitch.get('label'))}</span><span class='tag'>置信度 {_esc(pconf.get('score'))} / 100（{_esc(pconf.get('label'))}）</span>"
+            f"<span class='tag'>{'基于分离人声轨' if pitch.get('source') == 'vocals' else '基于混音音轨'}</span><span class='tag'>{_esc(pitch.get('tracker') or '')}</span></div></div>"
+            f"<div class='bar' style='height:10px;margin:10px 0'><i style='width:{pscore:.0f}%;background:{pcolor}'></i></div>"
+            f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(pitch.get('headline'))}</div><div>{_esc(pitch.get('summary'))}</div></div>"
+            f"<div class='grid2'><div class='card'><b>评分拆解（各自独立 0–满分）</b>{pcomps}</div>"
+            f"<div class='card'><b>实测指标</b><table>{pmetrics}</table></div></div>"
+            f"<div class='card'><b>阶梯瞬跳事件表（≤55 ms 完成 15%→85% 音高跃迁）</b>{psnap_table}</div>"
+            f"<p class='muted'>半音残差分布（占比 ≥2% 的区间）：{_esc(hist_txt or '无分布数据')}</p>"
+            f"<div class='ev'><div class='box'><b>支持「经过修音」的证据</b><ul>{p_for or '<li>无</li>'}</ul></div>"
+            f"<div class='box'><b>支持「自然演唱 / 未硬修音」的反证</b><ul>{p_against or '<li>无</li>'}</ul></div></div>"
+            f"<p class='muted'>修音检测基于 F0 轨迹（CREPE）的启发式信号取证，尚未在版权标注修音数据集评测；{'；'.join(pex.get('caveats', []))}</p>"
+        )
+
+    # ---- 视频画面 AI 检测章节 ----
+    visual = r.get("visual") or {}
+    visual_html = ""
+    if visual.get("available"):
+        vp = float(visual.get("p_ai") or 0)
+        vconf = visual.get("confidence") or {}
+        vex = visual.get("explanations") or {}
+        vcolor = "#ff6b6b" if vp >= 65 else ("#22d3a6" if vp <= 35 else "#e8b84b")
+        vcomps = "".join(
+            "<div style='margin-bottom:8px'><div style='display:flex;justify-content:space-between;font-size:12.5px'>"
+            f"<b>{_esc(c.get('name'))}</b><span class='mono'>{_esc(c.get('score'))} / {_esc(c.get('max'))}</span></div>"
+            "<div class='bar'><i style='width:"
+            f"{max(0.0, min(100.0, float(c.get('score') or 0) / max(1.0, float(c.get('max') or 100)) * 100)):.0f}%'></i></div>"
+            f"<div class='muted'>{_esc(c.get('detail'))}</div></div>"
+            for c in visual.get("components", [])
+        )
+        vmodels = "".join(
+            f"<tr><td><b>{_esc(m.get('name'))}</b><br><span class='muted'>{_esc(m.get('org',''))} · {_esc(m.get('license',''))} · 权重 {_esc(m.get('weight'))}</span></td>"
+            f"<td>{_esc(m.get('role_label') or m.get('role') or '')}</td>"
+            f"<td class='mono'>{(_esc(m.get('p_ai')) + '%') if (m.get('available') and m.get('p_ai') is not None) else '不可用'}</td>"
+            f"<td class='muted'>{_esc(m.get('benchmark',''))}<br>{_esc(m.get('note',''))}</td></tr>"
+            for m in visual.get("models", [])
+        )
+        vframes = "".join(
+            f"<tr><td class='mono'>{int(f.get('index') or 0):02d}</td><td class='mono'>{_esc(f.get('time'))} s</td>"
+            f"<td class='mono'>{_esc(f.get('p_ai'))}%</td><td class='mono'>{(_esc(f.get('smaug')) + '%') if f.get('smaug') is not None else '—'}</td>"
+            f"<td class='mono'>{(_esc(f.get('community_forensics')) + '%') if f.get('community_forensics') is not None else '—'}</td>"
+            f"<td class='mono'>{(_esc(f.get('p_face_ai')) + '%') if f.get('p_face_ai') is not None else ('—' if f.get('has_face') else '未检出人脸')}</td>"
+            f"<td>{'≥50%' if f.get('flag') == 'suspicious' else '&lt;50%'}</td></tr>"
+            for f in visual.get("frames", [])
+        )
+        vmetrics = "".join(
+            f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
+            for m in visual.get("metrics_cards", [])
+        )
+        v_for = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in vex.get("for_ai", []))
+        v_against = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in vex.get("against_ai", []))
+        v_hints = "".join(f"<li>{_esc(x)}</li>" for x in visual.get("metadata_hints", []))
+        v_cav = "".join(f"<li>{_esc(x)}</li>" for x in vex.get("caveats", []))
+        contact_html = ""
+        if visual.get("contact_url"):
+            cp = JOBS_DIR / job_id / "visual_contact.png"
+            if cp.exists():
+                try:
+                    b64 = base64.b64encode(cp.read_bytes()).decode("ascii")
+                    contact_html = (
+                        "<div class='card'><b>采样帧联系表（时间 · 概率 · 人脸框）</b>"
+                        f"<img src='data:image/png;base64,{b64}' style='width:100%;border-radius:10px;margin-top:8px;border:1px solid #1e2c3b'>"
+                        "<p class='muted'>每格左上为帧号与时间，右上为融合 P(AI) 与判定；橙色框为 Haar 检出的最大人脸（外扩 30% 后送入 Smaug 复核）。</p></div>"
+                    )
+                except Exception:  # noqa: BLE001
+                    contact_html = ""
+        visual_html = (
+            f"<h2>视频画面 AI 检测（逐帧视觉取证）</h2>"
+            f"<div class='card' style='border-left:4px solid {vcolor}'>"
+            f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
+            f"<div><span class='muted'>画面 AI 概率</span><div class='score-sm' style='color:{vcolor}'>{vp:.1f}%</div></div>"
+            f"<div><span class='tag'>结论：{_esc(visual.get('label'))}</span><span class='tag'>置信度 {_esc(vconf.get('score'))} / 100（{_esc(vconf.get('label'))}）</span>"
+            f"<span class='tag'>模型：Smaug 0.80 + CommunityForensics 0.20</span><span class='tag'>耗时 {_esc(visual.get('elapsed_seconds'))} s</span></div></div>"
+            f"<div class='bar' style='height:10px;margin:10px 0'><i style='width:{max(0.0, min(100.0, vp)):.0f}%;background:{vcolor}'></i></div>"
+            f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(visual.get('headline'))}</div><div>{_esc(visual.get('summary'))}</div></div>"
+            f"<div class='grid2'><div class='card'><b>评分拆解（各自独立 0–100，不求和）</b>{vcomps}</div>"
+            f"<div class='card'><b>核心指标</b><table>{vmetrics}</table></div></div>"
+            f"<div class='card'><b>模型阵容与实测备注</b><table><tr><th>模型</th><th>角色</th><th>AI 概率</th><th>依据与本机实测</th></tr>{vmodels}</table></div>"
+            f"<div class='card'><b>逐帧明细表（{len(visual.get('frames') or [])} 帧）</b><table><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸区域 P(AI)</th><th>判定</th></tr>{vframes}</table></div>"
+            f"{contact_html}"
+            f"<div class='ev'><div class='box'><b>支持「画面疑似 AI」的证据</b><ul>{v_for or '<li>无</li>'}</ul></div>"
+            f"<div class='box'><b>支持「真实画面」的反证</b><ul>{v_against or '<li>无</li>'}</ul></div></div>"
+            + (f"<div class='card'><b>容器元数据线索（仅旁证，不计分）</b><ul>{v_hints}</ul></div>" if v_hints else "")
+            + f"<div class='card'><b>画面检测局限与复核建议</b><ul>{v_cav}</ul></div>"
+        )
+
+    # ---- 声画跨模态一致性章节 ----
+    av = r.get("av_sync") or {}
+    av_html = ""
+    if av.get("available"):
+        av_ex = av.get("explanations") or {}
+        if av.get("applicable"):
+            asc = float(av.get("score") or 0)
+            aconf = av.get("confidence") or {}
+            afus = av.get("fusion") or {}
+            acolor = "#ff6b6b" if asc >= 56 else ("#22d3a6" if asc <= 44 else "#e8b84b")
+            acomps = ""
+            for c in av.get("components") or []:
+                csc = float(c.get("score") or 0)
+                acomps += (
+                    "<div style='margin-bottom:8px'><div style='display:flex;justify-content:space-between;font-size:12.5px'>"
+                    f"<b>{_esc(c.get('name'))}（权重 {float(c.get('weight') or 0) * 100:.0f}%）</b>"
+                    f"<span class='mono'>{_esc(c.get('score'))} / 100 不一致</span></div>"
+                    f"<div class='bar'><i style='width:{max(0.0, min(100.0, csc)):.0f}%'></i></div>"
+                    f"<div class='muted'><b>{_esc(c.get('headline'))}</b>　{_esc(c.get('detail'))}</div></div>"
+                )
+            ametrics = "".join(
+                f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
+                for m in av.get("metrics_cards", [])
+            )
+            a_for = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in av_ex.get("for_ai", []))
+            a_against = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in av_ex.get("for_real", []))
+            a_cav = "".join(f"<li>{_esc(x)}</li>" for x in av_ex.get("caveats", []))
+            if afus.get("applied"):
+                delta_pct = float(afus.get("p_after_av_pct") or 0) - float(afus.get("p_audio_only_pct") or 0)
+                afus_line = (
+                    f"综合 AI 概率由音频原分 {_esc(afus.get('p_audio_only_pct'))}% 经声画证据保守调整 "
+                    f"{delta_pct:+.1f} 个百分点（logit {float(afus.get('logit_delta') or 0):+.3f}）→ {_esc(afus.get('p_after_av_pct'))}%"
+                )
+            else:
+                afus_line = (
+                    f"声画证据未调整综合分（音频原分 {_esc(afus.get('p_audio_only_pct'))}%；声画指数需偏离 50 超过 6 分且置信度 ≥45 才触发，上限 ±0.40 logit）"
+                )
+            breath_events = (av.get("breath") or {}).get("events") or []
+            breath_rows = "".join(
+                f"<tr><td class='mono'>{i+1:02d}</td><td class='mono'>{_esc(e.get('time'))} s</td><td class='mono'>{_esc(e.get('duration'))} s</td>"
+                f"<td class='mono'>{_esc(e.get('mean_db'))} dB</td><td class='mono'>{_esc(e.get('flatness'))}</td><td class='mono'>{_esc(e.get('centroid_hz'))} Hz</td></tr>"
+                for i, e in enumerate(breath_events)
+            )
+            breath_table = (
+                "<table><tr><th>#</th><th>时间</th><th>持续</th><th>平均能量</th><th>谱平坦度</th><th>谱质心</th></tr>"
+                f"{breath_rows}</table>" if breath_rows else "<p class='muted'>未检出满足条件的气口事件。</p>"
+            )
+            aq = av.get("quality") or {}
+            am = av.get("metrics") or {}
+            plot_html = ""
+            pp = JOBS_DIR / job_id / "av_sync.png"
+            if pp.exists():
+                try:
+                    ab64 = base64.b64encode(pp.read_bytes()).decode("ascii")
+                    plot_html = (
+                        "<div class='card'><b>声画对齐三联图（本次视频逐帧计算）</b>"
+                        f"<img src='data:image/png;base64,{ab64}' style='width:100%;border-radius:10px;margin-top:8px;border:1px solid #1e2c3b'>"
+                        "<p class='muted'>上：口型开合（标准化）与人声能量；中：浊音帧 F1 与口型开合散点；下：F0（MIDI）与眉眼动作。全部来自本次分析，非示意图。</p></div>"
+                    )
+                except Exception:  # noqa: BLE001
+                    plot_html = ""
+            av_html = (
+                f"<h2>声画跨模态一致性（口型 / 元音 / 表情 vs 声音）</h2>"
+                f"<div class='card' style='border-left:4px solid {acolor}'>"
+                f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
+                f"<div><span class='muted'>声画不一致指数</span><div class='score-sm' style='color:{acolor}'>{asc:.0f} <span style='font-size:14px' class='muted'>/ 100</span></div></div>"
+                f"<div><span class='tag'>结论：{_esc(av.get('label'))}</span><span class='tag'>置信度 {_esc(aconf.get('score'))} / 100（{_esc(aconf.get('label'))}）</span>"
+                f"<span class='tag'>{'声学基于分离人声轨' if am.get('audio_source') == 'vocals' else '声学基于原始混音'}</span>"
+                f"<span class='tag'>人脸 {_esc(aq.get('face_frames'))}/{_esc(aq.get('sampled_frames'))} 帧（{float(aq.get('face_coverage') or 0) * 100:.0f}%）</span></div></div>"
+                f"<div class='bar' style='height:10px;margin:10px 0'><i style='width:{asc:.0f}%;background:{acolor}'></i></div>"
+                f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(av.get('headline'))}</div><div>{_esc(av.get('summary'))}</div>"
+                f"<div class='muted' style='margin-top:6px'>{afus_line}</div></div>"
+                f"<div class='grid2'><div class='card'><b>四项评分拆解（0–100，100=声画明显脱节）</b>{acomps}</div>"
+                f"<div class='card'><b>核心指标</b><table>{ametrics}</table></div></div>"
+                f"{plot_html}"
+                f"<div class='ev'><div class='box'><b>支持「声画不一致 / 疑似对口型或配音」的旁证</b><ul>{a_for or '<li>无</li>'}</ul></div>"
+                f"<div class='box'><b>支持「声音驱动口型与表情」的反证</b><ul>{a_against or '<li>无</li>'}</ul></div></div>"
+                f"<div class='card'><b>呼吸气口与现场旁证（仅描述，不计分）</b>"
+                f"<p class='muted'>检出 {_esc((av.get('breath') or {}).get('count'))} 次疑似气口（{_esc((av.get('breath') or {}).get('per_min'))} 次/分钟）。{_esc((av.get('breath') or {}).get('note'))}"
+                f" 噪声底 {_esc(am.get('rms_noise_floor_db'))} dB · 人声动态范围 {_esc(am.get('rms_dynamic_range_db'))} dB · 浊音占比 {float(am.get('voiced_ratio') or 0) * 100:.0f}% · 头部相对速度中位 {_esc(am.get('head_motion_rel'))}/s · 口型动作能量 {_esc(am.get('mouth_motion_energy'))} vs 上半脸 {_esc(am.get('upper_motion_energy'))}。</p>"
+                f"{breath_table}</div>"
+                f"<div class='card'><b>声画一致性的局限与复核建议</b><ul>{a_cav}</ul></div>"
+            )
+        else:
+            aq = av.get("quality") or {}
+            av_html = (
+                f"<h2>声画跨模态一致性：不适用</h2>"
+                f"<div class='card' style='border-left:4px solid #8194a8'>"
+                f"<b>{_esc(av.get('label'))}</b><p>{_esc(av.get('summary'))}</p>"
+                f"<p class='muted'>抽帧 {_esc(aq.get('probe_frames') or aq.get('sampled_frames') or 0)} 帧 · 检出人脸帧 {_esc(aq.get('face_frames') or 0)} · 人脸覆盖率 {float(aq.get('face_coverage') or 0) * 100:.0f}%。"
+                "本片段未参与综合评分，不会因为“没有脸”而加减分；若视频中确实有可见人脸（非歌词/UI 录屏），请上传未裁剪的原始视频重试。</p></div>"
+            )
+
+    av_adj = sc.get("av_adjustment") or {}
+    av_adj_line = ""
+    if av_adj.get("applied"):
+        av_adj_line = (
+            f"<div class='muted' style='margin-top:4px'>音视频融合：音频原分 {_esc(sc.get('p_ai_audio_only'))}% → "
+            f"声画一致性（{_esc(av_adj.get('av_score'))}/100 不一致）保守调整 {float(av_adj.get('delta_pct') or 0):+.1f} 个百分点"
+            f"（logit {float(av_adj.get('logit_delta') or 0):+.3f}）→ 综合 {_esc(sc.get('p_ai'))}%</div>"
+        )
+    score_html = f"{p:.1f}%" if p is not None else "—"
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>声鉴取证报告 · {_esc(r.get('filename'))}</title>
+<style>
+body{{margin:0;background:#080c12;color:#dce7f3;font-family:"Microsoft YaHei UI","PingFang SC","Noto Sans SC",system-ui,sans-serif;line-height:1.7}}
+.wrap{{max-width:1040px;margin:0 auto;padding:38px 30px 60px}}
+header{{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #1d2a38;padding-bottom:18px;margin-bottom:24px}}
+.brand{{font-size:22px;font-weight:800;letter-spacing:1px}} .brand span{{color:#38d6c4}}
+.muted{{color:#8194a8;font-size:12.5px}} .mono{{font-family:Consolas,"JetBrains Mono",monospace}}
+.hero{{border:1px solid #223244;background:linear-gradient(135deg,#0f1823,#0b1119);border-radius:16px;padding:26px 28px;margin-bottom:22px}}
+.score{{font-size:58px;font-weight:900;color:{color};line-height:1.1}} .label{{display:inline-block;background:{color}22;color:{color};border:1px solid {color}66;border-radius:99px;padding:4px 14px;font-weight:700;margin:8px 0}}
+h2{{font-size:17px;margin:28px 0 12px;border-left:3px solid #38d6c4;padding-left:10px}}
+table{{width:100%;border-collapse:collapse;font-size:13px}} th,td{{text-align:left;border-bottom:1px solid #1b2836;padding:9px 8px;vertical-align:top}} th{{color:#8da2b8;font-weight:600;background:#0c141d}}
+.metrics{{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px 14px}} .metrics span{{font-size:12px;color:#aab9c9}} .metrics i{{font-style:normal;color:#6f8398}}
+ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
+.grid2{{display:grid;grid-template-columns:1fr 1fr;gap:12px}} .card{{border:1px solid #223244;border-radius:12px;padding:14px 16px;background:#0c141d;margin:10px 0}}
+.score-sm{{font-size:34px;font-weight:900;line-height:1.15;margin-top:2px}} .tag{{display:inline-block;border:1px solid #2c4258;border-radius:99px;padding:2px 9px;font-size:12px;margin:2px 4px 2px 0}}
+.bar{{height:7px;background:#1a2836;border-radius:99px;overflow:hidden;margin:4px 0}} .bar i{{display:block;height:100%;background:linear-gradient(90deg,#38d6c4,#ff7c7c)}}
+.ev{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}} .ev .box{{border:1px solid #223244;border-radius:12px;padding:12px 14px;background:#0c141d}}
+.foot{{margin-top:34px;padding-top:14px;border-top:1px solid #1b2836;font-size:12px;color:#70849a}}
+@media (max-width:760px){{.grid2,.ev{{grid-template-columns:1fr}}}}
+@media print{{body{{background:#fff;color:#111}} .hero{{background:#f7f8fa}} h2{{border-color:#333}} th{{background:#eee;color:#111}} .muted,.metrics span,.foot{{color:#555}} .wrap{{padding:0}} .card,.ev .box{{background:#fafafa}}}}
+</style></head><body><div class="wrap">
+<header><div><div class="brand">声鉴 <span>VoiceTrace</span></div><div class="muted">多模型音视频取证报告 · 音轨 + 修音 + 画面 AI + 声画一致性 · 统计性判断，不等同于司法鉴定</div></div>
+<div class="muted" style="text-align:right">报告编号 {_esc(job_id)}<br>{_esc(r.get('created_at'))}</div></header>
+<div class="hero"><div class="muted">文件 {_esc(r.get('filename'))} · 时长 {_esc(r.get('audio',{}).get('duration'))} s · {_esc(r.get('content',{}).get('type_label'))}</div>
+<div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
+<div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
+<div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}</div>
+<h2>支持「疑似 AI」的证据</h2><ul>{reasons_ai or '<li>无</li>'}</ul>
+<h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>
+<h2>多模型独立判别</h2><table><tr><th>模型</th><th>AI 概率</th><th>平均得分</th><th>阈值</th><th>判决</th><th>耗时</th></tr>{rows_models}</table>
+{dual_view_html}
+<p class="muted">融合公式：{_esc(ex.get('formula',''))}；权重：{_esc(json.dumps(sc.get('weights',{}), ensure_ascii=False))}</p>
+{f'<h2>逐窗口证据表（{len(timeline)} 窗 · 4.04 s 窗）</h2><table><tr><th>#</th><th>时间窗</th><th>融合 P(AI)</th><th>融合 logit</th>{model_heads}<th>标记</th></tr>{rows_windows}</table><p class="muted">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型原始 logit 可在 JSON 报告与网页结果页查看。</p>' if rows_windows else ''}
+{pitch_html}
+<h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
+<p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
+{f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}
+{visual_html}
+{av_html}
+<h2>局限与使用边界</h2><ul>{limits}</ul>
+<h2>模型依据</h2>{model_notes}
+<div class="foot">本报告由 声鉴 VoiceTrace 自动生成；评分是概率性取证判断，不能单独作为法律、人事或处罚依据。AASIST4 与 Spectra-AASIST3 权重采用 CC BY-NC 4.0，仅限非商业用途；画面检测模型 Smaug（Apache-2.0）与 CommunityForensics（MIT）请遵循各自上游条款。视频画面检测只判断画面是否 AI 生成；声画一致性仅在检出稳定人脸时分析 2D 关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致断言 AI 假唱。</div>
+</div></body></html>"""
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host=HOST, port=PORT, log_level="info")

@@ -1,0 +1,41 @@
+# 声鉴 VoiceTrace — 运行依赖（Python 3.12 / Windows + NVIDIA CUDA）
+# 新电脑安装：双击 安装声鉴.bat，或执行 scripts\setup_windows.ps1
+# 手动重建环境：python -m venv .venv && .venv\Scripts\pip install -r requirements.txt
+# 注意：torch 需要与本机 CUDA 匹配，此处按本机实测版本记录（CUDA 12.8）。
+
+torch==2.9.1
+torchvision==0.24.1
+torchaudio==2.9.1
+numpy==2.3.5
+scipy==1.18.1
+librosa==1.0.1
+soundfile==0.14.0
+transformers==5.27.1
+huggingface_hub==2.8.0
+safetensors==0.8.0
+demucs==4.1.0
+fastapi==0.168.4
+uvicorn==0.58.0
+python-multipart==0.0.37
+websockets==17.4
+matplotlib==3.11.2
+pillow==13.0.0
+mutagen==1.48.1
+einops==0.8.2
+PyYAML==6.0.5
+scikit-learn==1.10.0
+requests==2.34.2
+# 修音（F0 轨迹）与视频画面 AI 检测新增依赖（1.1.0）
+torchcrepe==0.0.24
+resampy==0.4.3
+opencv-python-headless==4.11.0.86
+timm==1.0.32
+sentence-transformers==6.3.0
+# 声画跨模态一致性（1.4.0）依赖 MediaPipe 1.5.0；为避免与主环境 opencv-python-headless 冲突，
+# 本机独立安装到 tools/mp_libs（core/av_sync.py 会把它加入 sys.path），不要求装进主 .venv：
+#   pip install --target tools/mp_libs mediapipe==1.5.0
+# 模型文件：models/mediapipe/face_landmarker.task（3.76 MB，已在本地）
+# mediapipe==1.5.0
+# absl-py==2.5.1
+# flatbuffers==25.12.19
+# sounddevice==0.5.6

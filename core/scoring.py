@@ -1,0 +1,700 @@
+"""融合评分、时间轴分析、六维证据整合与「为什么」解释生成。"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from .config import FUSION_WEIGHTS, MODEL_CARDS, SINGLE_VIEW_CONSENSUS
+from .models import calibrate_p_fake, sigmoid
+
+EPS = 1e-4
+
+
+def logit(p: float) -> float:
+    p = float(np.clip(p, EPS, 1 - EPS))
+    return math.log(p / (1 - p))
+
+
+def _fmt_time(t: float) -> str:
+    t = max(0.0, float(t))
+    m = int(t // 60)
+    s = t - m * 60
+    return f"{m}:{s:04.1f}" if m else f"{s:.1f}s"
+
+
+def _level_from_score(score: float) -> str:
+    if score >= 55:
+        return "ai"
+    if score <= 38:
+        return "real"
+    return "neutral"
+
+
+def merge_windows(model_outputs: dict[str, dict[str, Any]], starts: list[int], duration: float,
+                  content_type: str, weights: dict[str, float]) -> dict[str, Any]:
+    """按模型窗口概率做对数几率加权融合，返回文件级概率与逐窗口时间轴。"""
+    n = len(starts)
+    active = [k for k in weights if k in model_outputs and model_outputs[k].get("window_p") is not None]
+    wsum = sum(weights[k] for k in active) or 1.0
+    w = {k: weights[k] / wsum for k in active}
+    fused_logits = np.zeros(n, dtype=np.float64)
+    per_model = {}
+    for k in active:
+        wp = np.clip(np.asarray(model_outputs[k]["window_p"], dtype=np.float32), EPS, 1 - EPS)
+        lm = np.log(wp / (1 - wp))
+        # 个别模型窗口数若与 starts 不同（理论上不会），截断/补齐
+        if len(lm) < n:
+            lm = np.pad(lm, (0, n - len(lm)), mode="edge")
+        lm = lm[:n]
+        fused_logits += w[k] * lm
+        per_model[k] = wp[:n]
+    fused_p = 1.0 / (1.0 + np.exp(-np.clip(fused_logits, -30, 30)))
+    p_ai = float(1.0 / (1.0 + math.exp(-float(np.clip(np.mean(fused_logits), -30, 30)))))
+    timeline = []
+    for i, s in enumerate(starts):
+        start = s / 16000.0
+        end = min(duration, (s + 64600) / 16000.0) if duration >= 64600 / 16000.0 else duration
+        item = {
+            "index": i,
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "p_ai": round(float(fused_p[i]) * 100, 2),
+            "fused_logit": round(float(np.clip(fused_logits[i], -30, 30)), 3),
+            "models": {k: round(float(per_model[k][i]) * 100, 2) for k in active},
+        }
+        timeline.append(item)
+    win_p = fused_p
+    # 局部伪造分析
+    pct = win_p * 100.0
+    susp_mask = pct >= 78.0
+    real_mask = pct <= 30.0
+    susp_frac = float(np.mean(susp_mask))
+    partial = False
+    partial_segments = []
+    # 局部高疑区间只对「整体已有 AI 倾向」的文件成立；整体落入真实/中性区时，
+    # 窗口随旋律、颤音、混响和分离质量产生的正常波动不能反过来当作局部合成证据。
+    if (duration >= 8.0 and n >= 2 and p_ai >= 0.55 and float(np.max(pct)) >= 85.0
+            and float(np.min(pct)) <= 28.0 and 0.08 <= susp_frac <= 0.92):
+        partial = True
+        groups: list[list[int]] = []
+        for i in np.where(susp_mask)[0]:
+            if groups and i == groups[-1][-1] + 1:
+                groups[-1].append(int(i))
+            else:
+                groups.append([int(i)])
+        for g in groups:
+            seg_start = starts[g[0]] / 16000.0
+            seg_end = min(duration, (starts[g[-1]] + 64600) / 16000.0)
+            if seg_end - seg_start >= 1.8:
+                partial_segments.append({"start": round(seg_start, 2), "end": round(seg_end, 2),
+                                         "windows": len(g), "max_p": round(float(np.max(pct[g])), 1)})
+        if not partial_segments:
+            partial = False
+    for i, item in enumerate(timeline):
+        item["flag"] = "suspicious" if pct[i] >= 78 else ("low" if pct[i] <= 30 else "mixed")
+    peak_idx = int(np.argmax(pct))
+    low_idx = int(np.argmin(pct))
+    high_idx = int(np.argmax(pct))
+    return {
+        "p_ai": p_ai,
+        "weights": w,
+        "timeline": timeline,
+        "fused_window_p": [float(x) for x in win_p],
+        "partial": partial,
+        "partial_segments": partial_segments,
+        "peak_time": round(starts[peak_idx] / 16000.0, 2),
+        "peak_p": round(float(pct[peak_idx]), 1),
+        "low_time": round(starts[low_idx] / 16000.0, 2),
+        "low_p": round(float(pct[low_idx]), 1),
+        "high_time": round(starts[high_idx] / 16000.0, 2),
+        "suspicious_frac": round(susp_frac, 3),
+        "real_frac": round(float(np.mean(real_mask)), 3),
+        "window_std": round(float(np.std(pct)), 2),
+        "model_spread": round(float(max(np.max(wp) - np.min(wp) for wp in per_model.values())) if per_model else 0.0, 3),
+    }
+
+
+def compute_verdict(p_ai: float, confidence: float, content_type: str, conflict: bool, spread_pct: float = 0.0) -> dict[str, Any]:
+    pct = p_ai * 100.0
+    if content_type == "music":
+        return {
+            "key": "no_voice",
+            "label": "未检测到有效人声",
+            "short": "非人声内容",
+            "tone": "neutral",
+            "headline": "这段音频更像纯音乐或环境声，语音伪造模型不适用",
+            "recommendation": "请上传包含清晰说话或演唱的片段；纯音乐/器乐内容请使用专门的 AI 音乐检测工具。",
+        }
+    if spread_pct <= 30:
+        agree_note = "模型判断一致"
+    elif spread_pct <= 50:
+        agree_note = f"模型置信强度不同（相差 {spread_pct:.0f} 个百分点）"
+    else:
+        agree_note = f"模型结论存在分歧（相差 {spread_pct:.0f} 个百分点）"
+    if pct >= 85:
+        base = {"key": "ai_high", "label": "高度疑似 AI 合成", "short": "高度疑似 AI", "tone": "ai",
+                "headline": f"综合 AI 概率 {pct:.0f}% · {agree_note}",
+                "recommendation": "建议不要将其作为真实原声采信；可结合原始拍摄文件、C2PA 凭证与人工听审复核。"}
+    elif pct >= 65:
+        base = {"key": "ai_suspected", "label": "疑似 AI 合成", "short": "疑似 AI", "tone": "ai_soft",
+                "headline": f"综合 AI 概率 {pct:.0f}% · 存在明显合成倾向；{agree_note}",
+                "recommendation": "建议要求提供未剪辑原始文件，并重点复核下方高亮时间段与局限说明。"}
+    elif pct > 35:
+        base = {"key": "inconclusive", "label": "证据混杂 · 难以判定", "short": "难以判定", "tone": "neutral",
+                "headline": f"AI 概率 {pct:.0f}% · 模型或声学线索互相矛盾",
+                "recommendation": "不要仅凭本次结果下结论；请补充更长、更清晰或无损的原始音频，必要时做人工听审。"}
+    elif pct > 15:
+        base = {"key": "real_likely", "label": "倾向真实录音", "short": "倾向真实", "tone": "real_soft",
+                "headline": f"综合 AI 概率仅 {pct:.0f}% · 多数证据指向真人",
+                "recommendation": "仍建议保留原始文件；高保真克隆或带噪录音可能逃逸检测。"}
+    else:
+        base = {"key": "real_high", "label": "高度倾向真实录音", "short": "倾向真实", "tone": "real",
+                "headline": f"综合 AI 概率仅 {pct:.1f}% · 未发现实质性合成证据",
+                "recommendation": "结果支持真实录音，但统计检测无法给出 100% 保证；请结合来源与原始文件链判断。"}
+    if conflict and base["key"] in ("ai_high", "real_high"):
+        base["label"] = ("疑似 AI 合成" if base["key"] == "ai_high" else "倾向真实录音") + "（模型存在分歧）"
+        base["key"] = "ai_suspected" if base["key"] == "ai_high" else "real_likely"
+        base["tone"] = "ai_soft" if base["key"] == "ai_suspected" else "real_soft"
+    return base
+
+
+def build_speaker_dimension(speaker: dict[str, Any] | None, content_type: str) -> dict[str, Any]:
+    base = {
+        "id": "speaker_consistency",
+        "name": "说话人一致性",
+        "icon": "speaker",
+    }
+    if not speaker or not speaker.get("applicable"):
+        return {
+            **base, "applicable": False, "ai_score": None, "level": "na",
+            "headline": "有效片段不足，无法比较说话人音色",
+            "summary": "可用的人声片段少于 2 个（或说话人嵌入模型不可用），无法检查跨片段的音色一致性与突变。",
+            "metrics": speaker.get("metrics", []) if speaker else [],
+            "rationale": "同一说话人在整段录音中的音色应保持高相似；拼接不同说话人、局部替换或克隆身份漂移会在 WavLM 说话人向量上表现为低余弦相似度。",
+            "caveats": "多说话人节目、对白、合唱本来就会产生音色变化；一致也不代表真人（AI 克隆音色同样可以稳定）。",
+        }
+    mean_sim = speaker["mean_sim"]
+    p10 = speaker["p10_sim"]
+    adj_med = speaker["adjacent_median"]
+    changes = speaker.get("changes", [])
+    n_changes = len(changes)
+    metrics = [
+        {"label": "片段—全局中心相似度", "value": f"{mean_sim:.3f}", "hint": "每个 2 秒片段的 WavLM X-Vector 与全局平均向量的余弦相似度均值"},
+        {"label": "低分位相似度 (P10)", "value": f"{p10:.3f}", "hint": "最不一致的 10% 片段；越低表示音色漂移/换人"},
+        {"label": "相邻片段相似度中位数", "value": f"{adj_med:.3f}", "hint": "相邻 2 秒片段嵌入的余弦相似度"},
+        {"label": "分析片段数", "value": f"{speaker['n_segments']} 段", "hint": f"每段 {speaker['seg_len']:.1f} s，最多抽取 48 段"},
+        {"label": "疑似音色切换点", "value": f"{n_changes} 处", "hint": "相邻片段相似度显著低于整体水平且低于 0.62 的位置"},
+    ]
+    consistent = (p10 >= 0.70 and n_changes == 0 and adj_med >= 0.72)
+    # 音色一致在真人录音与单音色 AI 克隆中都会出现，只作为中性观察，不计入正反向证据
+    if consistent:
+        score, level = 42.0, "neutral"
+        headline = "全片音色一致，未见说话人切换（中性观察）"
+        summary = (
+            f"片段与全局中心的说话人向量相似度均值 {mean_sim:.3f}、P10 为 {p10:.3f}，相邻片段中位相似度 {adj_med:.3f}，"
+            "未发现明显的音色突变。这弱反证了「把不同人的片段硬拼在一起」或克隆音色明显漂移，但 AI 克隆本身就追求音色稳定，不能据此证明真人。"
+        )
+        if content_type == "song":
+            summary += " 歌曲伴奏、和声与混响会降低嵌入相似度，当前为分离人声或低伴奏条件下的估计。"
+    else:
+        score, level = 54.0, "neutral"
+        ev = "、".join(f"{c['time']:.1f}s" for c in changes[:5])
+        headline = f"检测到音色波动 / {n_changes} 处疑似切换"
+        summary = (
+            f"片段—全局中心相似度均值 {mean_sim:.3f}（P10 {p10:.3f}），相邻片段中位相似度 {adj_med:.3f}"
+            + (f"，在 {ev} 附近相似度骤降" if ev else "") +
+            "。这通常意味着多说话人、对白/合唱、强烈伴奏或局部拼接；若素材本应只有同一位说话人，应重点回放这些切换点。"
+            "它本身不能证明 AI，因为多人对话也会产生同样模式。"
+        )
+    return {
+        **base, "applicable": True, "ai_score": score, "level": level,
+        "headline": headline, "summary": summary, "metrics": metrics,
+        "rationale": (
+            "WavLM 在大规模语音上学习到的 X-Vector 表征主要编码说话人音色与声道特征。对 2 秒片段做 L2 归一化后计算余弦相似度："
+            "同一说话人连续录音通常 > 0.75–0.9；切换说话人、局部替换或极端声道变化会跌到 0.5 以下。"
+            "全局一致还可能来自同一个 TTS 音色，因此它只能作为拼接/身份漂移的旁证。"
+        ),
+        "caveats": "多说话人内容、对话、合唱、重混响与音高变化会影响相似度；一致的 AI 克隆也会得高分（真实倾向）。",
+        "changes": changes,
+    }
+
+
+def build_explanations(
+    result: dict[str, Any],
+    model_results: list[dict[str, Any]],
+    dimensions: list[dict[str, Any]],
+    fusion: dict[str, Any],
+    quality: dict[str, Any],
+    content: dict[str, Any],
+    confidence: dict[str, Any],
+    dual_view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    p_ai = fusion["p_ai"]
+    pct = p_ai * 100.0
+    active_models = [m for m in model_results if m.get("available")]
+    dims_by_id = {d["id"]: d for d in dimensions}
+    for_ai: list[dict[str, Any]] = []
+    for_real: list[dict[str, Any]] = []
+
+    def add(lst, title, detail, strength=0.0):
+        lst.append({"title": title, "detail": detail, "strength": round(float(strength), 2)})
+
+    # —— 模型证据 ——
+    for m in active_models:
+        p = m["p_fake_pct"]
+        card = m.get("card", {})
+        role = card.get("role_label", m.get("name"))
+        if p >= 62:
+            add(for_ai, f"{m['name']} 判为 AI（{p:.1f}%）",
+                f"{role}；{m.get('n_windows', 1)} 个 4.0 s 窗口平均 bona fide 得分 {m.get('score_mean', 0):+.3f}"
+                + (f"（作者阈值 {m.get('threshold', 0):+.3f}，越低越像伪造）" if m.get("threshold") is not None else
+                   f"，Spoof 类平均概率 {p:.1f}%") +
+                f"。单模型推理耗时 {m.get('seconds', 0):.2f} s。",
+                (p - 50) / 50)
+        elif p <= 38:
+            add(for_real, f"{m['name']} 倾向真实（AI 概率 {p:.1f}%）",
+                f"{role}；{m.get('n_windows', 1)} 个窗口平均得分 {m.get('score_mean', 0):+.3f}"
+                + (f"（阈值 {m.get('threshold', 0):+.3f}）" if m.get("threshold") is not None else "") +
+                f"，未达到伪造判决条件。",
+                (50 - p) / 50)
+    # —— 时间轴/局部伪造 ——
+    if fusion.get("partial"):
+        segs = fusion.get("partial_segments") or []
+        seg_txt = "、".join(f"{_fmt_time(s['start'])}–{_fmt_time(s['end'])}（{s['windows']} 窗，峰值 {s['max_p']:.0f}%）" for s in segs[:4])
+        add(for_ai, "时间轴呈局部高度可疑，而非全片均匀",
+            f"可疑区间：{seg_txt}；全片最低窗口仅 {fusion['low_p']:.1f}%（{_fmt_time(fusion['low_time'])}）。"
+            "同一文件内出现「极高—极低」的窗口断层，符合局部替换/拼接或分段生成，建议逐段回放。",
+            0.95)
+    elif fusion["window_std"] >= 22 and p_ai >= 0.65:
+        add(for_ai, "伪造分数在多个时间段反复升高",
+            f"窗口 AI 概率标准差 {fusion['window_std']:.1f} 个百分点，峰值 {fusion['peak_p']:.1f}% 出现在 {_fmt_time(fusion['peak_time'])}，并非单点偶然波动。",
+            0.7)
+    # —— 歌曲双视角交叉取证（原始混音 + 分离人声） ——
+    if dual_view and dual_view.get("applicable"):
+        vv = dual_view.get("views", {})
+        v_mix = vv.get("mix", {}) or {}
+        v_voc = vv.get("vocals", {}) or {}
+        parts = []
+        for k, m in (v_mix.get("models") or {}).items():
+            mv = (v_voc.get("models") or {}).get(k, {})
+            nm = MODEL_CARDS.get(k, {}).get("name", k)
+            parts.append(f"{nm} 混音 {m.get('p_fake_pct')}% / 人声 {mv.get('p_fake_pct')}%")
+        dv_mode = dual_view.get("mode") or ("envelope" if dual_view.get("gate_passed") else "legacy")
+        mix_f = dual_view.get("views", {}).get("mix", {}).get("fused_p_ai_pct")
+        voc_f = dual_view.get("views", {}).get("vocals", {}).get("fused_p_ai_pct")
+        if dv_mode == "envelope":
+            add(for_ai, f"双视角交叉取证：混音与人声分离轨均呈 AI 倾向（综合 {dual_view.get('envelope_p_ai_pct')}%）",
+                f"原始混音视角融合 {mix_f}%，分离人声视角融合 {voc_f}%，均达到 {dual_view.get('gate_threshold_pct')}% 交叉取证门槛。"
+                f"逐模型两视角证据：{'；'.join(parts)}。混音保留完整演唱语境，人声轨去除伴奏干扰；对每个模型取较强视角的逐窗 logit 包络后再融合，"
+                "可降低单一视角域偏移（伴奏掩蔽或分离伪影）造成的漏判。",
+                0.86)
+        elif dv_mode == "single-view-consensus":
+            vm = v_voc.get("models") or {}
+            aas_m = vm.get("aasist4") or {}
+            spec_m = vm.get("spectra") or {}
+            def _cov_pct(m: dict[str, Any]) -> float:
+                n = int(m.get("n_windows") or 0)
+                return 100.0 * float(m.get("windows_above_half") or 0) / n if n > 0 else 0.0
+            cfg_sv = SINGLE_VIEW_CONSENSUS
+            add(for_ai, f"单视角一致：分离人声轨上 AASIST4 与 Spectra 均判为 AI（人声融合 {voc_f}%）",
+                f"双视角未同时达到 {dual_view.get('gate_threshold_pct')}% 门槛：原始混音融合 {mix_f}%，分离人声融合 {voc_f}%。"
+                f"但人声轨上两个独立骨干达到 {cfg_sv['aasist4_min'] * 100:.0f}%/{cfg_sv['spectra_min'] * 100:.0f}% 阈值"
+                f"（逐模型：{'；'.join(parts)}），逐窗覆盖 {_cov_pct(aas_m):.0f}%/{_cov_pct(spec_m):.0f}%"
+                f"（要求 ≥{cfg_sv['aasist4_window_min'] * 100:.0f}%/{cfg_sv['spectra_window_min'] * 100:.0f}%），"
+                f"且人声融合 ≥{cfg_sv['vocals_fused_min'] * 100:.0f}%、混音 {mix_f}% ≥{cfg_sv['mix_fused_min'] * 100:.0f}%；"
+                "混音偏低更可能是真实伴奏稀释了合成人声的伪影，而不是两个骨干同时误判；因此保留人声轨主判，并标注为单视角证据。",
+                0.72)
+        elif dv_mode == "conflict-consensus":
+            voc_model_vals = [m.get("p_fake_pct") for m in (v_voc.get("models") or {}).values()
+                              if m.get("p_fake_pct") is not None]
+            voc_spread = (max(voc_model_vals) - min(voc_model_vals)) if voc_model_vals else 0.0
+            detail = (
+                f"原始混音视角融合 {mix_f}%，分离人声视角融合 {voc_f}%，两视角未同时达到 {dual_view.get('gate_threshold_pct')}% 交叉取证门槛"
+                f"（逐模型：{'；'.join(parts)}；人声轨模型最大相差 {voc_spread:.1f} 个百分点）。"
+                "为避免把 Demucs 分离伪影、伴奏残留或语音模型在歌声上的域偏移当成 AI 证据，本次不采用单视角定罪，"
+                "按原始混音 65% / 分离人声 35% 的保守权重对逐窗 logit 加权折中；原始混音未经分离，保留了完整演唱语境。"
+            )
+            if result.get("score", {}).get("p_ai_raw", p_ai) < 0.55:
+                add(for_real, f"双视角意见冲突 → 按原始混音为主保守折中（混音 {mix_f}% / 人声 {voc_f}%）", detail, 0.58)
+            else:
+                add(for_ai, f"双视角意见冲突 → 保守折中后仍偏 AI（混音 {mix_f}% / 人声 {voc_f}%）", detail, 0.35)
+        elif not dual_view.get("gate_passed"):
+            # 兼容旧版 dual_view 结构
+            add(for_real, f"双视角复核未同时达门槛（混音 {mix_f}% / 人声 {voc_f}%）",
+                dual_view.get("note", ""), 0.4)
+
+    # —— 声画跨模态一致性（独立辅助维度，先于通用维度循环处理，避免重复） ——
+    av = result.get("av_sync")
+    if av and av.get("applicable"):
+        av_exp = av.get("explanations") or {}
+        for item in (av_exp.get("for_ai") or [])[:3]:
+            add(for_ai, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
+                0.55 * float(item.get("strength", 0.3)))
+        for item in (av_exp.get("for_real") or [])[:3]:
+            add(for_real, f"声画一致性：{item.get('title', '')}", item.get("detail", ""),
+                0.55 * float(item.get("strength", 0.3)))
+    # —— 取证维度：支持 AI（仅中性以上的明确 ai 线索） ——
+    for d in dimensions:
+        s = d.get("ai_score")
+        if d.get("id") == "av_consistency":
+            continue
+        if s is None or not d.get("applicable", True) or d.get("level") != "ai":
+            continue
+        add(for_ai, f"{d['name']}：{d['headline']}",
+            d["summary"], (s - 50) / 50)
+    # —— 取证维度：支持真实 ——
+    for d in dimensions:
+        s = d.get("ai_score")
+        if d.get("id") == "av_consistency":
+            continue
+        if s is None or not d.get("applicable", True) or d.get("level") != "real":
+            continue
+        add(for_real, f"{d['name']}：{d['headline']}", d["summary"], (50 - s) / 50)
+
+    for_ai.sort(key=lambda x: x["strength"], reverse=True)
+    for_real.sort(key=lambda x: x["strength"], reverse=True)
+
+    # —— 局限 ——
+    limitations: list[str] = []
+    if content.get("content_type") == "song":
+        if content.get("used_vocals"):
+            limitations.append("歌曲内容：已先做人声/伴奏分离再检测；分离会引入轻微伪影，且现有语音伪造模型在歌声上的公开 EER 明显高于说话。")
+            if dual_view and dual_view.get("applicable"):
+                dv_mode = dual_view.get("mode") or ("envelope" if dual_view.get("gate_passed") else "legacy")
+                if dv_mode == "envelope":
+                    limitations.append("双视角包络属于证据上界估计：仅当原始混音与分离人声两个视角各自融合 ≥55% 时才启用，且对每个模型取两视角中更强的逐窗证据；若某一视角被伴奏或分离伪影系统性推高，可能高估 AI 倾向，请对照双视角分项复核。")
+                elif dv_mode == "single-view-consensus":
+                    limitations.append("单视角一致证据：双视角未同时达到交叉取证门槛，仅分离人声轨上 AASIST4 与 Spectra 均高度判为 AI；人声轨来自 Demucs 分离，若两模型都对分离伪影敏感则可能误报，请结合原始混音视角与人工听审复核。")
+                else:
+                    limitations.append("双视角冲突：本次不做单视角定罪，按原始混音 65% / 分离人声 35% 保守折中；该折中可能低估只在人声轨中明显、但被伴奏掩蔽的合成痕迹，也可能保留少量分离伪影，属于证据不足时的保守处理。")
+        else:
+            limitations.append("歌曲内容：未能分离人声，语音模型在歌声与伴奏混合场景下的可靠性下降，结论仅作参考。")
+    if fusion.get("spread", 0.0) >= 0.55:
+        limitations.append(f"模型意见分歧：不同模型的 AI 概率最大相差 {fusion['spread']*100:.0f} 个百分点；高分歧会自动降低置信度。")
+    for issue in quality.get("issues", []):
+        limitations.append(issue)
+    if content.get("content_type") != "music":
+        if av and av.get("applicable"):
+            limitations.append("音轨与视频画面帧分别独立取证：画面检测判断帧是否具有 AI 生成特征；声画一致性仅在检出稳定人脸时做 2D 口型/表情关键点与声学特征的相关分析（不是唇语识别，不做换脸或身份认定），"
+                               "手持麦克风遮挡、滤镜、压缩与整体音画偏移都会影响其可靠性，只作辅助证据；结论是统计性取证，不等同于司法鉴定。")
+        elif av and av.get("available"):
+            limitations.append("音轨与视频画面帧分别独立取证：画面检测只判断帧是否具有 AI 生成特征，不做口型与音轨同步鉴定，也不构成换脸认定；"
+                               "本片段未检出足够人脸，声画一致性不适用且未参与评分；结论是统计性取证，不等同于司法鉴定。")
+        else:
+            limitations.append("音轨与视频画面帧分别独立取证：画面检测只判断帧是否具有 AI 生成特征，不做口型与音轨同步鉴定，也不构成换脸认定；结论是统计性取证，不等同于司法鉴定。")
+        limitations.append("未知的新型生成器、强后期、翻录与刻意对抗样本可能逃逸；真实录音也可能因强降噪/重编码被误报。")
+    if content.get("requested_mode") == "auto" and not content.get("audioset", {}).get("available", True):
+        limitations.append("内容自动路由模型不可用，已按语音模式处理。")
+
+    verdict = result["verdict"]
+    key = verdict["key"]
+    if key == "no_voice":
+        summary_text = (
+            "内容理解模型将这段音频主要识别为纯音乐/环境声，而不是清晰人声；因此不输出语音伪造概率，以免把音乐特征误判成 AI 假唱。"
+            "你可以手动切换为「语音」或「歌曲」模式强制分析，或上传带清晰人声的片段。"
+        )
+        why_title = "为什么没有给出 AI 假唱分数？"
+    elif key in ("ai_high", "ai_suspected"):
+        top_titles = "；".join(r["title"] for r in for_ai[:3])
+        summary_text = (
+            f"综合 {len(active_models)} 个神经模型的加权证据，AI 合成概率为 {pct:.1f}%。"
+            f"最强证据：{top_titles}。"
+            + (f" 同时，{len(for_real)} 条反向线索（如 {'、'.join(r['title'].split('：')[0] for r in for_real[:2])}）不足以抵消合成证据，已计入置信度。" if for_real else " 未观察到足以抵消结论的反向证据。")
+        )
+        why_title = "为什么判断为疑似 AI？"
+    elif key == "inconclusive":
+        summary_text = (
+            f"综合 AI 概率 {pct:.1f}%，落在无法判定的区间。"
+            + (f"支持 AI 的证据包括：{'；'.join(r['title'] for r in for_ai[:2])}。" if for_ai else "")
+            + (f"支持真实的证据包括：{'；'.join(r['title'] for r in for_real[:2])}。" if for_real else "")
+            + " 建议补充更长的无损原始音频再做复核。"
+        )
+        why_title = "为什么难以判定？"
+    else:
+        top_titles = "；".join(r["title"] for r in for_real[:3])
+        summary_text = (
+            f"综合 {len(active_models)} 个神经模型的加权证据，AI 合成概率仅 {pct:.1f}%。"
+            f"主要依据：{top_titles}。"
+            + (f" 仍存在的疑点：{'；'.join(r['title'] for r in for_ai[:2])}，但强度不足以改变总体判断。" if for_ai else " 未观察到实质性的合成证据。")
+        )
+        why_title = "为什么倾向真实录音？"
+
+    # —— 局部高疑区间（时间轴层面）——
+    partial_note = ""
+    partial_segs = fusion.get("partial_segments") or []
+    if fusion.get("partial") and partial_segs and key != "no_voice" and pct >= 55.0:
+        def _fmt_t(sec: float) -> str:
+            sec = float(sec)
+            return f"{int(sec // 60)}:{sec % 60:04.1f}" if sec >= 60 else f"{sec:.1f} s"
+
+        seg_txt = "、".join(f"{_fmt_t(s['start'])}–{_fmt_t(s['end'])}（峰值 {s['max_p']:.0f}%）" for s in partial_segs[:4])
+        partial_note = f"时间轴在 {seg_txt} 检测到局部高疑区间（融合概率 ≥78%）；若全片其余时段分数很低，可能提示部分片段合成/拼接，而不一定是整段合成，请重点复核对应时间段。"
+        summary_text += " " + partial_note
+        add(for_ai, f"时间轴检测到 {len(partial_segs)} 段局部高疑区间", partial_note, 0.65)
+
+    formula_terms = []
+    for m in active_models:
+        w = fusion["weights"].get(m["key"], 0)
+        if w > 0:
+            formula_terms.append(f"{w:.2f}×logit({m['p_fake_pct']:.1f}%)")
+    formula = "L = " + " + ".join(formula_terms) if formula_terms else ""
+    formula += f" = {logit(p_ai):+.3f} → P(AI) = sigmoid(L) = {pct:.1f}%"
+    return {
+        "why_title": why_title,
+        "summary": summary_text,
+        "for_ai": for_ai[:8],
+        "for_real": for_real[:8],
+        "limitations": limitations,
+        "formula": formula,
+        "partial_note": partial_note,
+    }
+
+
+def finalize_result(
+    base: dict[str, Any],
+    model_outputs: dict[str, dict[str, Any]],
+    starts: list[int],
+    content: dict[str, Any],
+    quality: dict[str, Any],
+    dimensions: list[dict[str, Any]],
+    dual_view: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """组装最终结果字典（供 API / UI 使用）。"""
+    duration = base["audio"]["duration"]
+    content_type = content["content_type"]
+    weights = FUSION_WEIGHTS["song" if content_type == "song" else "speech"]
+    model_results = []
+    for key, out in model_outputs.items():
+        card = MODEL_CARDS.get(key, {})
+        if not out.get("available"):
+            continue
+        p_fake = out["p_fake"]
+        score_mean = out.get("score_mean")
+        threshold = out.get("threshold")
+        item = {
+            "key": key,
+            "name": card.get("name", key),
+            "card": card,
+            "available": True,
+            "p_fake": round(float(p_fake), 5),
+            "p_fake_pct": round(float(p_fake) * 100, 2),
+            "p_real_pct": round((1 - float(p_fake)) * 100, 2),
+            "score_mean": round(float(score_mean), 4) if score_mean is not None else None,
+            "score_std": round(float(out.get("score_std", 0.0)), 4),
+            "threshold": threshold,
+            "threshold_pct": round(float(out.get("threshold_pct", 50.0)), 1) if threshold is not None else None,
+            "window_p": out.get("window_p"),
+            "window_logits": [round(float(x), 4) for x in (out.get("window_score") or [])],
+            "n_windows": len(out.get("window_p") or []),
+            "windows_above_half": int(sum(1 for x in (out.get("window_p") or []) if float(x) >= 0.5)),
+            "seconds": round(float(out.get("seconds", 0.0)), 2),
+            "method": out.get("method", "window-mean"),
+        }
+        # 距判决边界的间隔：有作者阈值的模型为 (bona fide logit − 阈值)，>0 偏真实；SOFIA 为 log-odds（>0 偏 AI）
+        item["boundary_gap"] = (
+            round(float(score_mean) - float(threshold), 4)
+            if (score_mean is not None and threshold is not None)
+            else (round(float(score_mean), 4) if score_mean is not None else None)
+        )
+        # 窗口分数用统一 0-100 百分比
+        wp = np.asarray(out["window_p"], dtype=np.float32) * 100.0
+        item["window_pct"] = [round(float(x), 2) for x in wp]
+        item["window_min"] = round(float(np.min(wp)), 2) if len(wp) else None
+        item["window_max"] = round(float(np.max(wp)), 2) if len(wp) else None
+        item["verdict"] = "AI" if item["p_fake_pct"] >= 50 else "真实"
+        item["role"] = card.get("role", "")
+        item["role_label"] = card.get("role_label", "")
+        if dual_view and dual_view.get("applicable"):
+            vv = dual_view.get("views") or {}
+            mv = ((vv.get("vocals") or {}).get("models") or {}).get(key)
+            mm = ((vv.get("mix") or {}).get("models") or {}).get(key)
+            if mv or mm:
+                item["view_detail"] = {
+                    "vocals_pct": mv.get("p_fake_pct") if mv else None,
+                    "mix_pct": mm.get("p_fake_pct") if mm else None,
+                    "vocals_windows_above_half": mv.get("windows_above_half") if mv else None,
+                    "mix_windows_above_half": mm.get("windows_above_half") if mm else None,
+                    "envelope_used": bool(dual_view.get("gate_passed")),
+                    "arbitration": dual_view.get("mode") or ("envelope" if dual_view.get("gate_passed") else "legacy"),
+                }
+        model_results.append(item)
+
+    fusion = merge_windows(model_outputs, starts, duration, content_type, weights) if model_results else {
+        "p_ai": 0.5, "weights": {}, "timeline": [], "fused_window_p": [], "partial": False,
+        "partial_segments": [], "peak_time": 0.0, "peak_p": 50.0, "low_time": 0.0, "low_p": 50.0,
+        "high_time": 0.0, "suspicious_frac": 0.0, "real_frac": 0.0, "window_std": 0.0,
+        "model_spread": 0.0, "spread": 0.0,
+    }
+    active_ps = [m["p_fake"] for m in model_results]
+    spread = float(max(active_ps) - min(active_ps)) if active_ps else 0.0
+    fusion["spread"] = spread
+    conflict = spread >= 0.6 and 0.25 <= fusion["p_ai"] <= 0.8
+
+    active_keys = [m["key"] for m in model_results if m["key"] in fusion["weights"]]
+    name_by_key = {m["key"]: m["name"] for m in model_results}
+
+    # 逐窗原始模型得分挂到时间轴，供表格显示（AASIST4/Spectra 为 bona fide logit，SOFIA 为合成 log-odds）
+    for key in active_keys:
+        raw_scores = model_outputs.get(key, {}).get("window_score")
+        if not raw_scores:
+            continue
+        for i, item in enumerate(fusion["timeline"]):
+            if i < len(raw_scores):
+                item.setdefault("model_logits", {})[key] = round(float(raw_scores[i]), 3)
+
+    # 留一模型敏感度：去掉任一模型后，其余模型按归一化权重重算综合概率
+    sensitivity: list[dict[str, Any]] = []
+    if len(active_keys) >= 2:
+        for drop in active_keys:
+            remain = [k for k in active_keys if k != drop]
+            wsum = sum(float(fusion["weights"][k]) for k in remain) or 1.0
+            loo_logits = np.zeros(len(starts), dtype=np.float64)
+            for k in remain:
+                wp = np.clip(np.asarray(model_outputs[k]["window_p"], dtype=np.float64), EPS, 1 - EPS)
+                loo_logits += (float(fusion["weights"][k]) / wsum) * np.log(wp / (1 - wp))
+            sensitivity.append({
+                "removed": drop,
+                "name": name_by_key.get(drop, drop),
+                "p_ai_pct": round(float(sigmoid(float(np.mean(loo_logits)))) * 100, 2),
+            })
+
+    # 窗口离散度（描述性）：重叠窗口并不独立，区间不能当作严格置信区间推断
+    fused_win_p = np.asarray(fusion.get("fused_window_p") or [], dtype=np.float64)
+    uncertainty: dict[str, Any] = {"n_windows": int(len(fused_win_p))}
+    if len(fused_win_p):
+        win_logits = np.array([logit(float(x)) for x in fused_win_p], dtype=np.float64)
+        mean_l = float(np.mean(win_logits))
+        std_l = float(np.std(win_logits, ddof=1)) if len(win_logits) > 1 else 0.0
+        se_l = std_l / math.sqrt(len(win_logits)) if len(win_logits) > 1 else 0.0
+        uncertainty.update({
+            "mean_logit": round(mean_l, 3),
+            "std_logit": round(std_l, 3),
+            "se_logit": round(se_l, 3),
+            "band_low_pct": round(float(sigmoid(mean_l - 1.96 * se_l)) * 100, 2),
+            "band_high_pct": round(float(sigmoid(mean_l + 1.96 * se_l)) * 100, 2),
+            "note": "按窗口 logit 标准差 / √n 计算的正态近似波动带；4.04 s 窗、1 s 步长高度重叠，窗口不独立，因此仅作描述，不是严格置信区间。",
+        })
+
+    # ---------- 声画跨模态一致性：独立辅助维度 + 保守 logit 微调 ----------
+    av_sync = base.get("av_sync") or None
+    audio_only_p = float(fusion["p_ai"])
+    av_applied = False
+    av_delta = 0.0
+    av_dim = None
+    if av_sync:
+        try:
+            from .av_sync import build_av_dimension
+            av_dim = build_av_dimension(av_sync)
+        except Exception:
+            av_dim = None
+        if av_sync.get("applicable") and av_sync.get("score") is not None:
+            delta = float(av_sync.get("suggested_logit_delta") or 0.0)
+            conf_score = float((av_sync.get("confidence") or {}).get("score") or 0.0)
+            if abs(delta) > 0.02 and conf_score >= 45.0:
+                delta = float(np.clip(delta, -0.40, 0.40))
+                fusion["p_ai"] = float(sigmoid(logit(audio_only_p) + delta))
+                av_applied = True
+                av_delta = delta
+        av_sync.setdefault("fusion", {})
+        av_sync["fusion"].update({
+            "applied": av_applied,
+            "logit_delta": round(av_delta, 4),
+            "p_audio_only_pct": round(audio_only_p * 100, 2),
+            "p_after_av_pct": round(float(fusion["p_ai"]) * 100, 2),
+            "confidence_gate": 45.0,
+            "note": ("声画一致性作为独立辅助维度：仅当声画指数偏离 50 超过 6 分且置信度 ≥45 时，才以 logit 空间权重 0.35 调整综合分，"
+                     "并截断在 ±0.40 logit（约 ±4 个百分点以内）；不适用或证据混合时不调整。"),
+        })
+        base["av_sync"] = av_sync
+        if av_dim is not None:
+            dimensions = list(dimensions) + [av_dim]
+
+    # 置信度：方向一致度（各模型在融合方向上偏离 50% 的程度）+ 判决边际 + 素材质量
+    quality_rel = float(quality.get("reliability", 80)) / 100.0
+    if active_ps:
+        sign = 1.0 if fusion["p_ai"] >= 0.5 else -1.0
+        directional = [sigmoid(sign * logit(p)) for p in active_ps]
+        agree = float(np.mean(directional))
+    else:
+        agree = 0.5
+    margin = abs(fusion["p_ai"] - 0.5) * 2.0
+    base_pts, agree_pts, margin_pts, quality_pts = 24.0, 42.0 * agree, 16.0 * margin, 18.0 * quality_rel
+    penalties: list[dict[str, Any]] = []
+    if content_type == "song":
+        has_sofia = bool(content.get("sofia_available"))
+        penalties.append({"label": "歌曲路径（SOFIA 可用，分离域偏移）" if has_sofia else "歌曲路径（缺 SOFIA）", "delta": -10.0 if has_sofia else -18.0})
+    if duration < 4.0:
+        penalties.append({"label": "时长不足 4 秒", "delta": -8.0})
+    conf_unclipped = base_pts + agree_pts + margin_pts + quality_pts + sum(p["delta"] for p in penalties)
+    conf_raw = float(np.clip(conf_unclipped, 18, 97))
+    conf_label = "高" if conf_raw >= 78 else ("中" if conf_raw >= 58 else "低")
+    confidence = {
+        "score": round(conf_raw, 1),
+        "label": conf_label,
+        "agreement": round(agree, 3),
+        "margin": round(margin, 3),
+        "quality": round(quality_rel, 3),
+        "parts": {
+            "base_pts": round(base_pts, 1),
+            "agreement_pts": round(agree_pts, 1),
+            "margin_pts": round(margin_pts, 1),
+            "quality_pts": round(quality_pts, 1),
+            "penalties": penalties,
+            "unclipped": round(conf_unclipped, 1),
+            "clipped": round(conf_raw, 1),
+        },
+    }
+
+    result = dict(base)
+    result["models"] = model_results
+    result["timeline"] = fusion["timeline"]
+    result["score"] = {
+        "p_ai": round(fusion["p_ai"] * 100, 2),
+        "p_ai_raw": audio_only_p,
+        "p_ai_audio_only": round(audio_only_p * 100, 2),
+        "p_real": round(100 - fusion["p_ai"] * 100, 2),
+        "p_real_audio_only": round(100 - audio_only_p * 100, 2),
+        "av_adjustment": {
+            "applied": av_applied,
+            "logit_delta": round(av_delta, 4),
+            "delta_pct": round((float(fusion["p_ai"]) - audio_only_p) * 100, 2),
+            "av_score": av_sync.get("score") if av_sync else None,
+            "av_confidence": (av_sync.get("confidence") or {}).get("score") if av_sync else None,
+            "note": "综合 AI 概率先在音频模型/取证上完成双视角仲裁，再由声画一致性做上限 ±0.40 logit 的保守调整；p_ai_audio_only 为未叠加声画的音频原始融合分。",
+        },
+        "confidence": confidence,
+        "weights": fusion["weights"],
+        "model_spread_pct": round(spread * 100, 1),
+        "partial": fusion["partial"],
+        "partial_segments": fusion["partial_segments"],
+        "peak_time": fusion["peak_time"],
+        "peak_p": fusion["peak_p"],
+        "low_time": fusion["low_time"],
+        "low_p": fusion["low_p"],
+        "high_time": fusion["high_time"],
+        "suspicious_fraction": fusion["suspicious_frac"],
+        "window_std": fusion["window_std"],
+        "conflict": conflict,
+        "uncertainty": uncertainty,
+        "sensitivity": sensitivity,
+    }
+    if content_type == "music":
+        verdict = compute_verdict(50.0, conf_raw, content_type, conflict, spread * 100.0)
+    else:
+        verdict = compute_verdict(fusion["p_ai"], conf_raw, content_type, conflict, spread * 100.0)
+    result["verdict"] = verdict
+
+    # 维度并入（说话人已在外部加入）
+    result["dimensions"] = dimensions
+    # 保存概率校准参数供前端展示
+    result["calibration"] = {
+        "aasist4": {"threshold": -0.8046875, "temperature": 1.05},
+        "spectra": {"threshold": -1.0625009, "temperature": 1.10},
+    }
+    result["explanations"] = build_explanations(result, model_results, dimensions, fusion, quality, content, confidence, dual_view=dual_view)
+    result["dual_view"] = dual_view or {"applicable": False, "gate_passed": False, "views": {}}
+    result["content"] = content
+    result["quality"] = quality
+    return result

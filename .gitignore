@@ -1,0 +1,26 @@
+# 本机运行环境（不入库，按 README 重新安装）
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 模型权重、第三方模型源码与缓存（许可各异，不随本仓库分发）
+models/
+.cache/
+
+# 本地检测记录、上传文件、演示媒体与日志
+data/
+*.log
+*.part*
+
+# 随环境下载的二进制与隔离运行库
+tools/ffmpeg/
+tools/mp_libs/
+
+# 本地凭据与系统文件
+.env
+.env.*
+*.local
+Thumbs.db
+.DS_Store

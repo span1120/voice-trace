@@ -1,0 +1,1947 @@
+'use strict';
+/* ==========================================================================
+   声鉴 VoiceTrace — 前端应用
+   原生 JS 单页应用：首页 / 实时处理 / 取证结果 / 技术原理 / 历史 / 麦克风
+   ========================================================================== */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const state = {
+  health: null,
+  healthTimer: null,
+  demos: [],
+  demosLoaded: false,
+  file: null,
+  mode: 'auto',
+  job: null,
+  result: null,
+  demoAudioId: null,
+  demoAudioPlaying: false,
+  routeToken: 0,
+  charts: [],
+  mic: null,
+};
+
+const MODEL_COLORS = { fused: '#f2f7ff', aasist4: '#ff7d7d', spectra: '#f6b756', ast_spoof: '#6ea8ff', sofia: '#c084fc' };
+const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2' };
+const MODEL_DEFAULT_CARDS = {
+  aasist4: { name: 'AASIST4', role_label: '主判别器 · 语音伪造检测', release: '2026-12', params: '581 M', backbone: 'W2V-BERT 2.0 + AASIST 图注意力', benchmark: '15 个公开测试集汇总 EER 4.05%', license: 'CC BY-NC 4.0' },
+  spectra: { name: 'Spectra-AASIST3', role_label: '独立复核 · 不同骨干架构', release: '2026-12', params: '319 M', backbone: 'XLS-R 300M + KAN-AASIST', benchmark: '汇总 EER 7.70%', license: 'CC BY-NC 4.0' },
+  ast_spoof: { name: 'AST-ASVspoof5', role_label: '候选淘汰 · 实测域外输出反转', release: '2024', params: '86 M', backbone: 'Audio Spectrogram Transformer', benchmark: '本地实测：AI 0.02% / 真人 99.99% Spoof，不参与评分', license: 'BSD-3-Clause' },
+  sofia: { name: 'SOFIA-RawNet2', role_label: '歌声专项 · 合成歌曲人声', release: '2026-06', params: 'RawNet2 + 融合头', backbone: 'RawNet2 波形编码器', benchmark: 'MUSIC8K-O F1 82.5 / SONICS 56.5', license: '研究用途' },
+  audioset: { name: 'AST-AudioSet', role_label: '内容路由 · 语音/歌声/音乐', release: '2021', params: '87 M', backbone: 'Audio Spectrogram Transformer', benchmark: 'AudioSet mAP 0.485（不参与真伪打分）', license: 'BSD-3-Clause' },
+  wavlm_sv: { name: 'WavLM-Base-Plus-SV', role_label: '说话人一致性 · 拼接辅助取证', release: '2022', params: '95 M', backbone: 'WavLM Base+ X-Vector', benchmark: '片段音色相似度，非真伪分类器', license: 'MIT' },
+};
+
+const ICON_PATHS = {
+  upload: '<path d="M12 16V4m0 0L7 9m5-5 5 5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/>',
+  play: '<path d="M7 4.5v15l13-7.5-13-7.5Z" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
+  wave: '<path d="M3 12h2l2-6 3 12 3-16 3 13 2-3h3"/>',
+  shield: '<path d="M12 3 4.5 6v5.2c0 4.6 3.1 8.2 7.5 9.8 4.4-1.6 7.5-5.2 7.5-9.8V6L12 3Z"/><path d="m9 12 2.1 2.1L15.2 10"/>',
+  spark: '<path d="m12 3 1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3Z"/><path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/>',
+  spectrum: '<path d="M4 19V9m4 10V5m4 14V11m4 8V3m4 16v-7"/><path d="M2.5 19.5h19"/>',
+  harmony: '<path d="M3 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0"/><path d="M3 17c2-3 4-3 6 0s4 3 6 0 4-3 6 0" opacity=".5"/>',
+  prosody: '<path d="M3 17 8 9l4 5 4-8 5 6"/><path d="M3 21h18" opacity=".5"/>',
+  speaker: '<circle cx="9" cy="8" r="3.2"/><path d="M3.2 20c.4-3.6 2.7-5.5 5.8-5.5s5.4 1.9 5.8 5.5"/><path d="M16 5.5c1.6.5 2.6 1.9 2.6 3.5s-1 3-2.6 3.5M18 14.8c1.8.7 3 2.3 3.2 4.7"/>',
+  splice: '<path d="M5 4v5a4 4 0 0 0 4 4h6a4 4 0 0 1 4 4v3" stroke-dasharray="2 3"/><circle cx="5" cy="4" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="20" r="1.6" fill="currentColor" stroke="none"/><path d="M12 4v5m0 6v5" opacity=".6"/>',
+  meta: '<path d="M20.6 13.4 12 22l-9-9V4h9l8.6 8.6a.8.8 0 0 1 0 1.1Z" transform="translate(0 -1)"/><circle cx="7.5" cy="8.5" r="1.4" fill="currentColor" stroke="none"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  file: '<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8l-5-5Z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h5"/>',
+  download: '<path d="M12 4v12m0 0 4.5-4.5M12 16l-4.5-4.5M4 19.5h16"/>',
+  print: '<path d="M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><rect x="7" y="14" width="10" height="7" rx="1"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  arrow: '<path d="M5 12h14m0 0-5.5-5.5M19 12l-5.5 5.5"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4"/>',
+  bolt: '<path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  check: '<path d="m4.5 12.5 5 5L19.5 7"/>',
+  alert: '<path d="M12 3.5 2.8 19.5h18.4L12 3.5Z"/><path d="M12 9.5v5M12 17v.4"/>',
+  music: '<path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
+  speech: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12.5h5"/>',
+  lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  external: '<path d="M13 5h6v6M19 5l-8 8M10 6H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>',
+  target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>',
+  book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Z"/><path d="M4 19a2.5 2.5 0 0 1 2.5-2.5H20"/>',
+  history: '<path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
+  headphone: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/>',
+  sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  visual: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-4-4 4-2-2-5 5"/>',
+};
+function icon(name, size = 18, cls = '') {
+  const p = ICON_PATHS[name] || ICON_PATHS.info;
+  return `<svg class="${cls}" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+function fmtTime(t) {
+  t = Math.max(0, Number(t) || 0);
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return `${String(m).padStart(2, '0')}:${String(Math.floor(s)).padStart(2, '0')}`;
+}
+function fmtTimeShort(t) {
+  t = Math.max(0, Number(t) || 0);
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return m > 0 ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${s.toFixed(1)}s`;
+}
+function fmtBytes(b) {
+  b = Number(b) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1073741824) return `${(b / 1048576).toFixed(1)} MB`;
+  return `${(b / 1073741824).toFixed(2)} GB`;
+}
+function toast(msg, type = '') {
+  const stack = $('#toasts');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<span class="ticon">${icon(type === 'err' ? 'alert' : type === 'ok' ? 'check' : 'info', 16)}</span><span>${esc(msg)}</span>`;
+  stack.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateY(6px)'; el.style.transition = '.25s'; setTimeout(() => el.remove(), 300); }, 3600);
+}
+
+/* ==========================================================================
+   全局：健康检查 / 路由 / 导航
+   ========================================================================== */
+function setActiveNav(key) {
+  $$('#mainNav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === key));
+}
+async function refreshHealth() {
+  try {
+    const r = await fetch('/api/health', { cache: 'no-store' });
+    const h = await r.json();
+    state.health = h;
+    const pill = $('#enginePill'), text = $('#engineText');
+    const fr = h.models.files_ready || {};
+    const loaded = h.models.loaded || [];
+    const coreKeys = ['aasist4', 'spectra', 'audioset', 'wavlm_sv'];
+    const coreLoaded = coreKeys.filter((k) => loaded.includes(k)).length;
+    const missing = coreKeys.filter((k) => !fr[k]);
+    if (h.ready && coreLoaded >= coreKeys.length) {
+      pill.className = 'status-pill ok';
+      text.textContent = `GPU 就绪 · ${(h.gpu || '').replace('NVIDIA GeForce ', '')}`;
+    } else if (h.ready && coreLoaded >= 3) {
+      pill.className = 'status-pill ok';
+      text.textContent = `引擎就绪 · ${(h.gpu || '').replace('NVIDIA GeForce ', '')}`;
+    } else if (h.ready) {
+      pill.className = 'status-pill';
+      text.textContent = `模型预热中 · ${coreLoaded}/${coreKeys.length}`;
+    } else {
+      pill.className = 'status-pill warn';
+      text.textContent = missing.length ? '模型文件缺失' : '引擎准备中';
+    }
+    pill.title = `设备：${h.gpu} · 显存 ${(h.vram?.allocated_mb || 0).toFixed(0)} / ${(h.vram?.total_mb || 0).toFixed(0)} MB`;
+    if (!state.demosLoaded) loadDemos();
+  } catch (e) {
+    const pill = $('#enginePill');
+    if (pill) { pill.className = 'status-pill warn'; $('#engineText').textContent = '服务未连接'; }
+  }
+}
+async function loadDemos() {
+  try {
+    const r = await fetch('/api/demos');
+    const d = await r.json();
+    state.demos = d.demos || [];
+    state.demosLoaded = true;
+    if (parseHash().name === 'home') renderHome();
+  } catch (e) { state.demosLoaded = true; }
+}
+function parseHash() {
+  const h = (location.hash || '#/').replace(/^#/, '');
+  if (h.startsWith('/result/')) return { name: 'result', id: h.slice(8).split('?')[0] };
+  if (h.startsWith('/job/')) return { name: 'job', id: h.slice(5).split('?')[0] };
+  if (h.startsWith('/tech')) return { name: 'tech' };
+  if (h.startsWith('/history')) return { name: 'history' };
+  return { name: 'home' };
+}
+async function route() {
+  stopDemoAudio();
+  const token = ++state.routeToken;
+  const r = parseHash();
+  if (r.name === 'home') { setActiveNav('home'); renderHome(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'tech') { setActiveNav('tech'); renderTech(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'history') { setActiveNav('history'); renderHistory(token); window.scrollTo({ top: 0 }); return; }
+  setActiveNav('');
+  if (r.name === 'job') {
+    if (state.job && state.job.id === r.id && ['queued', 'running'].includes(state.job.status)) { renderProcessing(); return; }
+    showLoading('正在连接检测任务…');
+    try {
+      const res = await fetch(`/api/jobs/${r.id}`);
+      const data = await res.json();
+      if (token !== state.routeToken) return;
+      if (!res.ok) throw new Error(data.detail || '任务不存在');
+      if (data.status === 'done' && data.result) {
+        state.result = data.result; state.job = null;
+        location.replace(`#/result/${r.id}`);
+        return;
+      }
+      if (data.status === 'error') { showJobError(data.error || '任务失败', r.id); return; }
+      state.job = {
+        id: r.id, filename: data.filename || '音频文件', mode: data.mode || 'auto', status: data.status,
+        fileSize: data.file_size || 0, events: data.events || [], processed: (data.events || []).length,
+        decoded: null, content: null, models: {}, stages: {}, lastLabels: {}, lastPct: 0, result: null,
+        error: null, ws: null, pollTimer: null, polling: false, oscRaf: 0, finished: false, logLines: 0,
+      };
+      renderProcessing();
+    } catch (e) { if (token === state.routeToken) showJobError(e.message, r.id); }
+    return;
+  }
+  if (r.name === 'result') {
+    if (state.result && state.result.job_id === r.id) { renderResult(state.result); window.scrollTo({ top: 0 }); return; }
+    showLoading('正在载入取证报告…');
+    try {
+      const res = await fetch(`/api/jobs/${r.id}/result`);
+      const data = await res.json();
+      if (token !== state.routeToken) return;
+      if (!res.ok) throw new Error(data.detail || '报告不存在或已被删除');
+      state.result = data;
+      renderResult(data);
+      window.scrollTo({ top: 0 });
+    } catch (e) { if (token === state.routeToken) showJobError(e.message, r.id); }
+  }
+}
+function showLoading(text) {
+  cleanupResultCharts();
+  $('#app').innerHTML = `<div class="empty-state reveal"><div class="es-ico">${icon('wave', 26)}</div><h3>${esc(text)}</h3><p>正在读取本地分析结果…</p></div>`;
+}
+function cleanupResultCharts() {
+  state.charts.forEach((c) => { try { c.destroy && c.destroy(); } catch (e) {} });
+  state.charts = [];
+  if (state._audioCleanup) { try { state._audioCleanup(); } catch (e) {} state._audioCleanup = null; }
+  if (state.job && state.job.oscRaf) { cancelAnimationFrame(state.job.oscRaf); state.job.oscRaf = 0; }
+}
+
+/* ==========================================================================
+   首页
+   ========================================================================== */
+function dropzoneIdleHtml() {
+  return `
+    <div class="drop-visual">
+      <div class="drop-ring r1"></div><div class="drop-ring r2"></div><div class="drop-ring r3"></div>
+      <div class="drop-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div class="drop-title">拖入音频 / 视频，或 <span>点击选择文件</span></div>
+    <p class="drop-sub">只要文件里有声音就能检测：语音、歌曲、访谈、短视频、会议录像、直播回放……视频除了音轨，还会逐帧做画面 AI 生成检测；人声另加修音（Auto-Tune / 音高校正）痕迹检测。</p>
+    <div class="drop-formats"><span class="fmt">WAV</span><span class="fmt">MP3</span><span class="fmt">FLAC</span><span class="fmt">M4A</span><span class="fmt">AAC</span><span class="fmt">OGG</span><span class="fmt">OPUS</span><span class="fmt">WMA</span><span class="fmt">MP4</span><span class="fmt">MKV</span><span class="fmt">MOV</span><span class="fmt">WEBM</span><span class="fmt">AVI</span><span class="fmt">任意音轨</span></div>`;
+}
+function dropzoneFileHtml(f) {
+  const isVideo = /\.(mp4|mkv|mov|webm|avi|m4v|ts|flv|3gp|wmv|mpe?g)$/i.test(f.name) || /^video\//.test(f.type);
+  return `
+    <div class="file-chip">
+      <div class="file-icon">${icon(isVideo ? 'layers' : 'file', 22)}</div>
+      <div class="file-meta"><b>${esc(f.name)}</b><span>${fmtBytes(f.size)} · ${isVideo ? '视频文件（将提取音轨）' : '音频文件'} · 本地处理</span></div>
+      <button class="icon-btn file-remove" id="fileRemove" type="button" title="移除文件">${icon('x', 15)}</button>
+    </div>
+    <div class="drop-change">已选择文件 · <u id="changeFile">点击更换文件</u></div>`;
+}
+function renderHome() {
+  cleanupResultCharts();
+  const demos = state.demos || [];
+  const demoHtml = demos.length ? demos.map((d) => `
+    <div class="demo-item" data-demo="${esc(d.id)}">
+      <button class="demo-play" data-play="${esc(d.id)}" type="button" title="试听">${icon('play', 14)}</button>
+      <div class="demo-info"><b>${esc(d.title)}</b><span>${esc(d.subtitle || '')}</span></div>
+      <span class="demo-exp ${d.expected === 'ai' ? 'ai' : d.expected === 'real' ? 'real' : 'mix'}">${esc(d.expected_label || (d.expected === 'ai' ? '参考：AI' : d.expected === 'real' ? '参考：真人' : '参考'))}</span>
+      <button class="demo-run" data-run="${esc(d.id)}" type="button">检测 ${icon('arrow', 12)}</button>
+    </div>`).join('') : `<div class="demo-note">样例尚未安装。可以直接上传任意本地音视频开始检测。</div>`;
+  const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
+  $('#app').innerHTML = `
+  <section class="hero reveal">
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.4</div>
+    <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
+    <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1 与基频，判断是「声音牵动表情」还是「表演对口型」）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
+    <div class="hero-stats">
+      <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
+      <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
+      <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s</span></div>
+      <div class="stat"><b>100<small>%</small></b><span>本机推理 · 音频与画面不上传云端</span></div>
+    </div>
+  </section>
+
+  <section class="landing-grid">
+    <div class="panel studio-card reveal reveal-d1">
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="上传音频或视频文件">
+        <div id="dropContent">${state.file ? dropzoneFileHtml(state.file) : dropzoneIdleHtml()}</div>
+      </div>
+      <input type="file" id="fileInput" class="hidden" accept="audio/*,video/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.amr,.ape,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts,.flv,.3gp,.wmv,.mpeg,.mpg">
+      <div class="studio-options">
+        <div>
+          <div class="opt-label"><b>内容类型</b><span>自动识别最稳；知道素材是什么时也可以手动指定</span></div>
+          <div class="segmented" id="modeSeg">
+            <button class="seg-btn ${state.mode === 'auto' ? 'active' : ''}" data-mode="auto" type="button"><b>自动识别</b><small>AudioSet 判断语音或歌声</small></button>
+            <button class="seg-btn ${state.mode === 'speech' ? 'active' : ''}" data-mode="speech" type="button"><b>语音 / 说话</b><small>访谈 · 口播 · 通话 · 克隆语音</small></button>
+            <button class="seg-btn ${state.mode === 'song' ? 'active' : ''}" data-mode="song" type="button"><b>歌曲 / 演唱</b><small>先分离人声，再走歌声路径</small></button>
+          </div>
+        </div>
+      </div>
+      <div class="start-row">
+        <button class="btn btn-primary btn-lg" id="startBtn" type="button" ${state.file ? '' : 'disabled'}>${icon('bolt', 18)} 开始取证分析</button>
+        <button class="btn btn-ghost btn-lg" id="micBtnInline" type="button" title="打开实时麦克风检测">${icon('mic', 18)} 实时麦克风</button>
+      </div>
+      <div class="privacy-note">${icon('shield', 15)} 全流程在你这台电脑的 RTX 5060 Ti 上运行；文件只写入本地项目目录，不会发送到任何外部服务器。</div>
+    </div>
+
+    <div class="side-col reveal reveal-d2">
+      <div class="panel side-card mic-cta">
+        <div class="eyebrow">LIVE MIC · 实时声纹听诊</div>
+        <div class="mic-wave">${Array.from({ length: 28 }).map((_, i) => `<i style="height:${8 + ((i * 7) % 18)}px"></i>`).join('')}</div>
+        <div class="m-title">对着麦克风说话，2 秒出一次分</div>
+        <p>4 秒滑动窗口 + 双旗舰模型并行推理。适合现场连麦、直播、通话外放或面试录音的即时筛查，停止后自动生成完整报告。</p>
+        <button class="btn btn-mic btn-lg" id="micBtn" type="button">${icon('mic', 17)} 开始实时检测</button>
+      </div>
+      <div class="panel side-card">
+        <div class="side-card-head"><h3>${icon('headphone', 17)} 试听样例</h3><span class="chip cyan">可一键检测</span></div>
+        <div class="demo-list" id="demoList">${demoHtml}</div>
+        <p class="demo-note">样例仅用于验证工具行为；参考标签是素材来源，不是工具输出。点击「检测」会完整重新跑一遍实时推理。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-head reveal">
+    <div><div class="eyebrow">PIPELINE</div><h2>从声音到证据链，只要一条流水线</h2><p>每一步都输出可复核的中间量；最终分数不是拍脑袋加权，而是概率校准后的对数几率融合。</p></div>
+  </div>
+  <section class="panel pipeline-strip reveal">
+    ${[
+      ['01', '解码与元数据', 'FFmpeg 解码任意音视频，读取容器标签、采样率、立体声信息'],
+      ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
+      ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
+      ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
+      ['05', '多维取证 + 修音', '六维声学取证 + F0 音高轨迹、半音量化、平台与阶梯瞬跳'],
+      ['06', '声画一致性', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频'],
+      ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
+    ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
+  </section>
+
+  <div class="section-head reveal">
+    <div><div class="eyebrow">MODEL STACK</div><h2>不是单点黑箱，而是架构互补的模型阵容</h2><p>当前可用的最强开源权重组合：W2V-BERT 2.0 与 XLS-R 300M 双旗舰 + 图注意力 / KAN 分类头 + RawNet2 歌声专家 + AudioSet 路由 + WavLM 说话人向量；视频另加 Smaug + CommunityForensics 画面检测，人声叠加 CREPE 修音轨迹取证。</p></div>
+  </div>
+  <section class="model-showcase reveal">
+    ${[
+      ['aasist4', '主判别器', '581M', '4.05%', '15 集汇总 EER'],
+      ['spectra', '独立复核', '319M', '7.70%', '15 集汇总 EER'],
+      ['sofia', '歌声专项', 'RawNet2', '82.5', 'MUSIC8K-O F1（论文）'],
+    ].map(([k, role, params, kpi, kpiLabel]) => {
+      const c = cards[k] || MODEL_DEFAULT_CARDS[k];
+      const backbone = k === 'aasist4' ? 'W2V-BERT 2.0' : k === 'spectra' ? 'XLS-R 300M' : k === 'sofia' ? 'RawNet2' : 'AudioSet AST';
+      return `<div class="model-mini"><div class="mm-top"><h4>${esc(c.name)}</h4><span class="chip cyan">${role}</span></div><div class="mm-meta">${esc(c.release || '')} · ${esc(params)} 参数 · ${esc(c.license || '')}</div><p>${esc(c.backbone || '')}。${esc(c.benchmark || '')}。</p><div class="mm-kpi"><div><b>${kpi}</b><span>${kpiLabel}</span></div><div><b>${backbone}</b><span>骨干网络</span></div></div></div>`;
+    }).join('')}
+  </section>
+
+  <div class="footer-note">${icon('alert', 18)}<div><b>科学边界：</b>声鉴给出的是统计性取证判断，不是 100% 的法庭鉴定结论。AASIST4 / Spectra 在说话人语音上很强，但现有语音伪造模型对<b>歌曲、强伴奏、重混响、未知新生成器</b>仍可能漏判或误判；我们用人声分离、歌声专项模型、多模型分歧检测和置信度把这些不确定性显式标出来，而不是藏起来。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合（不是唇语识别，不做换脸或身份认定），并只在高置信时对综合分做上限 ±0.40 logit 的保守调整。</div></div>`;
+  bindHome();
+}
+function bindHome() {
+  const dz = $('#dropzone'), input = $('#fileInput'), startBtn = $('#startBtn');
+  const pick = () => input.click();
+  dz.addEventListener('click', (e) => { if (e.target.closest('#fileRemove')) return; if (e.target.closest('#changeFile')) { pick(); return; } if (!state.file) pick(); else pick(); });
+  dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  input.addEventListener('change', () => { if (input.files && input.files[0]) selectFile(input.files[0]); input.value = ''; });
+  ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove('dragover'); }));
+  dz.addEventListener('drop', (e) => { const f = e.dataTransfer?.files?.[0]; if (f) selectFile(f); });
+  // 阻止浏览器在页面其它位置打开拖入文件
+  if (!window._vtDragBound) {
+    window._vtDragBound = true;
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('drop', (e) => e.preventDefault());
+  }
+  const removeBtn = $('#fileRemove');
+  if (removeBtn) removeBtn.addEventListener('click', (e) => { e.stopPropagation(); state.file = null; refreshDropzone(); });
+  $$('#modeSeg .seg-btn').forEach((b) => b.addEventListener('click', () => { state.mode = b.dataset.mode; $$('#modeSeg .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); }));
+  startBtn.addEventListener('click', () => startFileAnalysis(state.file, state.mode));
+  $('#micBtn').addEventListener('click', openMic);
+  $('#micBtnInline').addEventListener('click', openMic);
+  $$('#demoList [data-play]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleDemo(b.dataset.play); }));
+  $$('#demoList [data-run]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); runDemo(b.dataset.run); }));
+}
+function refreshDropzone() {
+  const content = $('#dropContent'), startBtn = $('#startBtn');
+  if (!content) return;
+  content.innerHTML = state.file ? dropzoneFileHtml(state.file) : dropzoneIdleHtml();
+  if (startBtn) startBtn.disabled = !state.file;
+  const dz = $('#dropzone'); if (dz) dz.classList.toggle('has-file', !!state.file);
+  const rm = $('#fileRemove');
+  if (rm) rm.addEventListener('click', (e) => { e.stopPropagation(); state.file = null; refreshDropzone(); });
+}
+function selectFile(f) {
+  if (f.size > 600 * 1024 * 1024) { toast('文件超过 600 MB 上限，请先裁剪片段', 'err'); return; }
+  if (f.size === 0) { toast('文件为空', 'err'); return; }
+  stopDemoAudio();
+  state.file = f; refreshDropzone();
+}
+async function runDemo(id) {
+  const d = state.demos.find((x) => x.id === id);
+  if (!d) return;
+  stopDemoAudio();
+  toast('正在载入样例音频…');
+  try {
+    const r = await fetch(d.audio_url);
+    if (!r.ok) throw new Error('样例音频加载失败');
+    const blob = await r.blob();
+    const name = d.filename || `${d.title}.mp3`;
+    const file = new File([blob], name, { type: blob.type || 'audio/mpeg' });
+    await startFileAnalysis(file, 'auto');
+  } catch (e) { toast(e.message, 'err'); }
+}
+function toggleDemo(id) {
+  const audio = $('#demoAudio');
+  const btn = $(`#demoList [data-play="${id}"]`);
+  if (state.demoAudioId === id && !audio.paused) { audio.pause(); return; }
+  const d = state.demos.find((x) => x.id === id);
+  if (!d) return;
+  resetDemoButtons();
+  state.demoAudioId = id;
+  audio.src = d.audio_url;
+  audio.play().then(() => { if (btn) { btn.classList.add('playing'); btn.innerHTML = icon('pause', 14); } }).catch(() => toast('浏览器阻止了播放，请再点一次', 'err'));
+  audio.onended = () => { resetDemoButtons(); state.demoAudioId = null; };
+}
+function resetDemoButtons() {
+  $$('#demoList [data-play]').forEach((b) => { b.classList.remove('playing'); b.innerHTML = icon('play', 14); });
+}
+function stopDemoAudio() {
+  const audio = $('#demoAudio');
+  if (audio && !audio.paused) audio.pause();
+  resetDemoButtons();
+  state.demoAudioId = null;
+}
+
+/* ==========================================================================
+   文件分析 & 实时处理视图
+   ========================================================================== */
+async function startFileAnalysis(file, mode) {
+  if (!file) { toast('请先选择文件', 'err'); return; }
+  if (file.size > 600 * 1024 * 1024) { toast('文件超过 600 MB 上限', 'err'); return; }
+  stopDemoAudio();
+  cleanupResultCharts();
+  state.result = null;
+  const job = {
+    id: '', filename: file.name, mode, status: 'uploading', fileSize: file.size, events: [], processed: 0,
+    decoded: null, content: null, models: {}, stages: {}, lastLabels: {}, lastPct: 0, result: null,
+    error: null, ws: null, pollTimer: null, polling: false, oscRaf: 0, finished: false, logLines: 0,
+  };
+  state.job = job;
+  renderProcessing();
+  window.scrollTo({ top: 0 });
+  const fd = new FormData(); fd.append('file', file); fd.append('mode', mode || 'auto');
+  try {
+    const res = await fetch('/api/jobs', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `上传失败（HTTP ${res.status}）`);
+    job.id = data.job_id; job.status = 'queued'; job.filename = data.filename || file.name;
+    history.replaceState(null, '', `#/job/${job.id}`);
+    if (parseHash().name === 'job' && parseHash().id === job.id) { renderProcessing(); } else { location.hash = `#/job/${job.id}`; }
+  } catch (e) {
+    job.status = 'error'; job.error = e.message || String(e);
+    renderProcessing();
+  }
+}
+const PROC_STAGES = [
+  { key: 'decode', label: '解码与内容理解', desc: 'FFmpeg 抽轨 · 元数据 · AST-AudioSet 路由' },
+  { key: 'models', label: '多模型逐窗判别', desc: 'AASIST4 · Spectra-AASIST3 · SOFIA（歌声）' },
+  { key: 'visual', label: '画面 AI 检测', desc: '均匀抽帧 · Smaug 主判别 · 人脸区域复核', videoOnly: true },
+  { key: 'forensics', label: '六维声学取证', desc: '频谱 · 谐波 · 韵律 · 说话人 · 接缝 · 来源' },
+  { key: 'pitch', label: '修音痕迹检测', desc: 'F0 轨迹 · 半音量化 · 平台 · 阶梯瞬跳 · 颤音' },
+  { key: 'av', label: '声画一致性分析', desc: 'MediaPipe 478 点 · 口型/元音/表情时序耦合', videoOnly: true },
+  { key: 'fuse', label: '证据融合与论证', desc: '对数几率加权 · 置信度 · 证据链生成' },
+];
+const STAGE_MAP = { decode: 'decode', route: 'decode', separate: 'models', aasist4: 'models', spectra: 'models', sofia: 'models', visual: 'visual', forensics: 'forensics', pitch: 'pitch', av: 'av', plot: 'fuse', fuse: 'fuse', done: 'fuse' };
+
+function renderProcessing() {
+  cleanupResultCharts();
+  const job = state.job;
+  if (!job) { location.hash = '#/'; return; }
+  if (job.status === 'error') { renderProcErrorInApp(job); return; }
+  const isSong = job.mode === 'song' || job.content?.content_type === 'song';
+  const liveKeys = isSong ? ['aasist4', 'spectra', 'sofia'] : ['aasist4', 'spectra'];
+  $('#app').innerHTML = `
+  <div class="proc-wrap">
+    <div class="proc-top">
+      <div class="proc-file"><div class="file-icon">${icon('wave', 20)}</div><div><b>${esc(job.filename)}</b><span id="procMeta">${fmtBytes(job.fileSize)} · ${job.mode === 'song' ? '歌曲路径' : job.mode === 'speech' ? '语音模式' : '自动识别模式'} · 本机推理</span></div></div>
+      <div class="proc-pct"><span id="procPct">0</span><small>%</small></div>
+    </div>
+    <div class="proc-bar"><div class="proc-bar-fill" id="procFill"></div></div>
+    <div class="proc-grid">
+      <div class="panel proc-panel">
+        <h3>取证流水线</h3>
+        <div id="procStages">
+          ${PROC_STAGES.map((s, i) => `<div class="stage-item" data-stage="${s.key}" ${s.videoOnly ? 'style="display:none"' : ''}><div class="st-ico">${i + 1}</div><div><b>${s.label}</b><span>${s.desc}</span></div></div>`).join('')}
+        </div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);font-size:11.5px;color:var(--muted);line-height:1.7" id="procRoute">${icon('info', 13)} 正在读取内容特征…</div>
+      </div>
+      <div>
+        <div class="osc-card">
+          <div class="osc-head"><span>LIVE SIGNAL · 音轨波形</span><b id="oscInfo">等待解码</b></div>
+          <div class="proc-canvas-wrap"><canvas id="procCanvas"></canvas><div class="osc-scan"></div></div>
+          <div class="osc-status"><div class="st-spin"></div><span id="oscStatus">正在上传文件到本机服务…</span></div>
+        </div>
+        <div class="proc-log" id="procLog"><div class="log-line"><b>00:00</b>声鉴引擎启动，准备解码音轨…</div></div>
+      </div>
+      <div class="panel proc-panel">
+        <h3>实时模型读数</h3>
+        <div class="live-models" id="liveModels">
+          ${liveKeys.map((k) => `<div class="live-model" id="lm-${k}" data-key="${k}"><div class="lm-top"><b>${esc(MODEL_SHORT[k] || k)}</b><span class="lm-val">等待</span></div><div class="lm-track"><div class="lm-fill"></div></div><div class="lm-sub"><span>${k === 'sofia' ? '歌声专项' : k === 'aasist4' ? '主判别器' : '独立复核'}</span><span class="lm-time"></span></div></div>`).join('')}
+        </div>
+        <div style="margin-top:12px;font-size:11.5px;color:var(--muted);line-height:1.7">${icon('shield', 13)} 每个模型独立逐窗推理；任模型完成后立即显示单项 AI 概率，全部完成后融合成最终判决。</div>
+      </div>
+    </div>
+  </div>`;
+  // 回放已收到的事件（例如刷新页面 / 从路由恢复）
+  job.stages = {}; job.lastLabels = {}; job.lastPct = 0; job.logLines = 1;
+  const freshLog = $('#procLog'); if (freshLog) freshLog.innerHTML = `<div class="log-line"><b>00:00</b>声鉴引擎启动，准备解码音轨…</div>`;
+  applyEvents(job.events);
+  startProcOsc();
+  connectJobWS();
+  startJobPolling();
+}
+function renderProcErrorInApp(job) {
+  $('#app').innerHTML = `<div class="panel proc-error reveal"><div class="es-ico" style="margin:0 auto 8px;color:var(--coral)">${icon('alert', 28)}</div><h2>分析没有完成</h2><p>${esc(job.error || '未知错误')}</p><div style="display:flex;gap:10px;justify-content:center"><a class="btn btn-primary" href="#/">${icon('refresh', 16)} 返回检测台</a>${job.id ? `<button class="btn btn-ghost" onclick="location.reload()">${icon('refresh', 16)} 重试</button>` : ''}</div><p class="muted" style="margin-top:14px;font-size:12px">常见原因：文件没有音轨、文件损坏、格式不受 FFmpeg 支持，或模型权重尚未下载完整。</p></div>`;
+}
+function showJobError(msg, id) {
+  cleanupResultCharts();
+  $('#app').innerHTML = `<div class="panel proc-error reveal" style="margin-top:30px"><div class="es-ico" style="margin:0 auto 8px;color:var(--coral)">${icon('alert', 28)}</div><h2>无法打开报告</h2><p>${esc(msg)}</p><a class="btn btn-primary" href="#/">${icon('arrow', 16)} 返回检测台</a></div>`;
+}
+function procMarkStage(key, stateName) {
+  const job = state.job; if (!job) return;
+  job.stages[key] = stateName;
+  const order = PROC_STAGES.map((s) => s.key);
+  const idx = order.indexOf(key);
+  PROC_STAGES.forEach((s, i) => {
+    const el = $(`.stage-item[data-stage="${s.key}"]`);
+    if (!el) return;
+    let st = job.stages[s.key];
+    if (!st) st = i < idx ? 'done' : 'pending';
+    el.classList.remove('active', 'done', 'error');
+    if (st === 'active' || st === 'done' || st === 'error') el.classList.add(st);
+    const ico = el.querySelector('.st-ico');
+    if (!ico) return;
+    if (st === 'active') ico.innerHTML = '<div class="st-spin"></div>';
+    else if (st === 'done') ico.innerHTML = icon('check', 13);
+    else if (st === 'error') ico.innerHTML = icon('x', 13);
+    else ico.textContent = String(i + 1);
+  });
+}
+function addProcLog(text, timeStr) {
+  const box = $('#procLog'); if (!box) return;
+  const job = state.job;
+  const key = text; if (job && job.lastLabels.block === key) return;
+  if (job) job.lastLabels.block = key;
+  const d = new Date(); const ts = timeStr || `${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  const line = document.createElement('div'); line.className = 'log-line'; line.innerHTML = `<b>${esc(ts)}</b>${esc(text)}`;
+  box.appendChild(line); box.scrollTop = box.scrollHeight;
+  while (box.children.length > 80) box.firstChild.remove();
+  if (job) job.logLines++;
+}
+function applyEvents(events) {
+  const job = state.job; if (!job || !events) return;
+  events.forEach((ev) => applyOneEvent(ev));
+}
+function applyOneEvent(ev) {
+  const job = state.job; if (!job || !ev) return;
+  if (ev.type === 'progress') {
+    const pct = clamp(Number(ev.pct) || 0, 0, 100);
+    if (pct >= job.lastPct - 0.01) {
+      job.lastPct = Math.max(job.lastPct, pct);
+      const pp = $('#procPct'), pf = $('#procFill');
+      if (pp) pp.textContent = Math.round(job.lastPct);
+      if (pf) pf.style.width = `${job.lastPct}%`;
+    }
+    const sk = STAGE_MAP[ev.stage] || null;
+    if (sk) {
+      const order = PROC_STAGES.map((s) => s.key); const idx = order.indexOf(sk);
+      order.slice(0, idx).forEach((k) => { if (job.stages[k] !== 'done') procMarkStage(k, 'done'); });
+      procMarkStage(sk, 'active');
+    }
+    const os = $('#oscStatus'); if (os) os.textContent = ev.label || '处理中…';
+    if (ev.label) addProcLog(ev.label);
+    if (ev.model && ev.model_status === 'running') updateLiveModel(ev.model, { status: 'running' });
+    if (ev.stage === 'separate') updateLiveModel('sofia', { status: 'waiting', sub: ev.label || '人声分离中…' });
+  } else if (ev.type === 'decoded') {
+    job.decoded = ev;
+    const meta = $('#procMeta'); if (meta) meta.textContent = `${fmtBytes(job.fileSize)} · ${(ev.duration || 0).toFixed(1)} 秒 · ${ev.sample_rate || '?'} Hz / ${ev.channels || '?'} 声道${ev.is_video ? ' · 含视频轨' : ''} · 本机推理`;
+    const visStage = $('.stage-item[data-stage="visual"]'); if (visStage) visStage.style.display = ev.is_video ? '' : 'none';
+    const avStage = $('.stage-item[data-stage="av"]'); if (avStage) avStage.style.display = ev.is_video ? '' : 'none';
+    const oi = $('#oscInfo'); if (oi) oi.textContent = `${(ev.duration || 0).toFixed(1)} s · ${(ev.sample_rate || 0) / 1000 || '?'} kHz`;
+    addProcLog(`音轨解码完成：${(ev.duration || 0).toFixed(2)} 秒，${ev.sample_rate || '?'} Hz，${ev.channels || '?'} 声道`);
+  } else if (ev.type === 'content') {
+    job.content = ev.content || { content_type: ev.content_type };
+    const r = $('#procRoute');
+    if (r) {
+      const lbl = ev.content_type === 'song' ? '歌曲 / 演唱' : ev.content_type === 'music' ? '纯音乐 / 非人声' : '语音 / 说话';
+      r.innerHTML = `${icon(ev.content_type === 'song' ? 'music' : ev.content_type === 'speech' ? 'speech' : 'wave', 13)} 内容判定：<b style="color:var(--cyan)">${lbl}</b>${ev.content?.route_note ? ' · ' + esc(ev.content.route_note) : ''}`;
+    }
+    addProcLog(`内容路由：${ev.label || ev.content_type}`);
+    if (ev.content_type === 'song') addLiveModelIfNeeded('sofia');
+    if (ev.content_type === 'music') { $$('#liveModels .live-model').forEach((el) => { el.classList.add('done'); }); }
+  } else if (ev.type === 'model_done') {
+    job.models[ev.model] = ev;
+    updateLiveModel(ev.model, { status: 'done', pct: ev.p_fake_pct, seconds: ev.seconds, n: ev.n_windows });
+    addProcLog(`${ev.name} 完成：P(AI) = ${Number(ev.p_fake_pct).toFixed(1)}%（${ev.n_windows} 窗，${Number(ev.seconds).toFixed(2)} s）`);
+  } else if (ev.type === 'model_error') {
+    updateLiveModel(ev.model, { status: 'error', sub: '不可用，已跳过' });
+    addProcLog(`${ev.name} 不可用：${ev.message || '未知错误'}`);
+  } else if (ev.type === 'error') {
+    job.status = 'error'; job.error = ev.message || '分析失败';
+  } else if (ev.type === 'result') {
+    // 由轮询统一接管，避免重复触发
+  }
+}
+function updateLiveModel(key, info) {
+  let el = $(`#lm-${key}`);
+  if (!el) { addLiveModelIfNeeded(key); el = $(`#lm-${key}`); }
+  if (!el) return;
+  el.classList.remove('running', 'done', 'error');
+  const val = el.querySelector('.lm-val'), fill = el.querySelector('.lm-fill'), sub = el.querySelector('.lm-sub span:last-child');
+  if (info.status) el.classList.add(info.status === 'waiting' ? '' : info.status);
+  if (info.status === 'running') { if (val) val.textContent = '推理中…'; if (sub) sub.textContent = '窗口批次处理中'; }
+  if (info.status === 'waiting') { if (sub && info.sub) sub.textContent = info.sub; }
+  if (info.status === 'error') { if (val) val.textContent = '跳过'; if (sub) sub.textContent = info.sub || '不可用'; }
+  if (info.status === 'done') {
+    const p = Number(info.pct) || 0;
+    if (val) val.textContent = `${p.toFixed(1)}%`;
+    if (fill) { fill.style.width = `${p}%`; fill.classList.toggle('ai', p >= 50); fill.classList.toggle('real', p < 50); }
+    if (sub) sub.textContent = `P(AI) · ${info.n ?? '?'} 窗 · ${Number(info.seconds || 0).toFixed(2)} s`;
+    if (val) val.style.color = p >= 50 ? '#ff8f8f' : '#62e8be';
+  }
+}
+function addLiveModelIfNeeded(key) {
+  const box = $('#liveModels'); if (!box || $(`#lm-${key}`)) return;
+  const div = document.createElement('div');
+  div.className = 'live-model'; div.id = `lm-${key}`; div.dataset.key = key;
+  div.innerHTML = `<div class="lm-top"><b>${esc(MODEL_SHORT[key] || key)}</b><span class="lm-val">等待</span></div><div class="lm-track"><div class="lm-fill"></div></div><div class="lm-sub"><span>${key === 'sofia' ? '歌声专项' : key === 'aasist4' ? '主判别器' : '独立复核'}</span><span></span></div>`;
+  box.appendChild(div);
+}
+function startProcOsc() {
+  const job = state.job; if (!job) return;
+  const canvas = $('#procCanvas'); if (!canvas) return;
+  let t = 0;
+  const draw = () => {
+    if (!state.job || state.job !== job) return;
+    if (!document.body.contains(canvas)) return;
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w < 10 || h < 10) { job.oscRaf = requestAnimationFrame(draw); return; }
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+    // grid
+    ctx.strokeStyle = 'rgba(100,140,175,.12)'; ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 42) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 0; y < h; y += 34) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    const mid = h / 2;
+    ctx.strokeStyle = 'rgba(100,140,175,.22)'; ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke();
+    const peaks = job.decoded?.peaks;
+    if (peaks && peaks.length > 4) {
+      ctx.beginPath();
+      const n = peaks.length, grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, 'rgba(61,219,201,.20)'); grad.addColorStop(1, 'rgba(95,157,255,.04)');
+      for (let i = 0; i < n; i++) { const x = i / n * w, y = mid - peaks[i] * (h * 0.40); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+      for (let i = n - 1; i >= 0; i--) { const x = i / n * w, y = mid + peaks[i] * (h * 0.40); ctx.lineTo(x, y); }
+      ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) { const x = i / n * w, y = mid - peaks[i] * (h * 0.40); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+      ctx.strokeStyle = '#49e0d0'; ctx.lineWidth = 1.35; ctx.shadowColor = 'rgba(61,219,201,.6)'; ctx.shadowBlur = 9; ctx.stroke(); ctx.shadowBlur = 0;
+    } else {
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 3) {
+        const u = x / w;
+        const env = Math.sin(u * Math.PI * 3 + t * 0.7) * 0.35 + Math.sin(u * Math.PI * 7 - t * 1.1) * 0.18 + Math.sin(u * Math.PI * 13 + t * 0.4) * 0.1;
+        const y = mid + env * (h * 0.28) * (0.5 + 0.5 * Math.sin(u * Math.PI));
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = 'rgba(73,224,208,.8)'; ctx.lineWidth = 1.5; ctx.shadowColor = 'rgba(61,219,201,.7)'; ctx.shadowBlur = 10; ctx.stroke(); ctx.shadowBlur = 0;
+    }
+    t += 0.035;
+    job.oscRaf = requestAnimationFrame(draw);
+  };
+  job.oscRaf = requestAnimationFrame(draw);
+}
+function connectJobWS() {
+  const job = state.job; if (!job || !job.id || job.finished) return;
+  if (job.ws) { try { job.ws.close(); } catch (e) {} job.ws = null; }
+  try {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws/jobs/${job.id}`);
+    job.ws = ws;
+    ws.onmessage = () => { pollJob(); };
+    ws.onclose = () => { if (state.job === job) job.ws = null; };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  } catch (e) {}
+}
+function startJobPolling() {
+  const job = state.job; if (!job) return;
+  if (job.pollTimer) clearInterval(job.pollTimer);
+  job.pollTimer = setInterval(() => pollJob(), 700);
+  setTimeout(() => pollJob(), 150);
+}
+async function pollJob() {
+  const job = state.job;
+  if (!job || !job.id || job.polling || job.finished) return;
+  job.polling = true;
+  try {
+    const res = await fetch(`/api/jobs/${job.id}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (state.job !== job) return;
+    if (!res.ok) { failJob(job, data.detail || '任务状态读取失败'); return; }
+    const events = data.events || [];
+    if (events.length > job.processed) {
+      const fresh = events.slice(job.processed);
+      job.processed = events.length;
+      job.events = events;
+      applyEvents(fresh);
+    }
+    if (data.status === 'done' && data.result) { finishJob(job, data.result); return; }
+    if (data.status === 'error') { failJob(job, data.error || '分析失败'); return; }
+  } catch (e) {
+    // 短暂网络抖动：继续轮询
+  } finally {
+    if (state.job === job) job.polling = false;
+  }
+}
+function stopJobResources(job) {
+  if (!job) return;
+  if (job.pollTimer) { clearInterval(job.pollTimer); job.pollTimer = null; }
+  if (job.ws) { try { job.ws.close(); } catch (e) {} job.ws = null; }
+  if (job.oscRaf) { cancelAnimationFrame(job.oscRaf); job.oscRaf = 0; }
+}
+function finishJob(job, result) {
+  if (job.finished) return;
+  job.finished = true; job.status = 'done'; job.result = result;
+  stopJobResources(job);
+  state.result = result;
+  if (parseHash().name === 'result' && parseHash().id === result.job_id) {
+    renderResult(result); window.scrollTo({ top: 0 });
+  } else {
+    location.hash = `#/result/${result.job_id}`;
+  }
+}
+function failJob(job, msg) {
+  job.finished = true; job.status = 'error'; job.error = msg;
+  stopJobResources(job);
+  renderProcErrorInApp(job);
+}
+
+/* ==========================================================================
+   Graph helpers (sparkline / result timeline)
+   ========================================================================== */
+function setupCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || canvas.parentElement?.clientWidth || 300;
+  const h = canvas.clientHeight || 40;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return { ctx, w, h };
+}
+function drawSparkline(canvas, values, color) {
+  if (!canvas) return;
+  const { ctx, w, h } = setupCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  if (!values || !values.length) return;
+  const pad = 3, n = values.length;
+  const xAt = (i) => n === 1 ? w / 2 : pad + (w - pad * 2) * i / (n - 1);
+  const yAt = (v) => h - pad - (h - pad * 2) * clamp(v, 0, 100) / 100;
+  // 50% 中线
+  ctx.strokeStyle = 'rgba(120,160,195,.2)'; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.moveTo(0, yAt(50)); ctx.lineTo(w, yAt(50)); ctx.stroke(); ctx.setLineDash([]);
+  // fill
+  const grad = ctx.createLinearGradient(0, 0, 0, h); grad.addColorStop(0, color + '44'); grad.addColorStop(1, color + '00');
+  ctx.beginPath(); ctx.moveTo(xAt(0), h); values.forEach((v, i) => ctx.lineTo(xAt(i), yAt(v))); ctx.lineTo(xAt(n - 1), h); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+  ctx.beginPath(); values.forEach((v, i) => { i === 0 ? ctx.moveTo(xAt(i), yAt(v)) : ctx.lineTo(xAt(i), yAt(v)); });
+  ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.stroke();
+  if (n <= 24) values.forEach((v, i) => { ctx.beginPath(); ctx.arc(xAt(i), yAt(v), 2, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); });
+}
+
+class TimelineChart {
+  constructor(canvas, wrap, tooltip, result, onSeek) {
+    this.canvas = canvas; this.wrap = wrap; this.tooltip = tooltip; this.result = result; this.onSeek = onSeek;
+    this.duration = Math.max(0.5, result.audio?.duration || 0.5);
+    this.timeline = result.timeline || [];
+    this.peaks = result.audio?.peaks || [];
+    this.models = result.models || [];
+    this.visible = new Set(['fused', ...this.models.map((m) => m.key)]);
+    this.playhead = 0; this.hoverX = null; this.raf = 0;
+    this.padL = 46; this.padR = 14; this.padT = 14; this.padB = 22;
+    this.waveTop = 12; this.waveH = 74; this.probTop = 98; this.probH = 158;
+    this._onMove = (e) => this.handleMove(e); this._onLeave = () => { this.hoverX = null; this.tooltip.classList.remove('show'); this.draw(); }; this._onClick = (e) => this.handleClick(e);
+    canvas.addEventListener('mousemove', this._onMove); canvas.addEventListener('mouseleave', this._onLeave); canvas.addEventListener('click', this._onClick);
+    this._onResize = () => this.draw(); window.addEventListener('resize', this._onResize);
+    this.draw();
+  }
+  setPlayhead(t) { this.playhead = t; this.draw(); }
+  destroy() { cancelAnimationFrame(this.raf); this.canvas.removeEventListener('mousemove', this._onMove); this.canvas.removeEventListener('mouseleave', this._onLeave); this.canvas.removeEventListener('click', this._onClick); window.removeEventListener('resize', this._onResize); }
+  xOf(t) { const { w } = setupCanvas(this.canvas); return this.padL + (w - this.padL - this.padR) * clamp(t / this.duration, 0, 1); }
+  tOf(x) { const { w } = setupCanvas(this.canvas); return clamp((x - this.padL) / Math.max(1, w - this.padL - this.padR), 0, 1) * this.duration; }
+  draw() {
+    const canvas = this.canvas;
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w < 20 || h < 20) return;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+    const { padL, padR, padT, padB, probTop, probH } = this; const plotW = w - padL - padR; const xOf = (t) => padL + plotW * clamp(t / this.duration, 0, 1);
+    const yWaveMid = this.waveTop + this.waveH / 2, waveHalf = this.waveH * 0.42;
+    const yBase = probTop + probH, yOf = (p) => yBase - probH * clamp(p, 0, 100) / 100;
+    // 背景带
+    ctx.fillStyle = 'rgba(110,145,180,.035)'; ctx.fillRect(padL, probTop, plotW, probH);
+    // 风险区底色
+    ctx.fillStyle = 'rgba(240,189,94,.045)'; ctx.fillRect(padL, yOf(85), plotW, yOf(65) - yOf(85));
+    ctx.fillStyle = 'rgba(255,107,107,.065)'; ctx.fillRect(padL, yOf(100), plotW, yOf(85) - yOf(100));
+    // 疑似区间
+    (this.result.score?.partial_segments || []).forEach((s) => {
+      const x1 = xOf(s.start), x2 = xOf(s.end);
+      const g = ctx.createLinearGradient(0, probTop, 0, yBase); g.addColorStop(0, 'rgba(255,107,107,.18)'); g.addColorStop(1, 'rgba(255,107,107,.035)');
+      ctx.fillStyle = g; ctx.fillRect(x1, probTop, Math.max(2, x2 - x1), probH);
+      ctx.strokeStyle = 'rgba(255,107,107,.45)'; ctx.setLineDash([4, 4]); ctx.strokeRect(x1 + .5, probTop + .5, Math.max(1, x2 - x1 - 1), probH - 1); ctx.setLineDash([]);
+    });
+    // 水平阈值线
+    [[35, 'rgba(110,150,185,.3)'], [65, 'rgba(240,189,94,.45)'], [85, 'rgba(255,107,107,.5)']].forEach(([p, c]) => {
+      ctx.strokeStyle = c; ctx.lineWidth = 1; ctx.setLineDash(p === 65 || p === 85 ? [4, 4] : [2, 5]); ctx.beginPath(); ctx.moveTo(padL, yOf(p) + .5); ctx.lineTo(w - padR, yOf(p) + .5); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(135,160,186,.8)'; ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'right'; ctx.fillText(String(p), padL - 7, yOf(p) + 3.5);
+    });
+    ctx.fillStyle = 'rgba(135,160,186,.8)'; ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'right'; ctx.fillText('AI %', padL - 7, yOf(100) + 10);
+    // 波形
+    ctx.fillStyle = 'rgba(110,145,180,.55)'; ctx.font = '9.5px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'left'; ctx.fillText('WAVEFORM', padL + 6, this.waveTop + 11);
+    ctx.strokeStyle = 'rgba(110,145,180,.12)'; ctx.beginPath(); ctx.moveTo(padL, yWaveMid); ctx.lineTo(w - padR, yWaveMid); ctx.stroke();
+    const peaks = this.peaks;
+    if (peaks && peaks.length) {
+      const n = peaks.length; const barW = plotW / n;
+      ctx.fillStyle = 'rgba(75,224,208,.62)';
+      for (let i = 0; i < n; i++) {
+        const x = padL + i * barW; const amp = Math.max(0.5, peaks[i] * waveHalf);
+        ctx.fillRect(x, yWaveMid - amp, Math.max(1, barW * 0.72), amp * 2);
+      }
+    }
+    // 时间刻度
+    ctx.fillStyle = 'rgba(120,146,172,.8)'; ctx.textAlign = 'center'; ctx.font = '10px "Bahnschrift", Consolas, monospace';
+    const tickCount = Math.max(2, Math.min(9, Math.floor(plotW / 110)));
+    for (let i = 0; i <= tickCount; i++) { const t = this.duration * i / tickCount; const x = xOf(t); ctx.fillText(fmtTime(t), x, h - 7); ctx.strokeStyle = 'rgba(110,145,180,.12)'; ctx.beginPath(); ctx.moveTo(x, probTop); ctx.lineTo(x, yBase); ctx.stroke(); }
+    // 曲线
+    const wins = this.timeline;
+    if (wins.length) {
+      const points = wins.map((wd) => ({ x: xOf((wd.start + wd.end) / 2), y: yOf(wd.p_ai) }));
+      // 端点延伸
+      points.unshift({ x: xOf(0), y: yOf(wins[0].p_ai) });
+      points.push({ x: xOf(this.duration), y: yOf(wins[wins.length - 1].p_ai) });
+      const drawCurve = (pts, color, width, fill) => {
+        ctx.beginPath(); pts.forEach((p, i) => { i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y); });
+        if (fill) {
+          const g = ctx.createLinearGradient(0, probTop, 0, yBase); g.addColorStop(0, fill[0]); g.addColorStop(1, fill[1]);
+          ctx.save(); ctx.lineTo(pts[pts.length - 1].x, yBase); ctx.lineTo(pts[0].x, yBase); ctx.closePath(); ctx.fillStyle = g; ctx.fill(); ctx.restore();
+        }
+        ctx.beginPath(); pts.forEach((p, i) => { i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y); });
+        ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+      };
+      // 各模型细线
+      this.models.forEach((m) => {
+        if (!this.visible.has(m.key)) return;
+        const pts = wins.map((wd) => ({ x: xOf((wd.start + wd.end) / 2), y: yOf(wd.models?.[m.key] ?? m.window_pct?.[wd.index] ?? 0) }));
+        if (!pts.length) return;
+        pts.unshift({ x: xOf(0), y: pts[0].y }); pts.push({ x: xOf(this.duration), y: pts[pts.length - 1].y });
+        drawCurve(pts, MODEL_COLORS[m.key] + 'b8', 1.25, null);
+      });
+      // 融合主曲线
+      if (this.visible.has('fused')) {
+        drawCurve(points, '#f4fbff', 2.3, ['rgba(245,251,255,.16)', 'rgba(245,251,255,0)']);
+        wins.forEach((wd) => {
+          const x = xOf((wd.start + wd.end) / 2), y = yOf(wd.p_ai);
+          ctx.beginPath(); ctx.arc(x, y, wd.flag === 'suspicious' ? 3.4 : 2.2, 0, Math.PI * 2); ctx.fillStyle = wd.flag === 'suspicious' ? '#ff6b6b' : wd.flag === 'low' ? '#2ee6a8' : '#f0bd5e'; ctx.fill();
+          ctx.strokeStyle = 'rgba(7,11,17,.9)'; ctx.lineWidth = 1; ctx.stroke();
+        });
+      }
+    }
+    // 悬停与播放指针
+    if (this.hoverX != null) { ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(this.hoverX, this.waveTop); ctx.lineTo(this.hoverX, yBase); ctx.stroke(); ctx.setLineDash([]); }
+    const px = xOf(this.playhead);
+    ctx.strokeStyle = 'rgba(255,255,255,.88)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px, 4); ctx.lineTo(px, yBase + 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px - 5, 3); ctx.lineTo(px + 5, 3); ctx.lineTo(px, 10); ctx.closePath(); ctx.fillStyle = '#fff'; ctx.fill();
+  }
+  nearestWindow(t) {
+    if (!this.timeline.length) return null;
+    let best = this.timeline[0], bd = Infinity;
+    this.timeline.forEach((wd) => { const c = (wd.start + (wd.end ?? wd.start + 4)) / 2; const d = Math.abs(c - t); if (d < bd) { bd = d; best = wd; } });
+    return best;
+  }
+  handleMove(e) {
+    const rect = this.canvas.getBoundingClientRect(); const x = e.clientX - rect.left;
+    if (x < this.padL || x > rect.width - this.padR) { this.hoverX = null; this.tooltip.classList.remove('show'); this.draw(); return; }
+    this.hoverX = x; const t = this.tOf(x); const wd = this.nearestWindow(t);
+    this.draw();
+    if (!wd) { this.tooltip.classList.remove('show'); return; }
+    const rows = this.models.map((m) => `<div class="tt-row"><span style="color:${MODEL_COLORS[m.key]}">${esc(m.name)}</span><b>${(wd.models?.[m.key] ?? 0).toFixed(1)}%</b></div>`).join('');
+    this.tooltip.innerHTML = `<div class="tt-time"><span>窗口 ${String(wd.index + 1).padStart(2, '0')}</span><span>${fmtTimeShort(wd.start)} – ${fmtTimeShort(wd.end)}</span></div><div class="tt-row"><span>融合 AI 概率</span><b style="color:${wd.p_ai >= 65 ? '#ff8c8c' : wd.p_ai <= 35 ? '#6ce9c4' : '#f2d08f'}">${wd.p_ai.toFixed(1)}%</b></div>${rows}<div class="tt-row" style="margin-top:4px;color:var(--muted)"><span>${wd.flag === 'suspicious' ? '高度可疑窗口' : wd.flag === 'low' ? '倾向真实窗口' : '混合/过渡窗口'}</span><span>点击跳转</span></div>`;
+    const wrapW = this.wrap.clientWidth; let left = x + 16; if (left + 200 > wrapW) left = x - 200 - 12; const top = clamp(e.clientY - rect.top - 30, 8, this.wrap.clientHeight - 160);
+    this.tooltip.style.left = `${Math.max(8, left)}px`; this.tooltip.style.top = `${top}px`; this.tooltip.classList.add('show');
+  }
+  handleClick(e) { const rect = this.canvas.getBoundingClientRect(); const t = this.tOf(e.clientX - rect.left); if (this.onSeek) this.onSeek(t); }
+}
+
+/* ==========================================================================
+   结果页
+   ========================================================================== */
+const DIM_ICONS = { spectral_ceiling: 'spectrum', harmonic_texture: 'harmony', micro_prosody: 'prosody', speaker_consistency: 'speaker', splice_phase: 'splice', provenance: 'meta', av_consistency: 'visual' };
+const DIM_ORDER_HINT = ['spectral_ceiling', 'harmonic_texture', 'micro_prosody', 'speaker_consistency', 'splice_phase', 'provenance', 'av_consistency'];
+
+function ringOffset(pct) { const C = 2 * Math.PI * 92; return C * (1 - clamp(pct, 0, 100) / 100); }
+function verdictToneClass(tone) { return ['ai', 'ai_soft', 'real', 'real_soft', 'neutral'].includes(tone) ? `tone-${tone}` : 'tone-neutral'; }
+
+/* ---------- 修音 / 画面检测的轻量 Canvas 图表 ---------- */
+function pvCanvasSetup(canvas, h) {
+  if (!canvas) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(300, Math.round(canvas.getBoundingClientRect().width || canvas.parentElement?.clientWidth || 560));
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  canvas.style.width = '100%'; canvas.style.height = `${h}px`;
+  const ctx = canvas.getContext('2d'); if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  return { ctx, w, h };
+}
+function pvEmptyCanvas(ctx, w, h, text) {
+  ctx.fillStyle = '#788da4'; ctx.font = '12px "Microsoft YaHei UI", sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(text || '暂无数据', w / 2, h / 2);
+}
+function midiNoteName(m) {
+  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const r = Math.round(m); return `${names[((r % 12) + 12) % 12]}${Math.floor(r / 12) - 1}`;
+}
+function drawPitchCharts(pitch) {
+  if (!pitch) return;
+  // 1) 半音残差直方图
+  const hist = pitch.histogram || {};
+  const hc = hist.centers || [], hv = hist.counts_pct || [];
+  const hcvs = document.getElementById('pitchHistogram');
+  const hs = pvCanvasSetup(hcvs, 230);
+  if (hs) {
+    const { ctx, w, h } = hs; const padL = 40, padR = 14, padT = 14, padB = 30; const pw = w - padL - padR, ph = h - padT - padB;
+    if (!hc.length || !hv.length) pvEmptyCanvas(ctx, w, h, '无有效浊音帧');
+    else {
+      const maxV = Math.max(...hv, 0.01) * 1.15;
+      const yOf = (v) => padT + ph * (1 - v / maxV);
+      ctx.font = '10.5px "Microsoft YaHei UI", sans-serif'; ctx.fillStyle = '#788da4'; ctx.textAlign = 'right';
+      [0, 0.25, 0.5, 0.75, 1].forEach((f) => { const y = padT + ph * (1 - f); ctx.strokeStyle = 'rgba(100,137,172,.16)'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); ctx.fillText(`${(maxV * f).toFixed(0)}%`, padL - 6, y + 3.5); });
+      const bw = pw / hc.length;
+      hc.forEach((c, i) => {
+        const v = Number(hv[i] || 0), y = yOf(v), x = padL + (i + 0.08) * bw, bw2 = Math.max(1, bw * 0.86);
+        const ac = Math.abs(Number(c));
+        ctx.fillStyle = ac <= 10 ? 'rgba(61,219,201,.85)' : ac <= 20 ? 'rgba(246,183,86,.75)' : 'rgba(255,111,107,.72)';
+        ctx.fillRect(x, y, bw2, padT + ph - y);
+      });
+      ctx.strokeStyle = 'rgba(112,154,194,.4)'; ctx.beginPath(); ctx.moveTo(padL, padT + ph); ctx.lineTo(w - padR, padT + ph); ctx.stroke();
+      ctx.fillStyle = '#788da4'; ctx.textAlign = 'center';
+      [-50, -25, 0, 25, 50].forEach((c) => { const x = padL + ((c + 50) / 100) * pw; ctx.fillText(`${c > 0 ? '+' : ''}${c}`, x, h - 10); });
+      const topIdx = hv.indexOf(Math.max(...hv));
+      if (topIdx >= 0) { ctx.fillStyle = '#e9f1f9'; ctx.textAlign = 'left'; ctx.font = '10.5px "Microsoft YaHei UI", sans-serif'; ctx.fillText(`峰值 ${Number(hv[topIdx]).toFixed(0)}% @ ${Number(hc[topIdx]).toFixed(1)} 音分`, padL + 4, padT + 10); }
+    }
+  }
+  // 2) F0 轮廓
+  const pts = pitch.contour || [];
+  const ccvs = document.getElementById('pitchContour');
+  const cs = pvCanvasSetup(ccvs, 230);
+  if (cs) {
+    const { ctx, w, h } = cs; const padL = 46, padR = 12, padT = 12, padB = 28; const pw = w - padL - padR, ph = h - padT - padB;
+    const finite = pts.filter((p) => p && p[1] != null).map((p) => Number(p[1]));
+    if (!finite.length) pvEmptyCanvas(ctx, w, h, '无有效 F0 轮廓');
+    else {
+      const t0 = Number(pts[0]?.[0] ?? 0), t1 = Number(pts[pts.length - 1]?.[0] ?? t0 + 1) || 1;
+      const rawMin = Math.min(...finite), rawMax = Math.max(...finite);
+      const minM = Math.floor(rawMin - 0.6), maxM = Math.ceil(rawMax + 0.6);
+      const span = Math.max(1, maxM - minM);
+      const xOf = (t) => padL + ((t - t0) / Math.max(1e-6, t1 - t0)) * pw;
+      const yOf = (m) => padT + ((maxM - m) / span) * ph;
+      const labelStep = span > 24 ? Math.ceil(span / 12) : span > 12 ? 2 : 1;
+      ctx.font = '10px "Microsoft YaHei UI", sans-serif';
+      for (let m = minM; m <= maxM; m++) {
+        const y = yOf(m);
+        ctx.strokeStyle = (m % 12 === 0) ? 'rgba(112,154,194,.3)' : 'rgba(100,137,172,.1)';
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        if (m % labelStep === 0) { ctx.fillStyle = m % 12 === 0 ? '#b3c4d6' : '#788da4'; ctx.textAlign = 'right'; ctx.fillText(`${midiNoteName(m)}`, padL - 5, y + 3.2); }
+      }
+      // 瞬跳时间线
+      (pitch.snap_events || []).forEach((e) => { const x = xOf(Number(e.time || 0)); if (x < padL || x > w - padR) return; ctx.strokeStyle = 'rgba(255,111,107,.45)'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = '#ff8c8c'; ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x - 3.5, padT - 5); ctx.lineTo(x + 3.5, padT - 5); ctx.closePath(); ctx.fill(); });
+      // F0 轨迹
+      ctx.strokeStyle = '#3ddbc9'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.beginPath(); let pen = false;
+      pts.forEach((p) => { if (!p || p[1] == null) { pen = false; return; } const x = xOf(Number(p[0])), y = yOf(Number(p[1])); if (!pen) { ctx.moveTo(x, y); pen = true; } else ctx.lineTo(x, y); });
+      ctx.stroke();
+      // 时间刻度
+      ctx.fillStyle = '#788da4'; ctx.textAlign = 'center';
+      for (let i = 0; i <= 4; i++) { const t = t0 + (t1 - t0) * (i / 4); ctx.fillText(`${t.toFixed(1)}s`, clamp(padL + pw * (i / 4), padL + 10, w - padR - 10), h - 9); }
+    }
+  }
+}
+function drawVisualTimeline(vis) {
+  if (!vis) return;
+  const cvs = document.getElementById('visualTimeline');
+  const s = pvCanvasSetup(cvs, 230); if (!s) return;
+  const { ctx, w, h } = s; const frames = vis.frames || []; const padL = 38, padR = 12, padT = 16, padB = 30; const pw = w - padL - padR, ph = h - padT - padB;
+  if (!frames.length) { pvEmptyCanvas(ctx, w, h, '无采样帧'); return; }
+  const yOf = (v) => padT + ph * (1 - clamp(v, 0, 100) / 100);
+  ctx.font = '10.5px "Microsoft YaHei UI", sans-serif';
+  [0, 25, 50, 75, 100].forEach((v) => {
+    const y = yOf(v);
+    ctx.strokeStyle = v === 50 ? 'rgba(246,183,86,.55)' : 'rgba(100,137,172,.15)';
+    ctx.setLineDash(v === 50 ? [4, 4] : []); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = v === 50 ? '#f6b856' : '#788da4'; ctx.textAlign = 'right'; ctx.fillText(`${v}%`, padL - 5, y + 3.5);
+  });
+  const n = frames.length, slot = pw / n, bw = Math.max(6, slot * 0.58);
+  frames.forEach((f, i) => {
+    const v = Number(f.p_ai || 0), x = padL + i * slot + (slot - bw) / 2, y = yOf(v);
+    ctx.fillStyle = v >= 85 ? 'rgba(255,107,107,.88)' : v >= 50 ? 'rgba(255,159,90,.85)' : v >= 15 ? 'rgba(246,183,86,.72)' : 'rgba(61,219,201,.78)';
+    ctx.fillRect(x, y, bw, padT + ph - y);
+    ctx.fillStyle = '#788da4'; ctx.textAlign = 'center'; ctx.font = '9.5px "Microsoft YaHei UI", sans-serif';
+    if (n <= 14 || i % 2 === 0) ctx.fillText(`${Number(f.time || 0).toFixed(1)}s`, padL + i * slot + slot / 2, h - 10);
+  });
+  // 人脸区域概率折线
+  ctx.strokeStyle = '#f6b856'; ctx.fillStyle = '#ffd27d'; ctx.lineWidth = 1.6; ctx.beginPath(); let pen = false;
+  frames.forEach((f, i) => {
+    if (f.p_face_ai == null) { pen = false; return; }
+    const x = padL + i * slot + slot / 2, y = yOf(Number(f.p_face_ai));
+    if (!pen) { ctx.moveTo(x, y); pen = true; } else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  frames.forEach((f, i) => {
+    if (f.p_face_ai == null) return;
+    const x = padL + i * slot + slot / 2, y = yOf(Number(f.p_face_ai));
+    ctx.fillStyle = '#ffd27d'; ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fill();
+  });
+  // 图例
+  ctx.font = '10px "Microsoft YaHei UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#b3c4d6';
+  ctx.fillStyle = '#3ddbc9'; ctx.fillRect(padL + 2, 4, 8, 8); ctx.fillStyle = '#b3c4d6'; ctx.fillText('逐帧融合 P(AI)', padL + 14, 12);
+  ctx.fillStyle = '#f6b856'; ctx.beginPath(); ctx.arc(padL + 104, 8, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#b3c4d6'; ctx.fillText('人脸区域 P(AI)', padL + 112, 12);
+}
+
+function renderResult(r) {
+  cleanupResultCharts();
+  state.result = r; state.job = null;
+  const v = r.verdict || {}, sc = r.score || {}, ex = r.explanations || {}, conf = sc.confidence || {};
+  const noVoice = v.key === 'no_voice' || r.content?.content_type === 'music';
+  const pct = noVoice ? null : Number(sc.p_ai ?? 0);
+  const pctRounded = pct == null ? null : Math.round(pct);
+  const tone = verdictToneClass(v.tone);
+  const models = r.models || [];
+  const dims = (r.dimensions || []).slice().sort((a, b) => DIM_ORDER_HINT.indexOf(a.id) - DIM_ORDER_HINT.indexOf(b.id));
+  const activeModelKeys = models.map((m) => m.key);
+  const info = r.audio?.info || {}, content = r.content || {}, quality = r.quality || {};
+  const timeline = r.timeline || [];
+  const hopSec = timeline.length >= 2 ? Math.max(0.1, Math.abs(Number(timeline[1].start || 0) - Number(timeline[0].start || 0))) : 1.0;
+  const hopTxt = `${hopSec.toFixed(1)} s`;
+  const isVideo = !!info.is_video;
+  const audioSrc = r.audio_url ? `${r.audio_url}?t=${Date.now()}` : '';
+  const specSrc = r.spectrogram_url ? `${r.spectrogram_url}?t=${Date.now()}` : '';
+  const verified = r._verified ? '' : '';
+
+  // 关键 KPI
+  const kpis = [
+    ['置信度', `${Number(conf.score ?? 0).toFixed(0)}`, `/ 100 · ${conf.label || '—'}`, ''],
+    ['模型一致性', `${Math.round((1 - Math.min(1, (sc.model_spread_pct || 0) / 100)) * 100)}`, `% · 分歧 ${Number(sc.model_spread_pct || 0).toFixed(1)}pp`, ''],
+    ['有效时长', `${Number(r.audio?.duration || 0).toFixed(1)}`, 's', ''],
+    ['分析耗时', `${Number(r.elapsed_seconds || 0).toFixed(1)}`, 's · 本机 GPU', ''],
+  ];
+  // 证据
+  const reasonsAi = (ex.for_ai || []).slice(0, 6);
+  const reasonsReal = (ex.for_real || []).slice(0, 6);
+  const reasonList = (list, emptyText) => list.length ? list.map((x, i) => `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p></div></div>`).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
+  const limits = (ex.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
+  // 维度卡
+  const dimsHtml = dims.map((d) => {
+    const isAv = d.id === 'av_consistency';
+    const lvl = ['ai', 'real', 'neutral', 'na'].includes(d.level) ? d.level : (d.ai_score == null ? 'na' : d.ai_score >= 55 ? 'ai' : d.ai_score <= 38 ? 'real' : 'neutral');
+    const lvlLabel = isAv
+      ? (lvl === 'ai' ? '声画不一致线索' : lvl === 'real' ? '声画高度一致' : lvl === 'neutral' ? '声画证据混合' : '不适用')
+      : (lvl === 'ai' ? 'AI 倾向线索' : lvl === 'real' ? '真实倾向线索' : lvl === 'neutral' ? '中性 / 重叠区' : '不适用');
+    const score = d.ai_score == null ? null : Number(d.ai_score);
+    const metrics = (d.metrics || []).map((m) => `<span class="dim-metric"><i>${esc(m.label)}</i><b>${esc(m.value)}</b></span>`).join('');
+    let extraDetail = '';
+    if (Array.isArray(d.band_scan) && d.band_scan.length) {
+      const numTxt = (x, unit = '') => (x == null ? '—' : `${Number(x).toFixed(1)}${unit}`);
+      const bsRows = d.band_scan.map((b) => `<tr class="${b.selected ? 'bs-selected' : ''}${b.eligible ? '' : ' bs-muted'}"><td>${Number(b.khz)} kHz${b.selected ? ' <span class="bs-flag">选中</span>' : ''}</td><td>${numTxt(b.low_db, ' dB')}</td><td>${numTxt(b.high_db, ' dB')}</td><td>${b.drop_db == null ? '—' : `${Number(b.drop_db) > 0 ? '+' : ''}${Number(b.drop_db).toFixed(1)} dB`}</td><td>${b.high_silent_pct == null ? '—' : `${Number(b.high_silent_pct).toFixed(0)}%`}</td><td>${esc(b.status || '—')}</td></tr>`).join('');
+      extraDetail += `<div class="dim-extra"><b>候选断崖频点扫描</b><div class="extra-scroll"><table class="mini-table"><thead><tr><th>候选频点</th><th>低频侧</th><th>高频侧</th><th>能量差</th><th>高频静默</th><th>判定</th></tr></thead><tbody>${bsRows}</tbody></table></div><p class="extra-note">判定条件：低频侧 &gt; −34 dB、高频侧 &lt; −40 dB、能量差 &gt; 18 dB。未达阈值或超出有效带宽的候选频点不计分；“高频静默”指截止频点以上接近数字零的频点占比。</p></div>`;
+    }
+    const ev = d.events;
+    if (ev && ((ev.clicks || []).length || (ev.seams || []).length || (ev.splices || []).length)) {
+      const evLine = (cls, label, arr) => (arr && arr.length ? `<div class="ev-line"><span class="ev-dot ${cls}"></span><b>${label}</b><span>${arr.slice(0, 10).map((t) => `${Number(t).toFixed(2)} s`).join('、')}</span></div>` : '');
+      extraDetail += `<div class="dim-extra"><b>检测到的瞬态与接缝时间点</b>${evLine('click', '孤立瞬态（仅描述，不计分）', ev.clicks)}${evLine('seam', '底噪台阶（仅描述，不计分）', ev.seams)}${evLine('splice', '共定位硬接缝（计分）', ev.splices)}</div>`;
+    }
+    return `<article class="dim-card level-${lvl}" data-dim="${esc(d.id)}">
+      <div class="dim-head"><div class="dim-icon">${icon(DIM_ICONS[d.id] || 'target', 19)}</div><div class="dim-title"><h3>${esc(d.name)}</h3><span>${isAv ? (lvl === 'ai' ? '口型/表情与声音脱节的旁证' : lvl === 'real' ? '声音驱动口型与表情的证据' : lvl === 'neutral' ? '指标方向不一致，需结合遮挡与风格判断' : '当前素材条件下不可测') : (lvl === 'ai' ? '指向合成/处理的旁证' : lvl === 'real' ? '与合成痕迹相反的证据' : lvl === 'neutral' ? '无法单独区分真人 / AI' : '当前素材条件下不可测')}</span></div><span class="dim-level">${lvlLabel}</span></div>
+      <div class="dim-score-row"><div class="dim-headline">${esc(d.headline || '')}</div><div class="dim-score">${score == null ? '—' : score.toFixed(0)}${score == null ? '' : `<small>${isAv ? '不一致指数' : 'AI 倾向'}</small>`}</div></div>
+      <div class="dim-scale"><div class="neutral-zone"></div>${score == null ? '' : `<div class="pin" style="left:${clamp(score, 3, 97)}%"></div>`}</div>
+      <div class="dim-scale-labels"><span>0 · ${isAv ? '声画一致' : '真人线索'}</span><span>${isAv ? '44–56 证据混合' : '38–55 中性区'}</span><span>100 · ${isAv ? '声画脱节' : 'AI 线索'}</span></div>
+      <p class="dim-summary">${esc(d.summary || '')}</p>
+      ${d.stem_note ? `<p class="dim-summary" style="font-size:12px;color:var(--muted);margin:6px 0 0">${esc(d.stem_note)}</p>` : ''}
+      <div class="dim-metrics">${metrics}</div>
+      <details class="dim-detail"><summary>科学依据与局限 · 这一维是怎么算的</summary><div class="detail-body"><div class="dim-rationale"><b>科学原理</b>${esc(d.rationale || '')}</div>${d.caveats ? `<div class="dim-rationale caveat"><b>局限与混杂因素</b>${esc(d.caveats)}</div>` : ''}${extraDetail}</div></details>
+    </article>`;
+  }).join('');
+
+  // 模型卡
+  const modelCardsHtml = models.map((m) => {
+    const isAi = m.p_fake_pct >= 50;
+    const mc = isAi ? 'm-ai' : 'm-real';
+    const card = m.card || MODEL_DEFAULT_CARDS[m.key] || {};
+    const thr = m.threshold != null ? `${Number(m.threshold).toFixed(3)}` : 'softmax';
+    const aboveHalf = m.windows_above_half != null ? m.windows_above_half : (Array.isArray(m.window_pct) ? m.window_pct.filter((x) => Number(x) >= 50).length : null);
+    const gap = m.boundary_gap != null ? Number(m.boundary_gap) : (m.score_mean != null ? Number(m.score_mean) - (m.threshold != null ? Number(m.threshold) : 0) : null);
+    const vd = m.view_detail;
+    const viewLine = vd ? `<div class="mc-views">${icon('layers', 12)} <span>双视角：混音 <b>${vd.mix_pct == null ? '—' : Number(vd.mix_pct).toFixed(1) + '%'}</b> · 人声 <b>${vd.vocals_pct == null ? '—' : Number(vd.vocals_pct).toFixed(1) + '%'}</b>${vd.arbitration === 'envelope' ? ' · 逐窗包络已启用' : vd.arbitration === 'single-view-consensus' ? ' · 人声双骨干一致（单视角判定）' : vd.arbitration === 'conflict-consensus' ? ' · 冲突折中（混音 65% / 人声 35%）' : ' · 包络未启用（人声轨主判）'}</span></div>` : '';
+    return `<article class="model-card ${mc}" data-model-card="${esc(m.key)}">
+      <div class="mc-head"><div><div class="mc-role">${esc(m.role_label || card.role_label || '')}</div><h3>${esc(m.name)}</h3><div class="mc-org">${esc(card.org || '')}${card.org && card.release ? ' · ' : ''}${esc(card.release || '')}${card.params ? ' · ' + esc(card.params) : ''}</div></div><span class="mc-verdict">${isAi ? '判为 AI' : '倾向真实'}</span></div>
+      <div class="mc-score-row"><div class="mc-pct">${Number(m.p_fake_pct).toFixed(1)}<small>%</small></div><div class="muted" style="font-size:11.5px;text-align:right">窗口范围<br><b class="mono" style="color:var(--text-2);font-weight:500">${Number(m.window_min ?? 0).toFixed(1)}% – ${Number(m.window_max ?? 0).toFixed(1)}%</b></div></div>
+      ${viewLine}
+      <div class="mc-spark"><canvas data-spark="${esc(m.key)}"></canvas></div>
+      <div class="mc-metrics">
+        <div><span>平均${m.threshold != null ? ' bona fide logit' : '伪造对数几率'}</span><b>${m.score_mean == null ? '—' : Number(m.score_mean).toFixed(3)}</b></div>
+        <div><span>作者判决阈值${m.threshold != null ? `（${thr}）` : ''}</span><b>${m.threshold != null ? `${thr} → 50%` : 'Spoof 类概率'}</b></div>
+        <div><span>参与融合权重</span><b>${((sc.weights || {})[m.key] != null ? (sc.weights[m.key] * 100).toFixed(0) + '%' : '不参与')}</b></div>
+        <div><span>高于 50% 的窗口</span><b>${aboveHalf == null ? '—' : `${aboveHalf} / ${m.n_windows}`}</b></div>
+        <div title="${m.threshold != null ? '距判决阈值的间隔 = 平均 bona fide logit − 阈值；>0 表示均值落在偏真实一侧' : '平均 log-odds；>0 偏 AI'}"><span>${m.threshold != null ? '阈值间隔 Δ（>0 偏真实）' : 'logit 均值（>0 偏 AI）'}</span><b>${gap == null ? '—' : `${gap > 0 ? '+' : ''}${gap.toFixed(3)}`}</b></div>
+        <div><span>窗口数 / 推理耗时</span><b>${m.n_windows} 窗 · ${Number(m.seconds).toFixed(2)} s</b></div>
+      </div>
+      <details class="mc-tech"><summary>模型档案 · 训练数据与公开成绩</summary><div class="tech-body"><p><b>骨干：</b>${esc(card.backbone || '—')}</p><p><b>训练：</b>${esc(card.training || '—')}</p><p><b>基准：</b>${esc(card.benchmark || '—')}</p><p><b>许可：</b>${esc(card.license || '—')}${card.paper ? ' · ' + esc(card.paper) : ''}</p></div></details>
+    </article>`;
+  }).join('') || `<div class="reason-empty">本次没有可用的神经模型结果。</div>`;
+
+  // 歌曲双视角交叉取证（原始混音 + 分离人声）
+  const dv = r.dual_view || {};
+  const dvMode = dv.mode || (dv.gate_passed ? 'envelope' : 'legacy');
+  const dvChip = dvMode === 'envelope' ? '包络合并已启用' : dvMode === 'single-view-consensus' ? '人声双骨干一致 · 单视角' : dvMode === 'conflict-consensus' ? '双视角冲突 · 保守折中' : '未达门槛 · 人声轨主判';
+  const dvTone = dvMode === 'envelope' || dvMode === 'single-view-consensus' ? 'ai' : 'neutral';
+  const dualViewPanel = (dv.applicable && content.content_type === 'song') ? `
+    <div class="panel panel-pad dv-panel reveal">
+      <div class="dv-head"><h3>${icon('layers', 17)} 歌曲双视角交叉取证：原始混音 vs 分离人声</h3><span class="chip ${dvTone}">${dvChip}</span></div>
+      <p class="dv-note">${esc(dv.note || '')}</p>
+      <div class="dv-grid">
+        ${['vocals', 'mix'].map((vk) => {
+          const vw = (dv.views || {})[vk] || {};
+          const mm = vw.models || {};
+          return `<div class="dv-view"><div class="dv-view-head"><b>${esc(vw.label || vk)}</b><span class="dv-fused">${vw.fused_p_ai_pct == null ? '—' : Number(vw.fused_p_ai_pct).toFixed(1) + '%'}</span></div>
+            <div class="dv-models">${Object.keys(mm).map((mk) => `<div class="dv-model"><span>${esc(MODEL_SHORT[mk] || mk)}</span><b>${Number(mm[mk].p_fake_pct).toFixed(1)}%</b><i>${Number(mm[mk].windows_above_half)}/${Number(mm[mk].n_windows)} 窗 ≥50%</i></div>`).join('')}</div></div>`;
+        }).join('')}
+      </div>
+      <p class="dv-foot">门槛 ${Number(dv.gate_threshold_pct || 55).toFixed(0)}%：两个视角融合都达到门槛 → 逐模型取较强 AI 证据（logit 包络）；仅人声轨 AASIST4 ≥70%、Spectra ≥65% 且逐窗覆盖 ≥75%/≥60%、人声融合 ≥75%、混音 ≥20% → 保留人声轨单视角判定；其余未达门槛情况按原始混音 65% / 分离人声 35% 保守折中（${dvMode === 'conflict-consensus' && dv.consensus_p_ai_pct != null ? `当前折中 ${Number(dv.consensus_p_ai_pct).toFixed(1)}%` : '避免把 Demucs 分离伪影当成 AI 证据'}）。模型权重：${Object.entries(dv.weights || {}).map(([k, w]) => `${esc(MODEL_SHORT[k] || k)} ${(Number(w) * 100).toFixed(0)}%`).join(' · ')}</p>
+    </div>` : '';
+
+  // 元数据
+  const metaItems = [
+    ['容器 / 编码', `${String(info.format_name || '—').split(',')[0]} / ${String(info.audio_codec || '?').toUpperCase()}`],
+    ['采样率 / 声道', `${info.sample_rate || '?'} Hz / ${info.channels || '?'} ch`],
+    ['码率', `${info.audio_bitrate || info.bit_rate || '?'} kb/s`],
+    ['时长 / 大小', `${Number(r.audio?.duration || 0).toFixed(2)} s / ${fmtBytes(r.file_size)}`],
+    ['有效发声占比', `${((quality.active_ratio || 0) * 100).toFixed(0)}%`],
+    ['信噪/动态估计', `${quality.snr_estimate_db ?? '—'} dB`],
+    ['立体声', info.stereo_identical ? '左右声道近乎相同' : (info.channels >= 2 ? `相关 ${info.stereo_correlation ?? '—'}` : '单声道')],
+    ['视频轨', isVideo ? `${info.video_codec || '?'} ${info.width || '?'}×${info.height || '?'}` : '无（纯音频）'],
+  ].map(([k, val]) => `<div class="meta-item"><span>${esc(k)}</span><b title="${esc(val)}">${esc(val)}</b></div>`).join('');
+  const tags = info.tags || {}; const tagKeys = Object.keys(tags).slice(0, 10);
+  const tagsHtml = tagKeys.length ? tagKeys.map((k) => `<span class="tag-chip">${esc(k)}=${esc(String(tags[k]).slice(0, 42))}</span>`).join('') : `<span class="tag-chip">无可用标签字段</span>`;
+
+  // 分段表
+  const rowsHtml = timeline.map((wd) => {
+    const fl = wd.fused_logit != null ? Number(wd.fused_logit) : (wd.p_ai > 0 && wd.p_ai < 100 ? Math.log(wd.p_ai / (100 - wd.p_ai)) : null);
+    const modelCells = activeModelKeys.map((k) => {
+      const raw = wd.model_logits && wd.model_logits[k] != null ? `<small class="seg-raw" title="${k === 'sofia' ? '模型原始 log-odds（>0 偏 AI）' : '模型原始 bona fide logit（越低越像伪造）'}">${Number(wd.model_logits[k]) > 0 ? '+' : ''}${Number(wd.model_logits[k]).toFixed(2)}</small>` : '';
+      return `<td>${wd.models?.[k] != null ? Number(wd.models[k]).toFixed(1) + '%' : '—'}${raw}</td>`;
+    }).join('');
+    const flag = wd.flag === 'suspicious' ? '<span class="flag-badge suspicious">高度可疑</span>' : wd.flag === 'low' ? '<span class="flag-badge low">倾向真实</span>' : '<span class="flag-badge mixed">混合</span>';
+    return `<tr class="flag-${esc(wd.flag)}" data-start="${wd.start}" data-idx="${wd.index}"><td class="idx">${String(wd.index + 1).padStart(2, '0')}</td><td>${fmtTimeShort(wd.start)} – ${fmtTimeShort(wd.end)}</td><td class="fused"><span class="seg-bar"><i style="width:${clamp(wd.p_ai, 2, 100)}%"></i></span>${Number(wd.p_ai).toFixed(1)}%</td><td class="mono">${fl == null ? '—' : `${fl > 0 ? '+' : ''}${fl.toFixed(2)}`}</td>${modelCells}<td>${flag}</td></tr>`;
+  }).join('');
+
+  // 疑似片段 chips
+  const partial = sc.partial;
+  const segChips = (sc.partial_segments || []).map((s) => `<button class="seg-chip" type="button" data-seek="${s.start}">${icon('alert', 13)} ${fmtTimeShort(s.start)}–${fmtTimeShort(s.end)} · 峰值 ${Number(s.max_p).toFixed(0)}%</button>`).join('');
+  const weightsStr = Object.entries(sc.weights || {}).map(([k, w]) => `${MODEL_SHORT[k] || k} ${(w * 100).toFixed(0)}%`).join(' · ');
+
+  // ===== 修音（音高校正）检测 =====
+  const pitch = r.pitch || {};
+  const pEx = pitch.explanation || {};
+  const pTone = (pitch.verdict === 'likely_corrected' || pitch.verdict === 'possible') ? 'ai' : (pitch.verdict === 'unlikely' ? 'real' : 'neutral');
+  const pScore = pitch.available && pitch.score != null ? Number(pitch.score) : null;
+  const pReasonsFor = (pEx.for_corrected || []).slice(0, 6);
+  const pReasonsAgainst = (pEx.against || []).slice(0, 6);
+  const pComponentsHtml = (pitch.components || []).map((c) => {
+    const mx = Number(c.max || 100) || 100, scv = Number(c.score || 0);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}</b><span>${scv.toFixed(1)}<small> / ${mx}</small></span></div><div class="pv-comp-bar"><i style="width:${clamp((scv / mx) * 100, 0, 100)}%"></i></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const pMetricsHtml = (pitch.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const snapRows = (pitch.snap_events || []).map((e, i) => `<tr><td class="idx">${String(i + 1).padStart(2, '0')}</td><td>${Number(e.time || 0).toFixed(2)} s</td><td class="mono">${Number(e.from_midi || 0).toFixed(2)} → ${Number(e.to_midi || 0).toFixed(2)}</td><td class="mono">${Number(e.from_hz || 0).toFixed(1)} → ${Number(e.to_hz || 0).toFixed(1)} Hz</td><td>${Number(e.jump_cents || 0).toFixed(0)} 音分</td><td><b>${Number(e.transition_ms || 0).toFixed(0)} ms</b></td><td>${e.near_semitone ? '<span class="flag-badge suspicious">落回半音附近</span>' : '<span class="flag-badge low">偏离半音</span>'}</td></tr>`).join('');
+  const pitchBlock = pitch.available ? `
+    <div class="section-head"><div><div class="eyebrow">PITCH CORRECTION FORENSICS</div><h2>修音检测：人声音高是否被吸附到半音网格</h2><p>用 CREPE 神经网络逐 10 ms 提取基频 F0（人声分离轨或混音），换算为 MIDI 半音后检验四类痕迹：半音量化紧致度、水平音高平台、阶梯式瞬跳、颤音缺失。分数越高，越像经过强 Auto-Tune / 硬音高校正。</p></div><div class="sh-side"><span class="chip ${pTone}">${esc(pitch.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${pTone}">
+          <div class="pv-score-k">修音痕迹指数</div>
+          <div class="pv-score-big"><b>${pScore == null ? '—' : pScore.toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">置信度 ${Number(pitch.confidence?.score || 0).toFixed(0)} / 100（${esc(pitch.confidence?.label || '—')}）</div>
+          <div class="pv-tags"><span class="chip">${pitch.source === 'vocals' ? '基于分离人声轨' : '基于混音音轨'}</span><span class="chip">${esc(pitch.tracker || 'F0 轨迹')}</span><span class="chip">${Number(pitch.analysis_seconds || 0).toFixed(1)} s</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(pitch.headline || '')}</div>
+          <p class="dim-summary">${esc(pitch.summary || '')}</p>
+          <div class="pv-components">${pComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${pMetricsHtml}</section>
+    <section class="pv-two-col">
+      <div class="panel panel-pad"><h3>${icon('spectrum', 16)} 半音残差分布</h3><canvas id="pitchHistogram" class="pv-canvas"></canvas><p class="extra-note">横轴为平滑后 F0 相对最近半音的偏差（音分，−50 到 +50）；纵轴为浊音帧占比。青色区 |残差| ≤ 10 音分。硬修音会把能量高度压缩到 0 附近；自然颤音/滑音会铺开到 ±25 音分以外。</p></div>
+      <div class="panel panel-pad"><h3>${icon('prosody', 16)} F0 音高轮廓（10 ms 帧）</h3><canvas id="pitchContour" class="pv-canvas"></canvas><p class="extra-note">纵轴为 MIDI 音高（每格一个半音），青色折线为逐帧 F0，红色虚线为检出的阶梯瞬跳时间点。硬修音常见「水平平台 + 垂直跳一格」；自然演唱多为连续滑音与 4–8 Hz 颤音。</p></div>
+    </section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('bolt', 16)} 阶梯瞬跳事件表（≤55 ms 完成 15%→85% 音高跃迁）</h3>${snapRows ? `<div class="seg-table-wrap"><table class="mini-table"><thead><tr><th>#</th><th>时间</th><th>MIDI 音高</th><th>频率</th><th>跃迁幅度</th><th>过渡时长</th><th>落点</th></tr></thead><tbody>${snapRows}</tbody></table></div>` : `<div class="reason-empty">未检出满足条件的阶梯瞬跳事件。</div>`}</section>
+    <div class="evidence-grid" style="margin-top:14px">
+      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('sliders', 16)}</div><h3>支持「经过修音」的证据</h3><span>${pReasonsFor.length} 条</span></div>${reasonList(pReasonsFor, '本次没有观察到足够强的修音证据。')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「自然演唱 / 未硬修音」的反证</h3><span>${pReasonsAgainst.length} 条</span></div>${reasonList(pReasonsAgainst, '本次没有观察到明确的反向证据。')}</div>
+    </div>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 修音检测的局限与复核建议</h3><ul>${(pEx.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
+  // ===== 视频画面 AI 检测 =====
+  const vis = r.visual || {};
+  const vEx = vis.explanations || {};
+  const vTone = Number(vis.p_ai ?? 0) >= 65 ? 'ai' : Number(vis.p_ai ?? 0) <= 35 ? 'real' : 'neutral';
+  const vReasonsFor = (vEx.for_ai || []).slice(0, 6);
+  const vReasonsAgainst = (vEx.against_ai || []).slice(0, 6);
+  const vComponentsHtml = (vis.components || []).map((c) => {
+    const mx = Number(c.max || 100) || 100, scv = Number(c.score || 0);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}</b><span>${scv.toFixed(1)}<small> / ${mx}</small></span></div><div class="pv-comp-bar"><i style="width:${clamp((scv / mx) * 100, 0, 100)}%"></i></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const vMetricsHtml = (vis.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const vModelsHtml = (vis.models || []).map((m) => `<div class="vm-card ${(m.available && Number(m.p_ai) >= 50) ? 'is-ai' : 'is-real'}"><div class="vm-top"><div><b>${esc(m.name || m.key)}</b><span>${esc(m.org || '')}${m.release ? ' · ' + esc(m.release) : ''}</span></div><div class="vm-pct">${m.available && m.p_ai != null ? Number(m.p_ai).toFixed(1) + '<small>%</small>' : '<small>不可用</small>'}</div></div><div class="vm-meta"><span>${esc(m.role_label || m.role || '')}</span><span>权重 ${(Number(m.weight || 0) * 100).toFixed(0)}%</span><span>${esc(m.license || '')}</span></div><p>${esc(m.backbone || '')}${m.benchmark ? ' · ' + esc(m.benchmark) : ''}</p>${m.note ? `<p class="vm-note">${esc(m.note)}</p>` : ''}</div>`).join('');
+  const vFrameRows = (vis.frames || []).map((f) => {
+    const flag = f.flag === 'suspicious' ? '<span class="flag-badge suspicious">≥50%</span>' : '<span class="flag-badge low">&lt;50%</span>';
+    const num = (x) => (x == null ? '—' : Number(x).toFixed(1) + '%');
+    return `<tr class="flag-${esc(f.flag || 'low')}"><td class="idx">${String(f.index || 0).padStart(2, '0')}</td><td>${Number(f.time || 0).toFixed(2)} s</td><td class="fused"><span class="seg-bar"><i style="width:${clamp(Number(f.p_ai || 0), 2, 100)}%"></i></span>${Number(f.p_ai || 0).toFixed(1)}%</td><td>${num(f.smaug)}</td><td>${num(f.community_forensics)}</td><td>${f.p_face_ai == null ? (f.has_face ? '—' : '未检出人脸') : Number(f.p_face_ai).toFixed(1) + '%'}</td><td>${flag}</td></tr>`;
+  }).join('');
+  const visualBlock = vis.available ? `
+    <div class="section-head"><div><div class="eyebrow">VISUAL FORENSICS · FRAME-LEVEL AI</div><h2>视频画面 AI 检测：这些画面是不是 AI 生成的</h2><p>均匀抽取 ${(vis.frames || []).length} 帧，用 Smaug（0.80）+ CommunityForensics（0.20）在 logit 空间融合逐帧判别，并对最大人脸外扩裁剪后复算；分数聚合看的是整段画面是否呈现生成模型指纹，与音轨 AI 判定彼此独立。</p></div><div class="sh-side"><span class="chip ${vTone}">${esc(vis.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${vTone}">
+          <div class="pv-score-k">画面 AI 概率</div>
+          <div class="pv-score-big"><b>${Number(vis.p_ai || 0).toFixed(1)}</b><small>%</small></div>
+          <div class="pv-score-sub">置信度 ${Number(vis.confidence?.score || 0).toFixed(0)} / 100（${esc(vis.confidence?.label || '—')}）</div>
+          <div class="pv-tags">${vis.verdict === 'likely_ai' || vis.verdict === 'possible_ai' ? '<span class="chip ai">AI 画面线索占优</span>' : vis.verdict === 'real' || vis.verdict === 'likely_real' ? '<span class="chip real">真实画面线索占优</span>' : '<span class="chip neutral">证据混杂</span>'}<span class="chip">${Number(vis.elapsed_seconds || 0).toFixed(1)} s</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(vis.headline || '')}</div>
+          <p class="dim-summary">${esc(vis.summary || '')}</p>
+          <div class="pv-components">${vComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${vMetricsHtml}</section>
+    <section class="pv-two-col">
+      <div class="panel panel-pad"><h3>${icon('spectrum', 16)} 逐帧画面 AI 概率</h3><canvas id="visualTimeline" class="pv-canvas"></canvas><p class="extra-note">柱高为逐帧融合 AI 概率（全画面），黄点为该帧人脸裁剪区域的 Smaug 复算概率；虚线为 50% 判决线。单帧高不等于整段是 AI，聚合采用 logit 均值后再过 sigmoid。</p></div>
+      <div class="panel panel-pad"><h3>${icon('layers', 16)} 模型阵容与实测分工</h3><div class="vm-list">${vModelsHtml}</div></div>
+    </section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('target', 16)} 逐帧明细表</h3><div class="seg-table-wrap"><table class="mini-table"><thead><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸区域 P(AI)</th><th>判定</th></tr></thead><tbody>${vFrameRows}</tbody></table></div></section>
+    ${vis.contact_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('layers', 16)} 采样帧联系表（时间 · 概率 · 人脸框）</h3><img class="contact-img" src="${vis.contact_url}?t=${Date.now()}" alt="视频采样帧联系表"><p class="extra-note">每格左上为帧号与时间，右上为融合 P(AI) 与判定；橙色框为 Haar 检出的最大人脸（外扩 30% 后送入 Smaug 复核）。</p></section>` : ''}
+    ${(vis.metadata_hints || []).length ? `<div class="limits-panel" style="margin-top:14px"><h3>${icon('meta', 16)} 容器元数据线索（仅旁证，不计分）</h3><ul>${vis.metadata_hints.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    <div class="evidence-grid" style="margin-top:14px">
+      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「画面疑似 AI」的证据</h3><span>${vReasonsFor.length} 条</span></div>${reasonList(vReasonsFor, '本次没有足够强的画面 AI 倾向证据。')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实画面」的反证</h3><span>${vReasonsAgainst.length} 条</span></div>${reasonList(vReasonsAgainst, '本次没有观察到明确的反向证据。')}</div>
+    </div>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 画面检测的局限与复核建议</h3><ul>${(vEx.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
+  // ===== 声画跨模态一致性（有可见人脸的视频） =====
+  const av = r.av_sync || {};
+  const avEx = av.explanations || {};
+  const avTone = ['inconsistent', 'inconsistent_suspected'].includes(av.verdict) ? 'ai' : (['consistent', 'likely_consistent'].includes(av.verdict) ? 'real' : 'neutral');
+  const avFusion = av.fusion || {};
+  const avDeltaPct = (avFusion.p_after_av_pct != null && avFusion.p_audio_only_pct != null) ? (Number(avFusion.p_after_av_pct) - Number(avFusion.p_audio_only_pct)) : 0;
+  const avReasonsFor = (avEx.for_ai || []).slice(0, 6);
+  const avReasonsAgainst = (avEx.for_real || []).slice(0, 6);
+  const avComponentsHtml = (av.components || []).map((c) => {
+    const scv = Number(c.score || 0);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 不一致</small></span></div><div class="pv-comp-bar"><i style="width:${clamp(scv, 0, 100)}%"></i></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const avMetricsHtml = (av.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const avBreathRows = (av.breath?.events || []).map((e, i) => `<tr><td class="idx">${String(i + 1).padStart(2, '0')}</td><td>${Number(e.time || 0).toFixed(2)} s</td><td>${Number(e.duration || 0).toFixed(2)} s</td><td>${Number(e.mean_db || 0).toFixed(1)} dB</td><td>${Number(e.flatness || 0).toFixed(2)}</td><td>${Number(e.centroid_hz || 0).toFixed(0)} Hz</td></tr>`).join('');
+  const avFusionLine = avFusion.applied
+    ? `综合 AI 概率由音频原分 <b>${Number(avFusion.p_audio_only_pct).toFixed(1)}%</b> 经声画证据保守调整 <b>${avDeltaPct >= 0 ? '+' : ''}${avDeltaPct.toFixed(1)} 个百分点</b>（logit ${Number(avFusion.logit_delta) >= 0 ? '+' : ''}${Number(avFusion.logit_delta).toFixed(3)}）→ <b>${Number(avFusion.p_after_av_pct).toFixed(1)}%</b>`
+    : `声画证据本次<b>未调整综合分</b>（音频原分 ${avFusion.p_audio_only_pct != null ? Number(avFusion.p_audio_only_pct).toFixed(1) + '%' : '—'}；声画指数需偏离 50 超过 6 分且置信度 ≥45 才触发，上限 ±0.40 logit）`;
+  const avQuality = av.quality || {};
+  const avBlock = (av && av.available) ? (av.applicable ? `
+    <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${avTone}">
+          <div class="pv-score-k">声画不一致指数</div>
+          <div class="pv-score-big"><b>${Number(av.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">置信度 ${Number(av.confidence?.score || 0).toFixed(0)} / 100（${esc(av.confidence?.label || '—')}）</div>
+          <div class="pv-tags"><span class="chip">${av.metrics?.audio_source === 'vocals' ? '声学基于分离人声轨' : '声学基于原始混音'}</span><span class="chip">${Number(avQuality.analyzed_seconds || 0).toFixed(1)} s</span><span class="chip">人脸 ${Number(avQuality.face_frames || 0)}/${Number(avQuality.sampled_frames || 0)} 帧 · ${(Number(avQuality.face_coverage || 0) * 100).toFixed(0)}%</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(av.headline || '')}</div>
+          <p class="dim-summary">${esc(av.summary || '')}</p>
+          <p class="extra-note" style="margin:8px 0 10px">${avFusionLine}</p>
+          <div class="pv-components">${avComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${avMetricsHtml}</section>
+    ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
+    <div class="evidence-grid" style="margin-top:14px">
+      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「声音驱动口型与表情」的反证</h3><span>${avReasonsAgainst.length} 条</span></div>${reasonList(avReasonsAgainst, '本次没有观察到明确的声画耦合证据。')}</div>
+    </div>
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('wave', 16)} 呼吸气口与现场旁证（仅描述，不计分）</h3>
+      <p class="extra-note" style="margin-top:0">检出 ${Number(av.breath?.count || 0)} 次疑似气口（${Number(av.breath?.per_min || 0).toFixed(1)} 次/分钟）。${esc(av.breath?.note || '')}</p>
+      ${avBreathRows ? `<div class="seg-table-wrap"><table class="mini-table"><thead><tr><th>#</th><th>时间</th><th>持续</th><th>平均能量</th><th>谱平坦度</th><th>谱质心</th></tr></thead><tbody>${avBreathRows}</tbody></table></div>` : `<div class="reason-empty">未检出满足条件的气口事件。</div>`}
+      <p class="extra-note">噪声底 ${av.metrics?.rms_noise_floor_db ?? '—'} dB · 人声动态范围 ${av.metrics?.rms_dynamic_range_db ?? '—'} dB · 浊音占比 ${((Number(av.metrics?.voiced_ratio || 0)) * 100).toFixed(0)}% · 头部相对速度中位 ${Number(av.metrics?.head_motion_rel || 0).toFixed(3)}/s · 口型动作能量 ${Number(av.metrics?.mouth_motion_energy || 0).toFixed(4)} vs 上半脸 ${Number(av.metrics?.upper_motion_energy || 0).toFixed(4)}。现场噪声、动作幅度与镜头运动只作描述，不单独加减分。</p>
+    </div>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 声画一致性的局限与复核建议</h3><ul>${(avEx.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : `
+    <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · NOT APPLICABLE</div><h2>声画跨模态一致性：本片段不适用</h2><p>${esc(av.summary || av.reason || '')}</p></div><div class="sh-side"><span class="chip neutral">${esc(av.label || '不适用')}</span></div></div>
+    <div class="panel panel-pad reveal"><div class="dim-headline">${esc(av.headline || '')}</div>
+      <p class="dim-summary" style="margin-top:8px">${esc(av.summary || '')}</p>
+      <p class="extra-note">抽帧 ${Number(avQuality.probe_frames || avQuality.sampled_frames || 0)} 帧 · 检出人脸帧 ${Number(avQuality.face_frames || 0)} · 人脸覆盖率 ${(Number(avQuality.face_coverage || 0) * 100).toFixed(0)}% · 人脸宽度中位 ${avQuality.face_width_px_median ?? '—'} px。本片段未参与综合评分，不会因为“没有脸”而加减分；若视频中确实有可见人脸（非歌词/UI 录屏），请上传未裁剪的原始视频重试。</p>
+    </div>`) : '';
+
+  // 内容提示（歌曲/视频/无口型鉴定）
+  const chips = [];
+  if (content.content_type === 'song') chips.push(`<span class="chip neutral">${icon('music', 12)} 歌曲 / 演唱</span>`);
+  if (content.used_vocals) chips.push(`<span class="chip cyan">已分离人声轨</span>`);
+  if (noVoice) chips.push(`<span class="chip neutral">纯音乐 / 非人声</span>`);
+  if (isVideo) chips.push(`<span class="chip blue">视频 · 音轨 + 逐帧画面</span>`);
+  if (pitch.available) chips.push(`<span class="chip ${pTone}">修音 ${pScore == null ? '—' : pScore.toFixed(0)} / 100 · ${esc(pitch.label || '')}</span>`);
+  if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
+  if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
+  if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：音频原分 ${Number(sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.p_ai ?? 0).toFixed(1)}%</span>`);
+  if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
+  if (sc.conflict) chips.push(`<span class="chip neutral">模型意见分歧</span>`);
+  if (r.sampled_windows) chips.push(`<span class="chip">长音频均匀抽样窗口</span>`);
+
+  const evidenceSection = noVoice ? `
+    <div class="panel panel-pad reveal" style="margin-top:16px">
+      <div class="dim-headline" style="font-size:17px">${icon('music', 18)} 语音伪造模型对纯音乐/环境声不适用</div>
+      <p class="dim-summary" style="margin-top:8px">${esc(ex.summary || '')}</p>
+      <p class="dim-summary">下方仍保留元数据、瞬态与声学描述供参考，但不会给出「是否 AI 假唱」的分数。若确认其中有清晰人声，请返回检测台并把内容类型手动切换为「语音 / 说话」或「歌曲 / 演唱」后重新分析。</p>
+    </div>` : '';
+  const evidenceBlock = `
+    <div class="section-head"><div><div class="eyebrow">EVIDENCE</div><h2>${esc(ex.why_title || '为什么？')}</h2><p>每一条都来自本次实际计算：模型分数、逐窗时间轴、声学指标或元数据命中，不是预设话术。</p></div></div>
+    ${evidenceSection}
+    <div class="evidence-grid">
+      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「疑似 AI」的证据</h3><span>${reasonsAi.length} 条</span></div>${reasonList(reasonsAi, '本次没有足够强的 AI 倾向证据。')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实录音」的反证</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到明确的反向证据。')}</div>
+    </div>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 必须一起读的局限与复核建议</h3><ul>${limits || '<li>无额外限制。</li>'}</ul>
+      <div class="formula-box"><b>融合公式</b> · ${esc(ex.formula || '')}<br><b>参与权重（按可用模型自动归一化）</b> · ${esc(weightsStr || '—')}<br><b>概率校准</b> · p(AI)=sigmoid((阈值−bona fide logit)/T)：AASIST4 阈值 −0.8047 / T=1.05；Spectra 阈值 −1.0625 / T=1.10；SOFIA（歌声）直接取 softmax(合成歌曲类)。手工声学维度只作为解释与置信度旁证，不直接抬高或拉低 P(AI)。</div>
+    </div>`;
+  // 决策明细（置信度拆解 / 模型依赖 / 窗口离散度）
+  const confParts = conf.parts || null;
+  const unc = sc.uncertainty || null;
+  const sens = Array.isArray(sc.sensitivity) ? sc.sensitivity : [];
+  const sensWorst = sens.length ? sens.reduce((a, b) => (Number(b.p_ai_pct) < Number(a.p_ai_pct) ? b : a), sens[0]) : null;
+  const partRow = (label, pts, max = 42) => `<div class="dt-row"><span>${label}</span><b>+${Number(pts).toFixed(1)}</b><i><em style="width:${clamp((Number(pts) / max) * 100, 0, 100)}%"></em></i></div>`;
+  const decisionBlock = (!noVoice && (confParts || sens.length || (unc && unc.n_windows))) ? `
+    <div class="section-head"><div><div class="eyebrow">DECISION TRACE</div><h2>决策明细：分数怎么算出来、有多稳</h2><p>把置信度、模型依赖与窗口波动拆成可复核的数字；任何一项异常都可以回到对应模型卡或逐窗表核对。</p></div></div>
+    <section class="decision-grid">
+      ${confParts ? `<div class="panel panel-pad dt-panel">
+        <h3>${icon('target', 16)} 置信度拆解：${Number(conf.score ?? 0).toFixed(1)} / 100（${esc(conf.label || '—')}）</h3>
+        <div class="dt-rows">
+          ${partRow('基础项', confParts.base_pts, 24)}
+          ${partRow('方向一致度（权重 42%）', confParts.agreement_pts, 42)}
+          ${partRow('判决边际（权重 16%）', confParts.margin_pts, 16)}
+          ${partRow('素材质量（权重 18%）', confParts.quality_pts, 18)}
+          ${(confParts.penalties || []).map((p) => `<div class="dt-row neg"><span>${esc(p.label)}</span><b>${Number(p.delta).toFixed(1)}</b></div>`).join('')}
+          <div class="dt-row total"><span>原始合计 → 裁剪后</span><b>${Number(confParts.unclipped).toFixed(1)} → ${Number(confParts.clipped).toFixed(1)}</b></div>
+        </div>
+        <p class="dt-note">方向一致度 agree = ${Number(conf.agreement ?? 0).toFixed(3)}：各模型在融合方向上同向证据的均值（不是简单看概率差）。判决边际 = ${Number(conf.margin ?? 0).toFixed(3)}，素材质量 = ${Number(conf.quality ?? 0).toFixed(3)}。置信度衡量「结论有多稳」，与 P(AI) 高低是两件事。</p>
+      </div>` : ''}
+      ${(sens.length || (unc && unc.n_windows)) ? `<div class="panel panel-pad dt-panel">
+        <h3>${icon('layers', 16)} 模型依赖与窗口波动</h3>
+        ${sens.length ? `<div class="dt-sub">留一模型敏感度（移除后其余模型按归一化权重重算）</div>
+        <div class="dt-rows">
+          <div class="dt-row"><span>完整融合（全部模型）</span><b>${Number(sc.p_ai ?? 0).toFixed(1)}%</b></div>
+          ${sens.map((s) => `<div class="dt-row"><span>仅去掉 ${esc(s.name)}</span><b>${Number(s.p_ai_pct).toFixed(1)}%</b></div>`).join('')}
+        </div>` : ''}
+        ${unc && unc.n_windows ? `<div class="dt-sub" style="margin-top:12px">窗口离散度（${unc.n_windows} 个 4.04 s 窗）</div>
+        <div class="dt-rows">
+          <div class="dt-row"><span>融合 logit 均值</span><b>${unc.mean_logit == null ? '—' : (Number(unc.mean_logit) > 0 ? '+' : '') + Number(unc.mean_logit).toFixed(3)}</b></div>
+          <div class="dt-row"><span>窗口间标准差 / 标准误</span><b>${Number(unc.std_logit ?? 0).toFixed(3)} / ${Number(unc.se_logit ?? 0).toFixed(3)}</b></div>
+          <div class="dt-row"><span>正态波动带（描述性）</span><b>${Number(unc.band_low_pct ?? 0).toFixed(1)}% – ${Number(unc.band_high_pct ?? 0).toFixed(1)}%</b></div>
+        </div>` : ''}
+        ${sensWorst && Number(sc.p_ai ?? 0) >= 65 && Number(sensWorst.p_ai_pct) < 50 ? `<p class="dt-note warn">敏感度提示：去掉 ${esc(sensWorst.name)} 后综合概率降至 ${Number(sensWorst.p_ai_pct).toFixed(1)}%，说明当前高 AI 判断主要由其余模型驱动，被去掉的模型单独并不同意；请把它视为「有分歧的强证据」，而非一致结论。</p>` : ''}
+        ${unc && unc.n_windows ? `<p class="dt-note">${esc(unc.note || '')}</p>` : ''}
+      </div>` : ''}
+    </section>` : '';
+
+  const timelineBlock = (!noVoice && timeline.length) ? `
+    <div class="section-head"><div><div class="eyebrow">TIMELINE FORENSICS</div><h2>时间轴取证：AI 概率在每一段如何变化</h2><p>上方为波形，下方为 4.04 秒窗口、1 秒步长的 AI 倾向曲线（0–100%）。点击任意窗口跳转回放；可切换叠加各模型曲线，观察它们是否在同一时间段一起升高。</p></div><div class="sh-side">${partial ? `<span class="chip ai">${icon('alert', 12)} 局部高度可疑</span>` : `<span class="chip cyan">全片滑窗 ${timeline.length} 个</span>`}</div></div>
+    <div class="panel tl-panel reveal">
+      <div class="audio-bar">
+        <button class="big-play" id="bigPlay" type="button" title="播放 / 暂停">${icon('play', 19)}</button>
+        <div class="audio-time"><b id="audioNow">00:00</b> / <span id="audioDur">${fmtTime(r.audio?.duration || 0)}</span></div>
+        <div class="audio-scrub" id="audioScrub"><div class="audio-track"><div class="audio-fill" id="audioFill"></div><div class="audio-thumb" id="audioThumb"></div></div></div>
+        <div class="audio-extra"><span class="chip blue">${info.is_video ? '音轨回放' : '原始音轨'}</span></div>
+      </div>
+      <div class="tl-toolbar">
+        <div class="tl-legend" id="tlLegend"><button class="legend-toggle active" data-layer="fused" type="button"><span class="legend-dot" style="background:${MODEL_COLORS.fused}"></span>融合概率</button>${models.map((m) => `<button class="legend-toggle active" data-layer="${esc(m.key)}" type="button"><span class="legend-dot" style="background:${MODEL_COLORS[m.key]}"></span>${esc(m.name)}</button>`).join('')}</div>
+        <div class="tl-hint">${icon('info', 12)} 悬停看该窗口全部模型分数 · 点击跳转</div>
+      </div>
+      <div class="tl-wrap" id="tlWrap"><canvas id="timelineCanvas"></canvas><div class="tl-tooltip" id="tlTooltip"></div></div>
+      <div class="tl-foot"><div class="seg-chips">${segChips || `<span class="tl-note">峰值 ${Number(sc.peak_p ?? 0).toFixed(1)}% 位于 ${fmtTimeShort(sc.peak_time || 0)}；最低 ${Number(sc.low_p ?? 0).toFixed(1)}% 位于 ${fmtTimeShort(sc.low_time || 0)}。</span>`}</div><span class="tl-note">窗口长度 4.04 s · 步长 ${hopTxt} · 可疑阈值 ≥78%${r.sampled_windows ? ' · 长音频已均匀抽样' : ''}</span></div>
+    </div>` : '';
+
+  $('#app').innerHTML = `
+  <div class="result-top">
+    <div class="crumbs"><a href="#/">${icon('arrow', 13)} 检测台</a><span class="sep">/</span><span>取证报告</span><span class="sep">/</span><span class="file" title="${esc(r.filename)}">${esc(r.filename)}</span></div>
+    <div class="result-actions">
+      <button class="btn btn-ghost btn-sm" id="btnExportJson" type="button">${icon('download', 15)} <span>导出 JSON</span></button>
+      <button class="btn btn-ghost btn-sm" id="btnPrint" type="button">${icon('print', 15)} <span>打印 / 存 PDF</span></button>
+      <button class="btn btn-ghost btn-sm" id="btnCopy" type="button">${icon('copy', 15)} <span>复制结论</span></button>
+      <a class="btn btn-primary btn-sm" href="#/">${icon('refresh', 15)} <span>检测新文件</span></a>
+    </div>
+  </div>
+
+  <section class="verdict-hero ${tone} reveal" id="verdictHero">
+    <div class="verdict-grid">
+      <div class="gauge-box">
+        <svg class="ring-gauge" viewBox="0 0 220 220" width="272" height="272">
+          <circle cx="110" cy="110" r="92" class="ring-track"/>
+          <circle cx="110" cy="110" r="92" class="ring-value" id="verdictRing" style="stroke-dasharray:${(2 * Math.PI * 92).toFixed(2)};stroke-dashoffset:${(2 * Math.PI * 92).toFixed(2)}"/>
+        </svg>
+        <div class="gauge-center"><div class="gauge-k">${noVoice ? 'VOICE / NO VOICE' : '综合 AI 概率'}</div><div class="gauge-pct" id="verdictPct">${pctRounded == null ? '—' : '0'}<small>${pctRounded == null ? '' : '%'}</small></div><div class="gauge-sub">${noVoice ? '未检测到有效人声' : (pct >= 65 ? '越高越像 AI 合成' : pct <= 35 ? '越高越像 AI 合成 · 当前很低' : '证据重叠区 · 需谨慎')}</div></div>
+      </div>
+      <div class="verdict-main">
+        <div class="verdict-badge">${icon(noVoice ? 'music' : v.tone?.startsWith('ai') ? 'alert' : v.tone?.startsWith('real') ? 'shield' : 'target', 14)} ${esc(v.label || '')}</div>
+        <h1 class="verdict-label">${esc(v.label || '检测结果')}</h1>
+        <p class="verdict-headline">${esc(v.headline || '')}</p>
+        <div class="verdict-summary"><b>${esc((ex.why_title || '综合判断').replace(/[？?：:]+$/, ''))}：</b>${esc(ex.summary || '')}</div>
+        <div class="verdict-meta">${chips.join('')}<span class="chip">${esc(content.type_label || '')}</span><span class="chip">${esc(r.engine?.gpu || 'CPU')}</span><span class="chip">问题窗口 ${timeline.filter((w) => w.flag === 'suspicious').length}/${timeline.length || 0}</span></div>
+      </div>
+    </div>
+    <div class="verdict-kpis">${kpis.map(([k, v2, s]) => `<div class="kpi"><span>${k}</span><b>${v2}<small>${s}</small></b></div>`).join('')}</div>
+    <div class="verdict-rec">${icon('info', 16)}<div><b>建议动作：</b>${esc(v.recommendation || '')}</div></div>
+  </section>
+
+  ${evidenceBlock}
+
+  ${decisionBlock}
+
+  ${timelineBlock}
+
+  ${pitchBlock}
+
+  ${visualBlock}
+
+  ${avBlock}
+
+  <div class="section-head"><div><div class="eyebrow">MULTI-MODEL VERDICTS</div><h2>多模型独立判决：它们各自看到了什么</h2><p>每个模型看同一批 4.04 秒窗口，但骨干网络与归纳偏置不同：W2V-BERT 2.0 + 图注意力 vs XLS-R 300M + KAN-AASIST（歌曲再叠加 RawNet2 专家）。分数越一致，结论越稳；分歧大时置信度自动下降。</p></div></div>
+  ${dualViewPanel}
+  <section class="models-grid reveal">${modelCardsHtml}</section>
+
+  <div class="section-head"><div><div class="eyebrow">FORENSIC DIMENSIONS</div><h2>多维声学与声画取证：把「为什么」拆到技术层面</h2><p>每一维给出 0–100 的 AI/异常倾向（50 为中性）、实测指标、科学原理与局限。声学五维用于解释和交叉验证，不直接改写神经模型给出的 P(AI)；有可见人脸的视频额外计算声画跨模态一致性，高置信时对综合分做上限 ±0.40 logit 的保守调整。</p></div></div>
+  <section class="dims-grid reveal">${dimsHtml}</section>
+
+  <div class="section-head"><div><div class="eyebrow">SPECTROGRAM & METADATA</div><h2>法证频谱图与文件来源</h2><p>波形、对数梅尔谱与全带平均功率谱三联图，用于肉眼复核高频截断、谐波结构与噪声底；右侧是 FFmpeg 读取的容器信息。</p></div></div>
+  <section class="spec-grid reveal">
+    <div class="panel spec-panel">${specSrc ? `<img class="spec-img" src="${specSrc}" alt="波形、对数梅尔频谱与全带平均功率谱" loading="lazy">` : `<div class="empty-state" style="padding:30px"><p>频谱图生成失败，不影响评分与文字报告。</p></div>`}<div class="spec-cap"><span>${r.audio?.spectrogram_basis === 'separated_vocals' ? '基于 Demucs 分离出的人声轨绘制（已去除伴奏）' : '基于原始混音音轨绘制'}</span><span>${esc(r.engine?.gpu || '')} · ${esc(r.created_at || '')}</span></div></div>
+    <div class="panel meta-panel"><h3>${icon('file', 17)} 文件与音轨信息</h3><div class="meta-list">${metaItems}</div><div class="meta-tags">${tagsHtml}</div><div class="route-note"><b>路由与处理：</b>${esc(content.route_note || '')}${r.content?.used_vocals ? '。' : '。'}${r.model_errors?.length ? `<br><b>引擎备注：</b>${esc(r.model_errors.slice(0, 3).join('；'))}` : ''}</div></div>
+  </section>
+
+  ${(!noVoice && rowsHtml) ? `<div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
+  <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section>` : ''}
+
+  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 在本机生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
+
+  // 动效：环形分数、sparkline、时间轴
+  requestAnimationFrame(() => {
+    const ring = $('#verdictRing');
+    if (ring && pct != null) {
+      ring.style.strokeDashoffset = ringOffset(0);
+      requestAnimationFrame(() => { ring.style.strokeDashoffset = ringOffset(pct); });
+      const el = $('#verdictPct'); let start = null; const target = pct; const dur = 900;
+      const step = (ts) => { if (!start) start = ts; const k = clamp((ts - start) / dur, 0, 1); const ease = 1 - Math.pow(1 - k, 3); el.innerHTML = `${Math.round(target * ease)}<small>%</small>`; if (k < 1) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    }
+    models.forEach((m) => { const c = document.querySelector(`canvas[data-spark="${m.key}"]`); if (c) drawSparkline(c, m.window_pct || [], m.p_fake_pct >= 50 ? '#ff7d7d' : '#39dfc7'); });
+    if (pitch.available) drawPitchCharts(pitch);
+    if (vis.available) drawVisualTimeline(vis);
+    initResultInteractions(r, { audioSrc, activeModelKeys, timeline });
+  });
+  window.scrollTo({ top: 0 });
+}
+function initResultInteractions(r, ctx) {
+  // 导出 / 打印 / 复制
+  const btnExport = $('#btnExportJson');
+  if (btnExport) btnExport.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${(r.filename || 'audio').replace(/\.[^.]+$/, '')}-voicetrace.json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500); toast('JSON 报告已导出', 'ok');
+  });
+  const btnPrint = $('#btnPrint');
+  if (btnPrint) btnPrint.addEventListener('click', () => { const w = window.open(`/api/jobs/${r.job_id}/report.html`, '_blank'); if (!w) toast('浏览器拦截了新窗口，请允许弹出窗口后重试', 'err'); });
+  const btnCopy = $('#btnCopy');
+  if (btnCopy) btnCopy.addEventListener('click', async () => {
+    const v = r.verdict || {}, sc = r.score || {};
+    const p = r.pitch || {}, vv = r.visual || {}, av = r.av_sync || {};
+    const extra = [];
+    if (p.available) extra.push(`修音痕迹指数：${p.score} / 100（${p.label || ''}）`);
+    if (vv.available) extra.push(`画面 AI 概率：${Number(vv.p_ai).toFixed(1)}%（${vv.label || ''}）`);
+    if (av.available && av.applicable) {
+      extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
+      if (sc.av_adjustment?.applied) extra.push(`声画调整：音频原分 ${Number(sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
+    } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
+    const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
+    try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
+  });
+  // Sparkline 重绘
+  if (ctx.audioSrc) {
+    const audio = new Audio(ctx.audioSrc); audio.preload = 'metadata';
+    let audioReady = false, audioFailed = false;
+    const bigPlay = $('#bigPlay'), scrub = $('#audioScrub'), fill = $('#audioFill'), thumb = $('#audioThumb'), nowEl = $('#audioNow'), durEl = $('#audioDur');
+    let chart = null;
+    const tlWrap = $('#tlWrap'), tlCanvas = $('#timelineCanvas'), tooltip = $('#tlTooltip');
+    const seek = (t) => {
+      if (!audioFailed) { try { audio.currentTime = clamp(t, 0, audio.duration || r.audio?.duration || 0); } catch (e) {} }
+      if (chart) chart.setPlayhead(clamp(t, 0, r.audio?.duration || 1));
+      updateBar(clamp(t, 0, r.audio?.duration || 1));
+    };
+    const updateBar = (t) => {
+      const dur = (audioFailed ? (r.audio?.duration || 1) : (audio.duration || r.audio?.duration || 1)) || 1;
+      const p = clamp(t / dur, 0, 1) * 100;
+      if (fill) fill.style.width = `${p}%`; if (thumb) thumb.style.left = `${p}%`; if (nowEl) nowEl.textContent = fmtTime(t);
+    };
+    if (tlCanvas && tlWrap && tooltip) chart = new TimelineChart(tlCanvas, tlWrap, tooltip, r, seek);
+    state.charts.push(chart);
+    const setPlayIcon = (playing) => { if (bigPlay) bigPlay.innerHTML = icon(playing ? 'pause' : 'play', 19); };
+    if (bigPlay) bigPlay.addEventListener('click', () => {
+      if (audioFailed) { toast('当前浏览器无法回放该音轨，但仍可查看时间轴与分段表', 'err'); return; }
+      if (audio.paused) audio.play().catch(() => { audioFailed = true; toast('音轨回放加载失败，时间轴与取证结果仍可使用', 'err'); }); else audio.pause();
+    });
+    if (scrub) scrub.addEventListener('click', (e) => { const rect = scrub.getBoundingClientRect(); const p = clamp((e.clientX - rect.left) / rect.width, 0, 1); seek(p * ((audio.duration || r.audio?.duration || 1))); });
+    audio.addEventListener('play', () => setPlayIcon(true));
+    audio.addEventListener('pause', () => setPlayIcon(false));
+    audio.addEventListener('ended', () => { setPlayIcon(false); if (chart) chart.setPlayhead(0); updateBar(0); });
+    audio.addEventListener('loadedmetadata', () => { audioReady = true; if (durEl && isFinite(audio.duration)) durEl.textContent = fmtTime(audio.duration); });
+    audio.addEventListener('error', () => { audioFailed = true; });
+    let raf = 0;
+    const loop = () => { if (chart) chart.setPlayhead(audio.currentTime || 0); updateBar(audio.currentTime || 0); if (!audio.paused) raf = requestAnimationFrame(loop); };
+    audio.addEventListener('play', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); });
+    // 清理
+    state._audioCleanup = () => { try { audio.pause(); audio.src = ''; } catch (e) {} cancelAnimationFrame(raf); };
+    // 图例切换
+    $$('#tlLegend .legend-toggle').forEach((btn) => btn.addEventListener('click', () => {
+      const layer = btn.dataset.layer; if (!chart) return;
+      if (layer === 'fused') { if (chart.visible.has('fused')) chart.visible.delete('fused'); else chart.visible.add('fused'); }
+      else { if (chart.visible.has(layer)) chart.visible.delete(layer); else chart.visible.add(layer); }
+      btn.classList.toggle('active', chart.visible.has(layer)); chart.draw();
+    }));
+    // 疑似片段 / 分段表点击
+    $$('.seg-chip[data-seek]').forEach((b) => b.addEventListener('click', () => { seek(Number(b.dataset.seek) || 0); if (!audioFailed && audio.paused) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+    $$('#segTableBody tr').forEach((tr) => tr.addEventListener('click', () => { const t = Number(tr.dataset.start) || 0; seek(t); if (!audioFailed) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+  }
+}
+
+/* ==========================================================================
+   技术原理页
+   ========================================================================== */
+function renderTech() {
+  cleanupResultCharts();
+  const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
+  const c = (k) => cards[k] || MODEL_DEFAULT_CARDS[k] || {};
+  const modelRows = [
+    ['aasist4', '主判别器 · 语音 72% / 歌曲 52%', 'W2V-BERT 2.0（自监督语音大模型）→ MLP 桥接 → ConvNeXt + 8 分支异构图注意力。看的是帧级声学表征在时频节点之间的异常连接模式。', '15 集汇总 EER 4.05% · In-the-Wild 0.98% · ASVspoof 2019 LA 0.05%'],
+    ['spectra', '独立复核 · 语音 28% / 歌曲 33%', 'XLS-R 300M（128 语言 wav2vec 2.0）→ KAN-AASIST（Kolmogorov–Arnold 网络 + 4 分支图注意力）。骨干、激活函数与训练随机种子都与 AASIST4 不同，用于检验结论是否依赖单一架构。', '15 集汇总 EER 7.70% · In-the-Wild 0.96%'],
+    ['sofia', '歌声专项 · 歌声权重 15%', 'RawNet2 在 MUSIC8K 合成歌曲（Suno v5/v5.5、Mureka、ACE-Step 等）和真实歌曲上微调，输入是 Demucs 分离后的人声轨。论文完整版是 11 专家融合；开源单分支在域外 SONICS 的 F1 仅 56.5（接近随机），本机多个实测也集中在 50–56%，因此 1.2.0 将权重从 32% 下调为 15%，改为辅助参考。', 'MUSIC8K-O F1 82.5 · MoM 78.4 · SONICS 56.5'],
+    ['audioset', '内容路由 · 不参与真伪打分', 'MIT/Google AST 在 AudioSet 527 类上多标签分类，用于判断素材是说话、演唱还是纯音乐，从而决定是否走 Demucs 人声分离和歌曲权重。', 'AudioSet mAP 0.485'],
+    ['wavlm_sv', '说话人一致性 · 中性旁证', 'WavLM Base+ X-Vector 对每 2 秒片段提 512 维说话人嵌入，看全片音色是否一致、是否存在 0.58 以下的相似度断崖。一致在真人录音和单音色 AI 克隆中都会出现，因此仅作中性观察、不计分。', '用于发现换人/拼接/克隆漂移，不是真伪分类器'],
+  ];
+  $('#app').innerHTML = `
+  <section class="panel tech-hero reveal">
+    <div class="eyebrow">METHODOLOGY WHITEPAPER</div>
+    <h1>不是单一黑箱，而是一条能审计的证据链</h1>
+    <p>声鉴把「像不像 AI」拆成两个互相独立的问题：<b>神经模型在声学表征里是否看到了生成器留下的统计指纹</b>，以及<b>信号处理层面有没有可复核的物理痕迹</b>。前者给出主概率，后者负责解释、交叉验证和暴露冲突；任何单一线索都不会被伪装成「铁证」。</p>
+  </section>
+  <section class="panel flow-diagram reveal reveal-d1">
+    ${[
+      ['file', '任意音视频', 'FFmpeg 解码 + 元数据'],
+      ['target', '内容路由', 'AudioSet 说话/演唱/纯音乐'],
+      ['layers', '人声分离', '歌曲路径 Demucs htdemucs'],
+      ['wave', '滑窗切分', '4.04 s 窗 · 1 s 步长'],
+      ['cpu', '双旗舰独立推理', 'AASIST4 / Spectra（+ SOFIA）'],
+      ['sliders', '修音检测', 'CREPE F0 · 半音量化 · 瞬跳'],
+      ['layers', '六维声学取证', '物理痕迹与来源线索'],
+      ['visual', '声画一致性', '口型 · 元音 F1 · 表情时序'],
+      ['target', '画面 AI 检测', 'Smaug + CF + 人脸复核'],
+      ['shield', '融合与论证', '校准 + 置信度 + 证据链'],
+    ].map(([ic, t, d]) => `<div class="flow-node"><div class="fn-ico">${icon(ic, 17)}</div><b>${t}</b><span>${d}</span></div>`).join('')}
+  </section>
+
+  <div class="tech-grid-2">
+    <section class="panel tech-block reveal">
+      <h2>${icon('cpu', 19)} 为什么选这几套模型</h2>
+      <p>语音深伪检测在 2024–2026 年经历了从「小模型刷榜」到「语音基础模型 + 图注意力」的迁移。我们的选型原则是：<b>公开可复现、当前 SOTA、架构互补、能在单张 16 GB 显卡上实时跑</b>。截至 2026 年 12 月，AASIST4 在 Speech Anti-Spoofing Arena 的公开系统里综合排名领先，且是少数同时开源代码与权重的 2026 年新模型。</p>
+      <ul>
+        <li><b>WS 级自监督骨干：</b>W2V-BERT 2.0 在 450 万小时、143+ 语言语音上预训练，再取 25 层可学习加权；XLS-R 300M 走另一条 wav2vec 2.0 路线。两者对未见语言与未知伪造的泛化明显好于从零训练的 CNN。</li>
+        <li><b>图注意力后端 AASIST：</b>把语音帧视为异构图节点，同时建模频谱维与时间维的异常连接；生成器留下的不只是局部频谱瑕疵，还有跨帧的统计依赖。</li>
+        <li><b>训练数据覆盖率：</b>AASIST4/Spectra 使用约 26,000 小时、42 个语料库、40+ 语言的混合数据（20,848 h 伪造 + 5,374 h 真实），包含 TTS、声音转换、声码器重合成、对抗扰动与部分歌声数据。</li>
+        <li><b>为什么没有用 AST-ASVspoof5 凑「第三票」？</b>我们实际下载并跑了社区里常见的 AST-ASVspoof5（AudioSet 预训练 + ASVspoof5 微调）。在本地 7 个样本上它出现了严重的域外输出反转：3 条合成语音只给出 0.01%–4.49% 的 Spoof 概率，而 4 条真实 LibriSpeech 全部给出 99.99% Spoof。把它留在融合里会把真人录音推向高 AI 分。因此我们把它从默认投票中移除、保留在技术审计记录里——宁可只用两套强模型，也不为了「多模型」堆错误投票。</li>
+        <li><b>双旗舰也有共同盲区：</b>AASIST4 与 Spectra-AASIST3 来自同一实验室、共享同一套 26,000 小时训练混合集，分歧时能暴露不确定性，但遇到训练分布之外的新型生成器仍可能一起犯错。这正是我们同时保留六维声学取证、置信度与明确局限说明的原因。</li>
+      </ul>
+      <table class="tech-table"><thead><tr><th>模型</th><th>角色</th><th>关键依据</th></tr></thead><tbody>${modelRows.map(([k, role, desc, bench]) => `<tr><td><b>${esc(c(k).name || k)}</b></td><td>${role}</td><td>${esc(desc)}<br><span class="muted">${esc(bench)} · ${esc(c(k).license || '')}</span></td></tr>`).join('')}</tbody></table>
+    </section>
+
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('sliders', 19)} 评分数学：从 logit 到最终判决</h2>
+      <p><b>1）单模型概率校准。</b>AASIST4 与 Spectra 输出的是 bona fide（真实类）logit，作者的 EER 阈值分别是 −0.8046875 与 −1.0625009。我们用一个以阈值为 0.5 锚点的温度 sigmoid 把 logit 映射成 P(AI)：</p>
+      <div class="formula-hero">p<sub>m</sub>(AI) = σ((θ<sub>m</sub> − s<sub>m</sub>) / T<sub>m</sub>)<br>σ(z)=1/(1+e<sup>−z</sup>) · T<sub>AASIST4</sub>=1.05 · T<sub>Spectra</sub>=1.10<br>SOFIA（歌声）：p(AI)=softmax(logits)<sub>合成歌曲</sub></div>
+      <p style="margin-top:10px"><b>2）窗口聚合与多模型融合。</b>每个模型先对窗口概率取对数几率均值；融合时按权重加权对数几率，再做 sigmoid：</p>
+      <div class="formula-hero">L = <b>Σ<sub>m</sub> w<sub>m</sub> · logit(p<sub>m</sub>)</b> · P(AI)=σ(L)<br>语音：AASIST4 0.72 / Spectra 0.28<br>歌曲：AASIST4 0.52 / Spectra 0.33 / SOFIA 0.15（缺失模型时按剩余权重自动归一化）</div>
+      <p style="margin-top:10px"><b>2b）歌曲双视角交叉取证（v1.2 引入，v1.3 加入冲突仲裁，v1.4.1 校准单视角阈值）。</b>歌曲先跑 Demucs 分离人声，但分离会引入伪影，也可能削弱某些模型对歌声伪造的敏感度；原始混音又会被伴奏掩蔽。因此对同一段音频分别跑两个视角：<b>分离人声轨</b>与<b>原始混音</b>，各自独立算一次融合 P(AI)。<b>① 包络合并：</b>两个视角的融合概率<b>都 ≥55%</b> 时，对每个模型逐窗取更强的 AI 证据（AASIST4 / Spectra 取较低的 bona fide logit 窗口，SOFIA 取较高的合成 log-odds 窗口）再按权重重算，作为证据上界。<b>② 单视角一致：</b>未同时过门槛，但人声轨上 AASIST4 ≥70%、Spectra ≥65%，且逐窗覆盖（高于 50% 的窗口占比）AASIST4 ≥75%、Spectra ≥60%，人声融合 ≥75% 且混音 ≥20% 时，保留人声轨结果（典型是 AI 人声叠真实伴奏，混音被稀释）。<b>③ 冲突折中：</b>其余未过门槛的情况不做单视角定罪，按<b>原始混音 65% / 分离人声 35%</b> 的保守权重对逐窗 logit 加权折中——混音未经分离、没有 Demucs 伪影，避免把分离伪影或语音模型的歌声域偏移误判成 AI。同时：Demucs 随机平移固定种子；元数据 AI 工具关键词改为只匹配标签「值」与文件名的 ASCII 整词（修复 description→descript、audio→udio 子串误报）；12/16 kHz 高频截止若与低码率 AAC/MP3 的原生低通一致则按中性编码因素处理，不再列为 AI 证据；局部高疑区间只在整体 P(AI)≥55% 时才生成。</p>
+      <p style="margin-top:10px"><b>2c）声画跨模态一致性（v1.4 引入）。</b>有可见人脸的视频额外计算 0–100 的<b>声画不一致指数</b>（0=高度一致，100=明显脱节），由四项加权：<b>① 音节级口型—能量同步（35%）：</b>口型开合与人声 RMS/onset 做 1.5–6 Hz 带通，在 ±350 ms 内找正相关峰值，并用 120 次 2–6 s 循环移位替代检验给出 p 值；<b>② 零延迟口型—音量关系（20%）：</b>正常演唱中音量增大应伴随口型张开，负相关提示脱节；<b>③ 元音开口度—口型匹配（30%）：</b>浊音帧 12 阶 LPC 估计 F1，与口型开合做 Spearman 相关；开口元音 F1 高、闭口元音 F1 低，口型应由元音驱动；<b>④ 表情/动作提前量（15%）：</b>眉眼-音高、眼裂-音高、唇宽-F2、口型-音量四对特征中，若 ≥2 项视觉显著领先 ≥250 ms，更像看节拍预判的表演而非声音牵动表情。气口、头部动作、噪声底与动态范围仅作描述不计分。</p>
+      <div class="formula-hero">S<sub>AV</sub> = 0.35·S<sub>音节同步</sub> + 0.20·S<sub>零延迟</sub> + 0.30·S<sub>元音</sub> + 0.15·S<sub>提前量</sub><br>logit(P<sub>最终</sub>) = logit(P<sub>音频</sub>) + clip(0.35·logit(S<sub>AV</sub>/100), ±0.40) · 1[|S<sub>AV</sub>−50|&gt;6 ∧ 置信度≥45]</div>
+      <p style="margin-top:8px">声画指数档位：≤32 声画高度一致 · 33–44 基本一致 · 45–55 证据混合 · 56–67 不一致疑点 · ≥68 明显脱节。硬门槛：人脸覆盖 ≥35%、有效帧 ≥30、人脸宽度中位 ≥44 px，否则返回「不适用」且不改分。音频原分始终保留在 <span class="mono">p_ai_audio_only</span>，报告同时显示「音频原分 → 声画调整后」。</p>
+      <p style="margin-top:8px">离线文件采用 <b>4.04 s 窗、1 s 步长</b>（相邻窗重叠约 75%），每个时间点被多个窗口覆盖，降低单窗边界效应并提升局部定位粒度。结果页「决策明细」还会给出：① 留一模型敏感度——去掉任一模型后其余模型按归一化权重重算的 P(AI)，用来判断结论是否被单一模型绑架；② 窗口 logit 的均值、标准差与正态波动带（高度重叠窗不独立，仅作描述性离散度，不当作严格置信区间）；③ 置信度逐项拆解与频谱候选频点扫描表。</p>
+      <p style="margin-top:10px"><b>3）置信度不是概率。</b>置信度由四项构成：<b>方向一致度</b> agree = mean σ(sign(L)·logit(p<sub>i</sub>))（所有模型都朝同一方向且越自信越高；意见相反时被拉低）、判决边际 |P−50%|、素材质量（时长/信噪/有效发声/有损编码）与域外惩罚（歌曲、缺 SOFIA、短音频）。因此会出现「P(AI)=99% 但 Spectra 指向真实 → 置信度被拉到中/高之间」的情况，我们不会把模型分歧藏起来。</p>
+      <table class="tech-table"><thead><tr><th>综合 P(AI)</th><th>判决标签</th><th>含义</th></tr></thead><tbody>
+        <tr><td>≥ 85%</td><td><b>高度疑似 AI 合成</b></td><td>融合证据强；标题会同时标注模型是一致还是存在分歧</td></tr>
+        <tr><td>65–85%</td><td><b>疑似 AI 合成</b></td><td>明显合成倾向；若模型分歧 ≥60pp 会降级并标出</td></tr>
+        <tr><td>35–65%</td><td><b>证据混杂 · 难以判定</b></td><td>模型或声学线索冲突，需补长/无损素材复核</td></tr>
+        <tr><td>15–35%</td><td><b>倾向真实录音</b></td><td>多数证据指向真人</td></tr>
+        <tr><td>&lt; 15%</td><td><b>高度倾向真实录音</b></td><td>未发现实质性合成证据</td></tr>
+      </tbody></table>
+      <p class="muted" style="font-size:12px;margin-top:10px">阈值是工程约定，不是宇宙常数。概率校准基于作者阈值与逻辑斯蒂假设；在域外（尤其歌声、强伴奏、未知生成器）上概率会过自信，因此需要结合置信度与局限阅读。</p>
+    </section>
+  </div>
+
+  <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL</div><h2>声画跨模态一致性：声音是否牵动了表情与口型</h2><p>真实演唱时，声带驱动的音节能量、元音开口度与基频会带动口型、唇形、眉眼和头部动作；对口型/表演式假唱则常表现为同步弱、零延迟反向、表情先于声音、元音开口与口型不匹配。以下为四项评分、档位与本机实测。</p></div></div>
+  <section class="panel panel-pad reveal" style="overflow-x:auto">
+    <table class="tech-table"><thead><tr><th style="min-width:130px">分项（权重）</th><th>怎么测</th><th>科学依据</th><th>什么时候会失灵</th><th style="width:96px">分值含义</th></tr></thead><tbody>
+      <tr><td><b>① 音节级口型—能量同步（35%）</b></td><td>MediaPipe Face Landmarker 以 15 fps 追踪 478 点，取 inner-lip gap、外唇面积、口宽合成口型开合；与人声 RMS / onset 包络做 1.5–6 Hz 带通后，±350 ms 搜索正相关峰值；120 次 2–6 s 循环移位替代检验给 p 值。</td><td>说/唱的音节重音由呼吸—声带—构音器官协同产生，口型开合应在 0–150 ms 内随能量增大；r 接近 0 或视觉大幅领先说明动作不是由这段声音驱动的。</td><td>手持麦遮挡口周、侧脸、低分辨率、快歌/说唱口型密集、慢歌口型幅度小；整体音画偏移（转码/蓝牙延迟）会造成统一滞后或领先，需结合各项延迟一起看。</td><td>r≥0.30 且延迟合理 →16 分；0.20–0.30 →28；0.12–0.20 →42；&lt;0.08 →68；大幅错位 →64</td></tr>
+      <tr><td><b>② 零延迟口型—音量关系（20%）</b></td><td>不做时间偏移时，口型开合与平滑人声 RMS 的相关系数 r0；同时报告最佳绝对相关及其延迟。</td><td>正常演唱中唱得越响，口型张开越大，r0 应为正；r0≤−0.12（声音变大反而闭口）与声音驱动口型矛盾，只在无法用整体偏移解释时指向声画不同源。</td><td>麦克风在嘴前遮挡下，张嘴可能被麦头遮住关键点造成假负相关；镜头晃动、头低位也会影响。</td><td>r0≤−0.12 →78；0.15–0.30 →34；≥0.30 →20；其余中性</td></tr>
+      <tr><td><b>③ 元音开口度—口型匹配（30%）</b></td><td>浊音帧（CREPE 周期性 ≥0.35）上用 12 阶 LPC（预加重 0.97、Hamming 400 点、Levinson–Durbin + 求根）估第一共振峰 F1；与口型开合 gap 做 Spearman 相关，并统计 F1 与 gap 三分位交叉的极端不匹配帧占比。</td><td>开口元音（a、等）F1 高，需要下颌张开；闭口元音（i、u）F1 低，需要收口。若口型与 F1 无显著相关，说明画面口型不是由这段声音的元音驱动的。</td><td>分离人声轨的 LPC 共振峰在强混响/和声/气声下会偏移；美颜瘦脸、俯仰角改变唇部像素比例；口型被麦克风遮住。</td><td>ρ≥0.35 且 p&lt;0.01 →16；ρ≥0.20 且 p&lt;0.05 →28；ρ≥0.10 →40；ρ&lt;0.10 且 p&gt;0.10 →64</td></tr>
+      <tr><td><b>④ 表情/动作提前量（15%）</b></td><td>眉眼-音高（brow raise vs MIDI）、眼裂-音高（−eye vs MIDI）、唇宽-F2、口型-音量四对特征，在 ±500 ms 内找正相关峰值；只有正向 r≥0.15 且视觉领先 ≥250 ms 才计票。</td><td>真实演唱中表情由正在发出的声音带动，允许 0–200 ms 神经/肌肉延迟；若多项表情/唇形系统性提前于声音，更像看着节拍「预判/表演」。</td><td>整体音画偏移可伪造统一提前；夸张表演、舞台习惯；仅有 1 票时只作弱旁证（60 分），不计入维度 level 的 AI 判定。</td><td>≥2 票 →76；1 票 →60；有数据但 0 票 →46</td></tr>
+    </tbody></table>
+    <p class="extra-note" style="margin-top:10px"><b>本机小样本校准（仅作工程验证，不是准确率声明）：</b>125416（15.5 s，用户确认 AI 假唱，手持麦）声画指数 <b>51.3</b>（证据混合；零延迟口型—音量 r=−0.29、音节同步 r=0.12/+133 ms、F1—口型 ρ=0.15/21% 不匹配、唇宽-F2 领先 467 ms 1 票；证据混合不调整综合分）；095818（15.2 s）声画指数 <b>35.6</b>（声画基本一致；F1—口型 ρ=0.47, p=1.8e-13、音节同步 r=0.18/零延迟；音频 84.77% 经声画调整 −0.21 logit → 81.9%）；ce4ba（25.4 s）<b>53.5</b>（证据混合；F1—口型 ρ=0.07、音节同步 r=0.09）；115205 与 095615 为歌词 App 录屏、<b>无人脸</b>（检出 0–1 帧），声画一致性返回「不适用」、不加减分。所有有脸样本均存在手持麦克风遮挡口周，样本量很小且缺乏大规模真人带脸演唱对照，因此只做保守辅助。</p>
+    <p class="extra-note"><b>气口与现场旁证（仅描述，不计分）：</b>在非浊音段中寻找持续 0.06–0.6 s、高于噪声底 6 dB、谱质心 &gt;1.8 kHz、谱平坦度 ≥0.045 且后接浊音起唱的事件作为疑似气口；同时记录噪声底、动态范围、头部运动速度与上下半脸动作能量。Demucs 分离会削弱气声，气口数量受混响、伴奏残留影响，因此只列出时间点供人工复核，不参与评分。</p>
+    <p class="extra-note"><b>未实现：原唱/参考版本逐字比对。</b>「跟原唱一模一样」需要参考原唱音轨做 F0 轨迹、节奏、咬字序列对齐与相似度比对；当前版本未内置原唱参考库或上传参考比对接口，只能依据音频模型与声画耦合给出判断，不能声称做过原唱相似度检测。</p>
+  </section>
+
+  <div class="section-head"><div><div class="eyebrow">SIX DIMENSIONS</div><h2>六维声学取证：原理、实测与局限</h2><p>所有指标都在本机用 NumPy/SciPy/librosa/WavLM 实时计算；不同内容类型会自动降权或标记不可测。</p></div></div>
+  <section class="panel panel-pad reveal" style="overflow-x:auto">
+    <table class="tech-table"><thead><tr><th style="min-width:120px">维度</th><th>测什么 / 怎么算</th><th>为什么可能指向 AI</th><th>什么时候会失灵</th><th style="width:96px">进入判决？</th></tr></thead><tbody>
+      <tr><td><b>① 频谱天花板</b></td><td>全带 Welch 功率谱；比较 8 / 11.025 / 12 / 16 / 20 / 22.05 / 24 kHz 两侧 1/3 倍频程能量差、99.5% 功率带宽、截止以上数字零能量比例；v1.3 起结合有损编码与码率判断是否为编码器原生低通。</td><td>16–32 kHz 内部采样率的声码器上采样到 44.1/48 kHz 后，在内部奈奎斯特频率形成 20–60 dB 陡峭断崖。</td><td>宽带电话（16 kHz）、低码率 MP3/AAC（如 48 kb/s AAC 原生低通约 12 kHz）、降噪/低通、源文件本身低采样率。编码器可解释时按中性处理；歌曲混音上不作 AI 证据。</td><td>旁证 / 解释（受编码混杂时中性）</td></tr>
+      <tr><td><b>② 谐波与声源纹理</b></td><td>40 ms 自相关估计 HNR 中位数/离散度；1024 点谱平坦度；活跃帧底噪（P10）；浊音帧占比。</td><td>声码器逐帧合成周期谐波与噪声激励，容易得到过高且平稳的 HNR、极低谱平坦度、数字静音底噪。</td><td>录音棚近讲、专业降噪、高保真演唱、端到端 48 kHz 生成器。</td><td>弱旁证</td></tr>
+      <tr><td><b>③ 微韵律与基频稳定性</b></td><td>60–900 Hz 自相关 F0；在相邻且变化 &lt;1.5 半音的浊音帧上计算帧间基频/幅度变化率（jitter/shimmer 代理）、P10–P90 语调跨度（半音）、F0 标准差、浊音段数量。</td><td>只有「语调动态明显过窄 + 微扰偏低 + 数字静音底噪」多项同时极端时，才作为弱 AI 线索（54–62）；语调宽广且微扰正常只给偏真实弱线索（36）；其余一律中性 50。</td><td>现代扩散/流匹配 TTS 已有自然语调起伏，与真人大量重叠；歌唱颤音、专业播音、噪声会影响帧间变化率。10 ms 帧间代理不是临床逐周期 jitter，不能直接对比 0.5–2% 的文献值。</td><td>弱旁证，多数为中性</td></tr>
+      <tr><td><b>④ 说话人一致性</b></td><td>每 2 s 片段用 WavLM X-Vector 提 512 维 L2 归一化嵌入；算片段—全局中心相似度、P10、相邻相似度中位数与 &lt;0.62 的持续断崖。</td><td>拼接不同说话人、局部替换或克隆身份漂移会产生音色相似度骤降，此时标为中性观察并列出切换时间点；<b>音色一致在真人录音与单音色 AI 克隆中都会出现，因此不计分</b>。</td><td>多说话人对白、合唱、重混响、变声；一致的 AI 克隆也会通过。</td><td>中性观察（不计分）</td></tr>
+      <tr><td><b>⑤ 瞬态、接缝与相位</b></td><td>5 ms STFT：&gt;5.5 kHz 孤立能量尖峰 + 谱通量尖峰 = 瞬态；250 ms 窗 P10 RMS 持续台阶 = 底噪断层；<b>只有两者在 ±150 ms 内共定位</b>才计为硬接缝事件；相位增量圆集中度仅作描述。</td><td>硬剪接/局部替换常在同一位置同时留下宽带点击与底噪台阶；≥2 处共定位事件才给弱 AI 线索（56–66）。</td><td>孤立瞬态多为爆破音/齿音/呼吸，孤立底噪起伏多来自停顿或房间声变化，均不计分（我们在真实 LibriSpeech 上实测到 1–3 处这类误报，因此引入共定位约束）；无接缝不代表真实。</td><td>弱旁证（≥2 处共定位）</td></tr>
+      <tr><td><b>⑥ 元数据与来源</b></td><td>FFmpeg + mutagen 读取容器/编码/标签/文件名，对 AI 工具关键词做 ASCII 整词匹配（只查标签值和文件名，不查字段名），检查转码词、采集词与左右声道一致性。</td><td>encoder/comment/文件名直接记录 Suno、ElevenLabs、RVC、So-VITS 等工具时是明确来源线索。</td><td>元数据可被清除、改写或重封装；FFmpeg 标签在正常转码里极常见；未解析 C2PA 凭证。v1.3 修复 description→descript、audio→udio 的子串误报，并在证据中给出实际命中位置。</td><td>仅命中 AI 工具名时作来源旁证</td></tr>
+    </tbody></table>
+  </section>
+
+  <div class="tech-grid-2" style="margin-top:16px">
+    <section class="panel tech-block reveal">
+      <h2>${icon('music', 19)} 歌声与歌曲：我们做的额外处理</h2>
+      <p>现有语音深伪检测基准几乎都是「干净说话人语音」。学术研究（GenuVoice，ACL Findings 2026）显示，在歌唱深伪集 CtrSVDD 上，语音训练的检测器 EER 会恶化到 <b>37%–62%</b>；AI 音乐平台（Suno、Udio、Mureka 等）的歌声在混音、颤音、和声与重压缩下与语音差异巨大。</p>
+      <ul>
+        <li><b>自动内容路由：</b>AST-AudioSet 对全片多段 10 秒片段做多标签识别，Singing 概率高时自动进入歌曲路径；也可手动强制指定。</li>
+        <li><b>Demucs htdemucs 人声分离：</b>44.1 kHz 双声道输入，分离出 vocals 轨后再送检测；频谱三联图与声学取证基于分离人声，避免伴奏的高频与鼓点污染。</li>
+        <li><b>SOFIA-RawNet2 歌声专项（权重 15%）：</b>在南科大/央音/复旦 SOFIA 工作的 RawNet2 分支上做合成歌曲人声判别，检查点与 70 MB RawNet2 预训练权重均在本机加载；单分支在域外 SONICS 的 F1 仅 56.5，本机多段直播歌声实测也集中在 50–56%，因此 1.2.0 将权重由 32% 下调为 15%，仅作辅助参考并整体下调置信度。若 SOFIA 权重缺失，系统会把歌声权重自动归一化回 AASIST4 61% / Spectra 39%，并在结果中明确标记「歌声专项未启用」。</li>
+        <li><b>结论要降级阅读：</b>歌曲路径会施加域外惩罚；对 AI 歌声的漏判/误判风险明显高于说话，界面与报告都会显式提示。</li>
+      </ul>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('target', 19)} 公开基准与已知边界</h2>
+      <table class="tech-table"><thead><tr><th>测试集</th><th>AASIST4 EER</th><th>说明</th></tr></thead><tbody>
+        <tr><td>15 个公开测试集汇总</td><td><b>4.05%</b></td><td>官方汇总；均值 EER 2.15%，部分集在训练分布内</td></tr>
+        <tr><td>ASVspoof 2019 LA</td><td><b>0.05%</b></td><td>英文 TTS/VC 经典基准，较易</td></tr>
+        <tr><td>In-the-Wild</td><td><b>0.98%</b></td><td>真实网络深伪，更接近实战</td></tr>
+        <tr><td>ADD 2022</td><td><b>8.09%</b></td><td>中文多场景对抗伪造，明显变难</td></tr>
+        <tr><td>ASVspoof 5</td><td><b>10.34%</b></td><td>众包真实声学条件 + 新攻击类型</td></tr>
+        <tr><td>歌唱深伪 CtrSVDD（文献）</td><td><b>37%–62%</b></td><td>语音模型迁移到歌声普遍失效（GenuVoice 对比）</td></tr>
+      </tbody></table>
+      <p style="margin-top:10px">这些数字说明两件事：第一，AASIST4 在近域说话人语音上很强；第二，换到真实野生环境、对抗攻击或歌声后错误率会升到不能忽视的水平。<b>EER 不等于准确率</b>，也不代表你这一个文件的可信度。</p>
+    </section>
+  </div>
+
+  <div class="section-head"><div><div class="eyebrow">PITCH · VISUAL · AUDIO-VISUAL</div><h2>三路专项取证：修音检测、画面 AI 检测与声画一致性</h2><p>三路结果独立于语音 AI 概率：修音描述「人声是否被硬音高校正」，画面描述「视频帧是否由生成模型产生」，声画一致性描述「口型/表情是否由这段声音驱动」，各自给出 0–100 分量、证据与局限。</p></div></div>
+  <div class="tech-grid-2">
+    <section class="panel tech-block reveal">
+      <h2>${icon('sliders', 19)} 修音（音高校正）检测：原理与评分</h2>
+      <p>硬修音把连续的人声音高吸附到十二平均律的半音网格上。我们用 <b>torchcrepe-full（CREPE 卷积网络，16 kHz、10 ms 帧移、65–1000 Hz）</b>提取逐帧 F0，转成 MIDI 半音后检测三类物理痕迹：</p>
+      <ul>
+        <li><b>半音量化紧致度（42 分）：</b>浊音段先做 5 帧中值 + 3 帧均值平滑（抑制神经跟踪器 7–10 音分的逐帧抖动），再计算相对最近半音的残差：|残差| ≤ 10 音分帧占比、残差标准差 σ、圆集中度 R。硬修音会把这些帧压到 90% 以上、σ 降到 10 音分左右。</li>
+        <li><b>音高平台化（28 分）：</b>70 ms 滚动窗内音高标准差 ≤ 5.5 音分记为「水平平台」，统计平台帧占比、最长平台时长；持续音被拉平后几乎是一条水平线。</li>
+        <li><b>阶梯式瞬跳（22 分）：</b>在<b>原始 F0</b> 上测两个平台间 15%→85% 的过渡帧数；≤55 ms 记为瞬跳（硬修音 10–40 ms，自然滑音通常 80–200 ms）。</li>
+        <li><b>颤音缺失（8 分）：</b>≥350 ms 持续音中，经线性去趋势后 4–8 Hz、12–95 音分的周期性调制是否仍存在；强 Auto-Tune 常把颤音一并抹平。</li>
+      </ul>
+      <p><b>本机合成对照校准：</b>合成 16 音符 8.96 s 对照语音（自然版：110 ms 余弦滑音 + 5.6 Hz ±34 音分颤音 + 起音 scoop；硬修音版：半音网格 + 1.2 音分量化抖动、无滑音/颤音），自然版得分 <b>10.5 / 100（未发现）</b>，硬修音版 <b>86.7 / 100（高度疑似，置信度 89.9）</b>（v1.4 固定 torchcrepe 随机 dither 种子后的可复现数值：同一人声轨重复跟踪 F0 完全一致）。</p>
+      <p class="muted" style="font-size:12px">阈值表：≥70 高度疑似修音 · 50–69 疑似 · 30–49 弱痕迹 · &lt;30 未发现 · 支撑不足时最高只给 48。纯音乐/无有效浊音帧返回「不适用」。<b>局限：</b>该分数是经合成对照校准的启发式信号取证，尚未在版权标注的修音歌曲数据集上评测；轻修音（只修个别音）、深度颤音/强混响、说唱/念白、高音假声、游戏语音变声器、压缩编码都会影响 F0 轨迹，可能漏检或误报；它只说明「有音高校正痕迹」，不等同于 AI 生成。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('layers', 19)} 视频画面 AI 检测：模型选型与实测</h2>
+      <p>视频先由 FFmpeg 均匀抽取最多 <b>12 帧</b>，逐帧送两套独立图像生成检测器，在 <b>logit 空间按 0.80 / 0.20 加权融合</b>，再用 logit 均值聚合全片（不是简单平均百分数），同时用 OpenCV Haar 检测最大人脸并外扩 30% 裁剪，交给 Smaug 复算人脸区域概率。</p>
+      <table class="tech-table"><thead><tr><th>候选模型</th><th>角色 / 权重</th><th>本机实测与取舍</th></tr></thead><tbody>
+        <tr><td><b>Smaug AI Image Detector</b><br><span class="muted">Abacus.AI · 439M · Apache-2.0</span></td><td>主判别 · 0.80</td><td>Gemma-2 视觉编码器 + 线性头，3×528×528 裁剪。本机 AI 图 99.99%，清晰真实照片 0.01–0.08%；AI 视频测试 12/12 帧判 AI（融合 99.87%），真实视频 10/12 帧判真实（融合 0.16%）。</td></tr>
+        <tr><td><b>CommunityForensics DeepfakeDet-ViT</b><br><span class="muted">OpenSight / 密歇根大学 · ViT-S/384 · MIT</span></td><td>独立复核 · 0.20</td><td>4803 种生成器、270 万样本训练。本机真实照片误报极低，但与 Smaug 方向偶尔一致而强度不稳，因此只作次要复核、缺失时权重自动归一化。</td></tr>
+        <tr><td><b>AI-vs-Deepfake-vs-Real-Siglip2</b><br><span class="muted">已淘汰</span></td><td>不参与</td><td>本机 11 张公开图片中 10 张真实照片被它判成 AI（7）或深伪（3），无法接受，已从评分移除。</td></tr>
+        <tr><td><b>Mesmer（2026 基准）</b><br><span class="muted">未采用</span></td><td>—</td><td>官方基准称 Smaug 对 6 个最新闭源生成器 TPR@1%FPR 为 61.3%，Mesmer 为 90.7%；但 Mesmer 需 PE-Core-G14-448 + L14 双骨干约 8.8 GB 权重、许可 CC BY-NC-SA，超出本机 16 GB 显存与交付范围。</td></tr>
+      </tbody></table>
+      <p style="margin-top:10px"><b>证据分层：</b>① 全画面逐帧融合 P(AI)；② 人脸裁剪区域复核（验证「全画面高 + 人脸也高」，不是换脸鉴定）；③ 帧间一致度（多少帧 ≥50%、模型一致度）；④ 容器标签关键词仅作旁证不计分。判决档：≥85% 高度疑似 AI 画面 · 65–85% 疑似 · 35–65% 混杂 · 15–35% 倾向真实 · &lt;15% 高度倾向真实。</p>
+      <p class="muted" style="font-size:12px"><b>局限：</b>画面检测是逐帧图像取证，不判断真实人物身份是否被换脸；口型与声音的同步由独立的「声画跨模态一致性」模块处理（需检出稳定人脸）。低分辨率、强压缩、竖图放大裁剪、3D/CG、重度滤镜和平台二次编码都可能造成误报或漏检。</p>
+    </section>
+  </div>
+
+  <div class="section-head"><div><div class="eyebrow">REFERENCES</div><h2>论文、模型卡与开源权重</h2><p>以下为方法设计直接依据的公开资料；模型许可与商用限制请以原始仓库为准。</p></div></div>
+  <section class="panel panel-pad reveal"><div class="ref-list">
+    <div class="ref-item"><b>AASIST4（2026-12）</b>：AASIST4: Generalizing Speech Anti-Spoofing with W2V-BERT 2.0 and Graph Attention. arXiv:2612.23279 · 权重 lab260/AASIST4（CC BY-NC 4.0）· <a href="https://huggingface.co/lab260/AASIST4" target="_blank" rel="noopener">huggingface.co/lab260/AASIST4</a></div>
+    <div class="ref-item"><b>Spectra-AASIST3（2026-12）</b>：XLS-R 300M + KAN-AASIST，同论文与同一训练混合集 · 权重 lab260/Spectra-AASIST3（CC BY-NC 4.0）· <a href="https://huggingface.co/lab260/Spectra-AASIST3" target="_blank" rel="noopener">huggingface.co/lab260/Spectra-AASIST3</a></div>
+    <div class="ref-item"><b>Speech Anti-Spoofing Arena / Deepfake-Eval-2024</b>：统一第三方评测框架，统计 2026 年 12 月时 62 个公开系统的跨数据集表现 · arXiv:2503.17577 · <a href="https://arxiv.org/abs/2503.17577" target="_blank" rel="noopener">arxiv.org/abs/2503.17577</a></div>
+    <div class="ref-item"><b>AST-ASVspoof5（实测对照，已从默认投票淘汰）</b>：MattyB95，Audio Spectrogram Transformer fine-tuned on ASVspoof 5 · <a href="https://huggingface.co/MattyB95/AST-ASVspoof5-Synthetic-Voice-Detection" target="_blank" rel="noopener">huggingface.co/MattyB95/AST-ASVspoof5-Synthetic-Voice-Detection</a>（BSD-3-Clause）——本地 7 样本实测出现域外标签反转，详见上文说明。</div>
+    <div class="ref-item"><b>MIT/ast-finetuned-audioset-10-10-0.4593</b>：AudioSet 527 类音频标记，用于内容路由（BSD-3-Clause）· arXiv:2104.01778</div>
+    <div class="ref-item"><b>WavLM / WavLM-Base-Plus-SV</b>：Chen et al., WavLM: Large-Scale Self-Supervised Pre-Training for Full Stack Speech Processing（arXiv:2110.13900）；X-Vector 权重 microsoft/wavlm-base-plus-sv（MIT）</div>
+    <div class="ref-item"><b>SOFIA（2026-06）</b>：Synthetic song detection with multi-expert feature mixture · arXiv:2606.16612 · <a href="https://github.com/homura23/SOFIA" target="_blank" rel="noopener">github.com/homura23/SOFIA</a>；数据 MUSIC8K（CC BY 4.0）</div>
+    <div class="ref-item"><b>GenuVoice（ACL Findings 2026）</b>：A Unified Feature Mixture Framework for Joint Speech and Singing Deepfake Detection；报告歌唱集 CtrSVDD 上语音模型 EER 37%–62% 的域差距。</div>
+    <div class="ref-item"><b>Demucs v4 / htdemucs</b>：Rouard et al., Hybrid Transformers for Music Source Separation（ICASSP 2023）；权重取自 facebookresearch/demucs 官方发布（MIT）。</div>
+    <div class="ref-item"><b>Smaug AI Image Detector（2026-10）</b>：Abacus.AI，Gemma-2 视觉编码器 + 线性判别头，OpenFake Reddit AUC 0.973 / Core 0.991（Apache-2.0）· <a href="https://huggingface.co/Abacus-AI/Smaug-AI-Image-Detector" target="_blank" rel="noopener">huggingface.co/Abacus-AI/Smaug-AI-Image-Detector</a></div>
+    <div class="ref-item"><b>CommunityForensics（CVPR 2025）</b>：DeepfakeDet-ViT，4803 种生成器、270 万张训练样本（MIT）· <a href="https://huggingface.co/openSight/CommunityForensics-DeepfakeDet-ViT" target="_blank" rel="noopener">huggingface.co/openSight/CommunityForensics-DeepfakeDet-ViT</a></div>
+    <div class="ref-item"><b>CREPE（ICASSP 2018）</b>：Kim et al., Crepe: A Convolutional Representation for Pitch Estimation；本机通过 torchcrepe 0.0.24 调用 full 模型（16 kHz、10 ms 帧移）· <a href="https://github.com/marl/crepe" target="_blank" rel="noopener">github.com/marl/crepe</a></div>
+    <div class="ref-item"><b>MediaPipe Face Landmarker（2026）</b>：Google MediaPipe Tasks Vision，478 个 3D 人脸关键点、VIDEO 模式逐帧跟踪（Apache-2.0），本机使用 1.5.0 独立库与 face_landmarker.task 模型；用于口型开合、唇宽、眼裂、抬眉与头部位移特征。</div>
+    <div class="ref-item"><b>LPC 共振峰与元音—构音约束</b>：12 阶线性预测（预加重 0.97、Hamming 窗 25 ms、Levinson–Durbin + 多项式求根）估计 F1/F2；开口元音 F1 较高、闭口元音 F1 较低的声学—语音学关系用于「元音开口度—口型开合」耦合检验。</div>
+    <div class="ref-item"><b>Mesmer（2026 基准，未采用）</b>：Smaug 对 6 个最新闭源生成器 TPR@1%FPR 61.3%，Mesmer 90.7%；需 8.8 GB 双骨干且 CC BY-NC-SA，超出本机 16 GB 显存预算。</div>
+  </div></section>
+
+  <div class="ethics-banner reveal">
+    <h3>${icon('shield', 18)} 使用边界与伦理</h3>
+    <ul>
+      <li><b>只做辅助取证，不做有罪判决：</b>结果不能单独用于辞退、处罚、诉讼举证或公开指控；高影响决策请结合原始文件、拍摄/录制链、平台凭证与人工听审。</li>
+      <li><b>不要用来伪造或规避检测：</b>本工具用于识别合成语音/假唱，不得用于制造虚假证据、骚扰他人或规避平台审核。</li>
+      <li><b>保护隐私：</b>音视频可能包含个人信息；本工具只在本机处理，但请妥善保管导出的报告与原始素材，分享前先取得授权。</li>
+      <li><b>非商业许可：</b>AASIST4 与 Spectra-AASIST3 权重为 CC BY-NC 4.0，本项目默认仅供个人学习、研究与内部验证；商用请先联系原作者取得授权或替换为商用许可模型。</li>
+      <li><b>结果可复现：</b>每份 JSON 报告保留了各模型窗口分数、阈值、声学指标与权重；发现异常请优先保存原始文件与报告编号。</li>
+    </ul>
+  </div>`;
+  window.scrollTo({ top: 0 });
+}
+
+/* ==========================================================================
+   历史记录
+   ========================================================================== */
+async function renderHistory(token) {
+  cleanupResultCharts();
+  $('#app').innerHTML = `
+  <div class="history-head reveal"><div><div class="eyebrow">ARCHIVE</div><h1>检测记录</h1><p>保存在本机 <span class="mono">data/jobs</span> 的取证报告；点击卡片重新打开完整结果，不会重复消耗 GPU。</p></div><button class="btn btn-ghost" id="histRefresh" type="button">${icon('refresh', 15)} 刷新</button></div>
+  <div id="historyBody"><div class="empty-state"><div class="es-ico">${icon('clock', 26)}</div><h3>读取历史记录…</h3></div></div>`;
+  const rf = $('#histRefresh'); if (rf) rf.addEventListener('click', () => renderHistory(++state.routeToken));
+  let jobs = [];
+  try { const res = await fetch('/api/jobs?limit=60'); const data = await res.json(); jobs = data.jobs || []; } catch (e) {}
+  if (token !== undefined && token !== state.routeToken) return;
+  const body = $('#historyBody'); if (!body) return;
+  if (!jobs.length) {
+    body.innerHTML = `<div class="empty-state reveal"><div class="es-ico">${icon('history', 26)}</div><h3>还没有检测记录</h3><p>上传第一段音频或视频，或点击「实时麦克风」现场录一段；完成的报告会自动出现在这里。</p><a class="btn btn-primary" href="#/">${icon('bolt', 16)} 去检测第一段声音</a></div>`;
+    return;
+  }
+  body.innerHTML = `<div class="history-grid">${jobs.map((j, i) => {
+    const tone = ['ai', 'ai_soft', 'real', 'real_soft', 'neutral'].includes(j.verdict_tone) ? j.verdict_tone : 'neutral';
+    const pct = j.content_type === 'music' || j.p_ai == null ? '—' : `${Math.round(j.p_ai)}%`;
+    const dt = (j.created_at || '').replace('T', ' ').slice(0, 16);
+    return `<article class="history-card tone-${tone} reveal" style="animation-delay:${Math.min(i * 0.035, 0.3)}s" data-job="${esc(j.id)}"><div class="hist-bar"></div><div class="hist-main"><div class="hist-name" title="${esc(j.filename)}">${esc(j.filename)}</div><div class="hist-sub"><span>${esc(dt)}</span><span>·</span><span>${(Number(j.duration) || 0).toFixed(1)} s</span><span>·</span><span>${esc(j.live ? '麦克风' : j.has_visual ? '视频 · 音轨+画面' : (j.is_video ? '视频抽轨' : '音频'))}</span></div><div class="hist-tags"><span class="chip ${tone.startsWith('ai') ? 'ai' : tone.startsWith('real') ? 'real' : 'neutral'}">${esc(j.verdict_label || '结果')}</span><span class="chip">${esc(j.type_label || '')}</span>${j.confidence != null ? `<span class="chip">置信度 ${Math.round(j.confidence)}</span>` : ''}${j.pitch_score != null ? `<span class="chip ${Number(j.pitch_score) >= 50 ? 'ai' : 'real'}">修音 ${Math.round(j.pitch_score)}</span>` : ''}${j.visual_p_ai != null ? `<span class="chip ${Number(j.visual_p_ai) >= 50 ? 'ai' : 'real'}">画面 AI ${Number(j.visual_p_ai).toFixed(1)}%</span>` : ''}${j.av_score != null ? `<span class="chip ${Number(j.av_score) >= 56 ? 'ai' : Number(j.av_score) <= 44 ? 'real' : 'neutral'}">声画 ${Math.round(Number(j.av_score))}${j.av_adjusted ? ' · 已调整' : ''}</span>` : ''}</div></div><div class="hist-pct"><b>${pct}</b><span>综合 AI 概率</span></div><button class="hist-del" data-del="${esc(j.id)}" type="button" title="删除记录">${icon('trash', 12)}</button></article>`;
+  }).join('')}</div>`;
+  $$('#historyBody .history-card').forEach((card) => card.addEventListener('click', (e) => { if (e.target.closest('[data-del]')) return; location.hash = `#/result/${card.dataset.job}`; }));
+  $$('#historyBody [data-del]').forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!confirm('删除这份本机检测报告？原始素材和分析结果会一起移除。')) return;
+    try { await fetch(`/api/jobs/${b.dataset.del}`, { method: 'DELETE' }); toast('已删除', 'ok'); renderHistory(++state.routeToken); } catch (err) { toast('删除失败', 'err'); }
+  }));
+}
+
+/* ==========================================================================
+   实时麦克风
+   ========================================================================== */
+const MIC_CIRC = 578.0;
+function openMic() {
+  stopDemoAudio();
+  const modal = $('#micModal'); modal.classList.remove('hidden');
+  resetMicUI();
+  fetch('/api/warmup', { method: 'POST' }).catch(() => {});
+}
+function closeMicSession(keepStatus = false) {
+  const m = state.mic;
+  if (!m) return;
+  m.sending = false; m.active = false;
+  if (m.timer) { clearInterval(m.timer); m.timer = null; }
+  if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
+  if (m.src) { try { m.src.disconnect(); } catch (e) {} }
+  if (m.ctx) { try { m.ctx.close(); } catch (e) {} }
+  if (m.stream) { m.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); }
+  if (m.ws && m.ws.readyState <= 1) { try { m.ws.close(); } catch (e) {} }
+  state.mic = null;
+}
+function resetMicUI() {
+  closeMicSession();
+  state.mic = { ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false, startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, raf: 0 };
+  $('#micPct').textContent = '--';
+  $('#micVerdict').textContent = '等待开始';
+  $('#micVerdict').style.color = ''; $('#micPct').style.color = '';
+  $('#micRing').style.strokeDashoffset = MIC_CIRC;
+  $('#micTimer').textContent = '00:00'; $('#micWindows').textContent = '0'; $('#micLatency').textContent = '—';
+  $('#micStartBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); $('#micAgainBtn').classList.add('hidden');
+  $('#micStartBtn').disabled = false; $('#micStopBtn').disabled = false;
+  const st = $('#micStatus'); st.className = 'mic-status'; st.textContent = '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
+  $('#micModels').innerHTML = ['aasist4', 'spectra'].map((k) => `<div class="mm-row" data-mm="${k}"><span class="nm">${MODEL_SHORT[k]}</span><div class="track"><div class="fill"></div></div><span class="val">—</span></div>`).join('');
+  $('#micCanvasEmpty').classList.remove('hidden');
+  drawMicChart();
+}
+function micSetStatus(text, isErr = false) { const el = $('#micStatus'); el.textContent = text; el.className = 'mic-status' + (isErr ? ' err' : ''); }
+function micSetButtons(mode) {
+  const start = $('#micStartBtn'), stop = $('#micStopBtn'), again = $('#micAgainBtn');
+  start.classList.toggle('hidden', mode !== 'idle');
+  stop.classList.toggle('hidden', mode !== 'active');
+  again.classList.toggle('hidden', mode !== 'done' && mode !== 'error');
+}
+function updateMicGauge(pct, verdictText, color) {
+  const ring = $('#micRing'); ring.style.strokeDashoffset = MIC_CIRC * (1 - clamp(pct, 0, 100) / 100);
+  ring.style.stroke = color || (pct >= 65 ? '#ff6b6b' : pct <= 35 ? '#2ee6a8' : '#f0bd5e');
+  const p = $('#micPct'); p.textContent = Math.round(pct); p.style.color = color || (pct >= 65 ? '#ff8c8c' : pct <= 35 ? '#63ebc3' : '#f2d08f');
+  const v = $('#micVerdict'); v.textContent = verdictText; v.style.color = p.style.color; v.style.borderColor = (p.style.color || '#888') + '66';
+}
+function resampleTo16k(inp, inRate) {
+  if (Math.abs(inRate - 16000) < 50) return inp.slice();
+  const ratio = inRate / 16000; const outLen = Math.floor(inp.length / ratio); const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) { const pos = i * ratio; const i0 = Math.floor(pos); const f = pos - i0; const a = inp[i0] || 0, b = inp[Math.min(i0 + 1, inp.length - 1)] || a; out[i] = a + (b - a) * f; }
+  return out;
+}
+async function startMic() {
+  const m = state.mic; if (!m || m.active) return;
+  $('#micStartBtn').disabled = true; micSetStatus('正在加载模型并请求麦克风权限…');
+  try { await fetch('/api/warmup', { method: 'POST' }); } catch (e) {}
+  let stream;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('当前浏览器不支持麦克风采集（请用 Edge / Chrome 打开 localhost）');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+  } catch (e) {
+    $('#micStartBtn').disabled = false;
+    const msg = e.name === 'NotAllowedError' ? '麦克风权限被拒绝。请在浏览器地址栏左侧允许麦克风后重试。' : e.name === 'NotFoundError' ? '没有检测到可用麦克风设备。' : `无法打开麦克风：${e.message || e}`;
+    micSetStatus(msg, true); return;
+  }
+  m.stream = stream;
+  micSetStatus('正在连接本机实时推理通道…');
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  let ws;
+  try { ws = new WebSocket(`${proto}://${location.host}/ws/mic`); } catch (e) { micSetStatus('无法连接实时推理服务', true); closeMicSession(); return; }
+  m.ws = ws;
+  ws.onopen = () => { try { beginCapture(); } catch (e) { micSetStatus(`音频采集启动失败：${e.message || e}`, true); closeMicSession(); } };
+  ws.onmessage = (ev) => handleMicMessage(ev);
+  ws.onerror = () => { if (state.mic && !state.mic.finalizing) { micSetStatus('实时通道连接失败，请关闭后重试', true); micSetButtons('error'); } };
+  ws.onclose = () => { const mm = state.mic; if (mm && mm.active) { mm.sending = false; } };
+}
+function beginCapture() {
+  const m = state.mic; if (!m) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  m.ctx = new Ctx({ sampleRate: 48000 });
+  m.inRate = m.ctx.sampleRate || 48000;
+  m.src = m.ctx.createMediaStreamSource(m.stream);
+  const proc = m.ctx.createScriptProcessor(4096, 1, 1);
+  m.proc = proc;
+  proc.onaudioprocess = (e) => {
+    const mm = state.mic; if (!mm || !mm.sending || !mm.ws || mm.ws.readyState !== 1) return;
+    const inp = e.inputBuffer.getChannelData(0);
+    const data = resampleTo16k(inp, mm.inRate);
+    if (data.length) { try { mm.ws.send(data.buffer); } catch (err) {} }
+  };
+  m.src.connect(proc); proc.connect(m.ctx.destination);
+  m.active = true; m.sending = true; m.startedAt = Date.now();
+  micSetButtons('active');
+  micSetStatus('已开始采集 · 请持续说话或演唱。约 4 秒后给出第一个窗口分数，此后每 2 秒更新一次。');
+  const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  m.timer = setInterval(tick, 300); tick();
+}
+function stopMic() {
+  const m = state.mic; if (!m || !m.active || m.finalizing) return;
+  m.sending = false; m.finalizing = true; m.active = false;
+  if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
+  if (m.src) { try { m.src.disconnect(); } catch (e) {} }
+  if (m.stream) m.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+  if (m.ctx) { try { m.ctx.close(); } catch (e) {} m.ctx = null; }
+  if (m.timer) { clearInterval(m.timer); m.timer = null; }
+  if (m.ws && m.ws.readyState === 1) { try { m.ws.send(JSON.stringify({ type: 'stop' })); } catch (e) {} }
+  $('#micStopBtn').disabled = true; $('#micStopBtn').textContent = '正在生成完整取证报告…';
+  micSetStatus('采集结束。正在对整段录音做滑窗复算、六维声学取证与频谱图绘制，通常需要几秒钟…');
+}
+function handleMicMessage(ev) {
+  const m = state.mic; if (!m) return;
+  let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+  if (msg.type === 'mic_ready') { if (!m.active) micSetStatus('通道已就绪，正在启动采集…'); return; }
+  if (msg.type === 'mic_window') {
+    m.windows.push(msg); m.lastPct = msg.p_ai;
+    const ws = m.windows.slice(-3); let sum = 0, wsum = 0; ws.forEach((w, i) => { const wt = i === ws.length - 1 ? 0.5 : i === ws.length - 2 ? 0.3 : 0.2; sum += w.p_ai * wt; wsum += wt; });
+    const sm = sum / wsum;
+    const color = sm >= 65 ? '#ff6b6b' : sm <= 35 ? '#2ee6a8' : '#f0bd5e';
+    updateMicGauge(sm, sm >= 65 ? '疑似 AI 倾向' : sm <= 35 ? '倾向真实人声' : '证据混杂', color);
+    $('#micWindows').textContent = String(m.windows.length);
+    $('#micLatency').textContent = `${msg.latency_ms} ms`;
+    Object.entries(msg.models || {}).forEach(([k, v]) => {
+      const row = $(`#micModels [data-mm="${k}"]`); if (!row) return;
+      row.querySelector('.fill').style.width = `${clamp(v, 0, 100)}%`; row.querySelector('.val').textContent = `${Number(v).toFixed(1)}%`;
+    });
+    if (m.windows.length === 1) micSetStatus('正在实时打分… 继续说话可提高稳定性；说完后点击「停止并生成完整报告」。');
+    drawMicChart(); return;
+  }
+  if (msg.type === 'mic_finalizing') { micSetStatus(msg.message || '正在生成完整取证报告…'); return; }
+  if (msg.type === 'mic_error') {
+    micSetStatus(msg.message || '实时检测出错', true);
+    if (m.finalizing) { $('#micStopBtn').disabled = true; $('#micAgainBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); m.finalizing = false; }
+    return;
+  }
+  if (msg.type === 'mic_result') {
+    closeMicSession();
+    state.result = msg.result; state.job = null;
+    $('#micModal').classList.add('hidden');
+    toast('完整取证报告已生成', 'ok');
+    location.hash = `#/result/${msg.job_id}`;
+    if (parseHash().name === 'result' && parseHash().id === msg.job_id) route();
+    return;
+  }
+}
+function drawMicChart() {
+  const canvas = $('#micCanvas'); if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w < 10 || h < 10) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const wins = state.mic?.windows || [];
+  $('#micCanvasEmpty').classList.toggle('hidden', wins.length > 0);
+  // grid
+  ctx.strokeStyle = 'rgba(110,145,180,.12)'; ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach((f) => { ctx.beginPath(); ctx.moveTo(0, h * f); ctx.lineTo(w, h * f); ctx.stroke(); });
+  ctx.fillStyle = 'rgba(130,155,180,.75)'; ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'left';
+  ctx.fillText('100%', 8, 14); ctx.fillText('50%', 8, h / 2 + 3); ctx.fillText('0%', 8, h - 8);
+  if (!wins.length) return;
+  const padL = 38, padR = 14, padT = 10, padB = 18, plotW = w - padL - padR, plotH = h - padT - padB, base = padT + plotH;
+  const show = wins.slice(-48); const bw = Math.max(5, Math.min(20, plotW / show.length * 0.64)); const gap = plotW / show.length;
+  // 50% line
+  const y50 = padT + plotH * 0.5; ctx.strokeStyle = 'rgba(240,189,94,.35)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(padL, y50); ctx.lineTo(w - padR, y50); ctx.stroke(); ctx.setLineDash([]);
+  show.forEach((win, i) => {
+    const x = padL + i * gap + (gap - bw) / 2; const bh = Math.max(2, plotH * clamp(win.p_ai, 0, 100) / 100); const y = base - bh;
+    const g = ctx.createLinearGradient(0, y, 0, base); const c = win.p_ai >= 65 ? ['#ff9f5a', '#ff5f6d'] : win.p_ai <= 35 ? ['#3ddbc9', '#1b8fae'] : ['#f6d27a', '#d99b3c'];
+    g.addColorStop(0, c[0]); g.addColorStop(1, c[1] + '55'); ctx.fillStyle = g;
+    ctx.beginPath(); const r = Math.min(3, bw / 2); ctx.roundRect ? ctx.roundRect(x, y, bw, bh, [r, r, 0, 0]) : ctx.rect(x, y, bw, bh); ctx.fill();
+  });
+  // 最新值标签
+  const last = show[show.length - 1]; const lx = w - padR; const ly = base - plotH * clamp(last.p_ai, 0, 100) / 100;
+  ctx.fillStyle ='#f2f7ff'; ctx.textAlign = 'right'; ctx.font = '600 11px "Bahnschrift", Consolas, monospace'; ctx.fillText(`${Number(last.p_ai).toFixed(1)}%`, w - padR - 2, Math.max(12, ly - 5));
+  ctx.fillStyle = 'rgba(130,155,180,.75)'; ctx.textAlign = 'left'; ctx.font = '10px "Bahnschrift", Consolas, monospace';
+  ctx.fillText(`W${String(show[0].index + 1).padStart(2, '0')}`, padL, h - 5);
+  ctx.textAlign = 'right'; ctx.fillText(`W${String(last.index + 1).padStart(2, '0')}`, w - padR, h - 5);
+}
+function bindMicModal() {
+  $('#micClose').addEventListener('click', () => { closeMicSession(); $('#micModal').classList.add('hidden'); });
+  $('#micModal').addEventListener('mousedown', (e) => { if (e.target === $('#micModal')) { closeMicSession(); $('#micModal').classList.add('hidden'); } });
+  $('#micStartBtn').addEventListener('click', startMic);
+  $('#micStopBtn').addEventListener('click', stopMic);
+  $('#micAgainBtn').addEventListener('click', () => { resetMicUI(); startMic(); });
+  window.addEventListener('resize', () => { if (!$('#micModal').classList.contains('hidden')) drawMicChart(); });
+}
+
+/* ==========================================================================
+   初始化
+   ========================================================================== */
+function init() {
+  bindMicModal();
+  $('#topMicBtn').addEventListener('click', openMic);
+  window.addEventListener('hashchange', route);
+  refreshHealth();
+  state.healthTimer = setInterval(refreshHealth, 5000);
+  if (!location.hash) location.replace('#/');
+  route();
+}
+document.addEventListener('DOMContentLoaded', init);
