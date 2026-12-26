@@ -39,7 +39,8 @@ jobs:
           mkdir -p dist
           ZIP="dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip"
           git archive --format=zip --prefix="VoiceTrace-${GITHUB_REF_NAME}/" -o "$ZIP" HEAD
-          sha256sum "$ZIP" > "${ZIP}.sha256"
+          HASH=$(sha256sum "$ZIP" | awk '{print $1}')
+          printf '%s  %s\n' "$HASH" "$(basename "$ZIP")" > "${ZIP}.sha256"
           ls -lh "$ZIP" "${ZIP}.sha256"
 
       - name: 创建 GitHub Release
