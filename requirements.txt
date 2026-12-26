@@ -28,7 +28,7 @@ requests==2.34.2
 # 修音（F0 轨迹）与视频画面 AI 检测新增依赖（1.1.0）
 torchcrepe==0.0.24
 resampy==0.4.3
-opencv-python-headless==4.11.0.86
+opencv-python-headless==5.1.0.95
 timm==1.0.32
 sentence-transformers==6.3.0
 # 声画跨模态一致性（1.4.0）依赖 MediaPipe 1.5.0；为避免与主环境 opencv-python-headless 冲突，
