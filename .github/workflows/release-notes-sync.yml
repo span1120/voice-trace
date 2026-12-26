@@ -22,8 +22,10 @@ jobs:
           mkdir -p dist
           ZIP="dist/VoiceTrace-v1.10.0-open-source.zip"
           git archive --format=zip --prefix="VoiceTrace-v1.10.0/" -o "$ZIP" v1.10.0
-          (cd dist && sha256sum "VoiceTrace-v1.10.0-open-source.zip" > "VoiceTrace-v1.10.0-open-source.zip.sha256")
+          HASH=$(sha256sum "dist/VoiceTrace-v1.10.0-open-source.zip" | awk '{print $1}')
+          printf '%s  %s\n' "$HASH" "VoiceTrace-v1.10.0-open-source.zip" > "dist/VoiceTrace-v1.10.0-open-source.zip.sha256"
           ls -lh "$ZIP" "${ZIP}.sha256"
+          wc -c "${ZIP}.sha256"
           cat "${ZIP}.sha256"
 
       - name: Upload assets and update v1.10.0 release body
