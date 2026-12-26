@@ -97,6 +97,93 @@ class OralStateTests(unittest.TestCase):
         self.assertEqual(res["verdict"], "unavailable")
         self.assertIsNone(res["score"])
 
+    def test_open_mouth_with_tissue_blocked_cavity_triggers(self):
+        """v1.13：嘴唇已明显张开，但内唇区域几乎被亮色组织填满、没有暗腔 → 强疑点。"""
+        n = 300
+        t, fps, noise = _grid(n)
+        db, cent, midi = _acoustic_demand(n)
+        rng = np.random.default_rng(7)
+        # 嘴一直偏大且与声学需求不同步（模拟挤嗓子/口型与音轨不同源）
+        gap = np.clip(0.15 + 0.035 * rng.standard_normal(n), 0.09, 0.26)
+        iaper = np.clip(0.026 + 0.004 * rng.standard_normal(n), 0.014, 0.04)
+        jaw = np.clip(0.30 + 0.12 * rng.standard_normal(n), 0.05, 0.6)
+        cav = np.full(n, 0.06)
+        tis = np.full(n, 0.85)
+        res = analyze_oral_state(
+            t, fps, db, cent, midi, np.ones(n, dtype=bool), gap, iaper, jaw, noise,
+            cavity_ratio=cav, tissue_ratio=tis,
+        )
+        self.assertTrue(res["available"])
+        self.assertEqual(res["verdict"], "suspicious")
+        self.assertEqual(res["label"], "张口但内口腔可见空腔不足")
+        self.assertGreaterEqual(res["score"], ORAL_THRESHOLDS["strong_score"])
+        m = res["metrics"]
+        self.assertTrue(m["visible_cavity_available"])
+        self.assertTrue(m["visible_cavity_component_used"])
+        self.assertEqual(m["score_weight_mode"], "with_visible_cavity")
+        self.assertGreater(m["visible_cavity_blocked_pct"], 80.0)
+        self.assertGreaterEqual(m["visible_cavity_blocked_seconds"], 0.5)
+        self.assertLess(m["visible_cavity_median_blocked"], 0.15)
+        self.assertGreaterEqual(m["tissue_fill_median_blocked"], 0.55)
+        self.assertGreaterEqual(m["cavity_block_score"], 86.0)
+        self.assertAlmostEqual(sum(m["score_weights"].values()), 1.0, places=6)
+        self.assertAlmostEqual(sum(c["weight"] for c in res["components"]), 1.0, places=6)
+        keys = [x["key"] for x in res["explanations"]["for_ai"]]
+        self.assertIn("oral_visible_cavity_blocked", keys)
+        ev = [x for x in res["explanations"]["for_ai"] if x["key"] == "oral_visible_cavity_blocked"][0]
+        self.assertTrue(ev["time_ranges"])
+        self.assertTrue(res["cavity_events"])
+        self.assertTrue(any(c["key"] == "oral_visible_cavity" for c in res["components"]))
+
+    def test_open_mouth_with_dark_cavity_stays_natural(self):
+        """张口随需求增大，且内唇内暗腔比例充足（0.50）→ 不启用空腔疑点分量，保持较匹配。"""
+        n = 300
+        t, fps, noise = _grid(n)
+        db, cent, midi = _acoustic_demand(n)
+        x = np.linspace(0.0, 1.0, n)
+        gap = 0.02 + 0.19 * x
+        iaper = 0.002 + 0.028 * x
+        jaw = 0.04 + 0.46 * x
+        cav = np.full(n, 0.50)
+        tis = np.full(n, 0.20)
+        res = analyze_oral_state(
+            t, fps, db, cent, midi, np.ones(n, dtype=bool), gap, iaper, jaw, noise,
+            cavity_ratio=cav, tissue_ratio=tis,
+        )
+        self.assertTrue(res["available"])
+        self.assertEqual(res["verdict"], "natural")
+        self.assertLessEqual(res["score"], 44.0)
+        m = res["metrics"]
+        self.assertTrue(m["visible_cavity_available"])
+        self.assertFalse(m["visible_cavity_component_used"])
+        self.assertEqual(m["visible_cavity_blocked_pct"], 0.0)
+        self.assertFalse(res["explanations"]["for_ai"])
+        self.assertTrue(res["explanations"]["for_real"])
+        self.assertEqual([c["key"] for c in res["components"]], ["oral_high_demand_open", "oral_opening_coupling"])
+
+    def test_short_blocked_cavity_under_min_seconds_does_not_trigger(self):
+        """仅 0.2 s 的张口空腔不足（<0.5 s）不应触发空腔疑点，避免个别帧误报。"""
+        n = 300
+        t, fps, noise = _grid(n)
+        db, cent, midi = _acoustic_demand(n)
+        rng = np.random.default_rng(11)
+        gap = np.clip(0.15 + 0.035 * rng.standard_normal(n), 0.09, 0.26)
+        iaper = np.clip(0.026 + 0.004 * rng.standard_normal(n), 0.014, 0.04)
+        jaw = np.clip(0.30 + 0.12 * rng.standard_normal(n), 0.05, 0.6)
+        cav = np.full(n, 0.50)
+        tis = np.full(n, 0.20)
+        cav[n - 8:n - 5] = 0.05  # 末尾 3 个高需求帧，共 0.2 s
+        tis[n - 8:n - 5] = 0.90
+        res = analyze_oral_state(
+            t, fps, db, cent, midi, np.ones(n, dtype=bool), gap, iaper, jaw, noise,
+            cavity_ratio=cav, tissue_ratio=tis,
+        )
+        self.assertTrue(res["metrics"]["visible_cavity_available"])
+        self.assertAlmostEqual(res["metrics"]["visible_cavity_blocked_seconds"], 0.2, places=2)
+        self.assertFalse(res["metrics"]["visible_cavity_component_used"])
+        keys = [x["key"] for x in res["explanations"]["for_ai"]]
+        self.assertNotIn("oral_visible_cavity_blocked", keys)
+
     def test_no_face_mouth_landmarks_is_unavailable(self):
         """人脸不可见（gap/iaper 全为 NaN）时返回不可用。"""
         n = 150

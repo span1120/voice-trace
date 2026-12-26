@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import find_ffmpeg, run_cmd, write_wav
-from core.evidence_clips import attach_evidence_clips, find_source_file
+from core.evidence_clips import EVIDENCE_CLIPS_VERSION, attach_evidence_clips, find_source_file
 from core.config import (
     ACCESS_CODE,
     APP_NAME,
@@ -394,7 +394,9 @@ def _load_result_from_disk(job_id: str) -> dict[str, Any] | None:
         r = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
-    if isinstance(r, dict) and not r.get("evidence_clips"):
+    ec = r.get("evidence_clips") if isinstance(r, dict) else None
+    need_attach = not (isinstance(ec, dict) and int(ec.get("version") or 0) >= EVIDENCE_CLIPS_VERSION)
+    if need_attach:
         try:
             attach_evidence_clips(r, job_id, JOBS_DIR / job_id, find_source_file(JOBS_DIR / job_id))
         except Exception as e:  # noqa: BLE001
@@ -1073,8 +1075,12 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
                 parts.append(f"<a href='{_esc(c.get('audio_url'))}' target='_blank' rel='noopener'>听音频切片</a>")
             if c.get("poster_url"):
                 parts.append(f"<a href='{_esc(c.get('poster_url'))}' target='_blank' rel='noopener'>关键帧</a>")
+        gid = str(c.get("group") or "")
+        gsize = int(c.get("group_size") or 1)
+        prefix = f"切片 {_esc(gid)} · " if gid else ""
+        share = f" · <b>{gsize} 条证据共用同一组切片</b>" if gsize > 1 else ""
         return (
-            f"<div class='clip-ref'>证据切片 {_esc(c.get('label', ''))}（{_esc(c.get('duration', '—'))} s）："
+            f"<div class='clip-ref'>{prefix}证据切片 {_esc(c.get('label', ''))}（{_esc(c.get('duration', '—'))} s{share}）："
             + " · ".join(parts) + "</div>"
         )
 
@@ -1084,6 +1090,42 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     reasons_real = "".join(
         f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_real", [])
     )
+    # v1.13 切片归纳：共享切片（≥2 条证据同一窗口）只在报告里列一次，组内成员与各自证据逐条对应
+    _ec = r.get("evidence_clips") or {}
+    _shared_groups = [g for g in (_ec.get("groups") or []) if int(g.get("evidence_count") or 1) > 1]
+    if _shared_groups:
+        _grows = ""
+        for g in _shared_groups:
+            _members = "；".join(
+                f"{_esc(m.get('scope'))}·{_esc(m.get('side_label') or m.get('side'))}：{_esc(m.get('title'))}"
+                for m in (g.get("members") or [])
+            )
+            _links = []
+            if g.get("video_url"):
+                _links.append(f"<a href='{_esc(g['video_url'])}' target='_blank' rel='noopener'>播放视频切片</a>")
+                _links.append(f"<a href='{_esc(g['video_url'])}&amp;download=1'>下载视频切片</a>")
+            if g.get("audio_url"):
+                _links.append(f"<a href='{_esc(g['audio_url'])}' target='_blank' rel='noopener'>{'听音频切片' if g.get('is_video') else '播放音频切片'}</a>")
+                _links.append(f"<a href='{_esc(g['audio_url'])}&amp;download=1'>下载音频切片</a>")
+            if g.get("poster_url"):
+                _links.append(f"<a href='{_esc(g['poster_url'])}' target='_blank' rel='noopener'>关键帧</a>")
+            _fb = int(g.get("fallback_count") or 0)
+            _fb_note = f"<br><span class='muted'>其中 {_fb} 条无独立时间范围，统一回放时间轴高疑窗</span>" if _fb else ""
+            _grows += (
+                f"<tr><td><b>{_esc(g.get('id'))}</b></td><td class='mono'>{_esc(g.get('label'))}<br>{_esc(g.get('duration'))} s{_fb_note}</td>"
+                f"<td><b>{_esc(g.get('evidence_count'))} 条共用</b><br><span class='muted'>{_members}</span></td>"
+                f"<td>{' · '.join(_links)}</td></tr>"
+            )
+        _merged = int(_ec.get("merged_duplicates") or 0)
+        clip_groups_html = (
+            "<h2>证据切片归纳（共享切片只保留一份）</h2>"
+            f"<p class='muted'>共 {_ec.get('count', 0)} 条证据绑定切片，归纳为 {_ec.get('group_count', 0)} 组，"
+            f"其中 {len(_shared_groups)} 组为多条证据共用（合并 {_merged} 个重复播放器）。"
+            "起止各相差 ≤0.35 s 的切片归入同一组；每条证据下方仍标明所属组号、时间与共用条数，保持逐条追溯。</p>"
+            f"<table><tr><th style='width:56px'>组号</th><th style='width:150px'>切片区间</th><th>共用该切片的证据</th><th style='width:210px'>播放 / 下载</th></tr>{_grows}</table>"
+        )
+    else:
+        clip_groups_html = ""
     limits = "".join(f"<li>{_esc(x)}</li>" for x in ex.get("limitations", []))
     timeline = r.get("timeline") or []
     rows_windows = "".join(
@@ -1234,7 +1276,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     prosody_html = _aux_block_html("语气与共鸣动力学（短时反差 / 共鸣跳变候选 / 高低音换声区音色锁定）", r.get("prosody") or {}, "语气与共鸣异常指数")
     prosody_expr_html = _aux_block_html("语气—表情匹配（语气强度—眉眼响应 / 语气反差—表情幅度匹配）", (r.get("av_sync") or {}).get("prosody_expression") or {}, "语气—表情失配指数")
     affect_html = _aux_block_html("神态—歌声情绪一致性（持续笑意/紧绷 vs 歌声低沉/明亮；控制张口度的笑意—歌声动态同步）", (r.get("av_sync") or {}).get("affect_congruence") or {}, "神态—歌声情绪失配指数")
-    oral_html = _aux_block_html("口腔状态—发声开口一致性（洪亮/高亮发声时内唇开口面积、内唇间距与下颌张开度是否跟得上；不含舌头关键点）", (r.get("av_sync") or {}).get("oral_state") or {}, "口腔开口失配指数")
+    oral_html = _aux_block_html("口腔状态—发声开口一致性（洪亮/高亮发声时内唇开口面积、内唇间距、下颌张开度，以及张口时可见内口腔空腔是否跟得上；像素近似，非舌头追踪）", (r.get("av_sync") or {}).get("oral_state") or {}, "口腔开口失配指数")
     physiology_html = ""
     if ph.get("available") and ph.get("applicable"):
         phs = float(ph.get("score") or 0)
@@ -1483,7 +1525,8 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
 <div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
-<h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
+{clip_groups_html}
+<h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒；相同/近似窗口的共享切片已归纳到上方「证据切片归纳」，每条证据下方只标组号与共用条数。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
 <h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>
 <h2>多模型独立判别</h2><table><tr><th>模型</th><th>AI 概率</th><th>平均得分</th><th>阈值</th><th>判决</th><th>耗时</th></tr>{rows_models}</table>
 {dual_view_html}

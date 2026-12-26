@@ -6,6 +6,9 @@
 - 切片不提前生成，由 /api/jobs/{job_id}/evidence-clip 端点按需用 FFmpeg 截取并缓存到
   `data/jobs/<job_id>/clips/`：视频任务生成带声音的 MP4 切片 + 独立音频切片 + 关键帧 JPG；
   纯音频任务生成 MP3 切片。
+- 多条证据得到相同或近似窗口（起止各相差 ≤0.35 s）时归纳为同一“切片组”（G1、G2…）：
+  顶层 `evidence_clips.groups` 只保留每组一份可播放/下载的切片 URL，成员条目的
+  `clip.group` / `clip.group_size` 仍记录它属于哪组、共用几条证据，既去重又保持逐条追溯。
 - 时间范围优先取证据自带的 `time_ranges`（如口腔状态失配区间、多模型一致窗口、局部可疑区间）；
   否则回到时间轴峰值窗口附近，保证每条证据都有可回放的定位。
 """
@@ -15,11 +18,12 @@ import math
 from pathlib import Path
 from typing import Any
 
-EVIDENCE_CLIPS_VERSION = 1
+EVIDENCE_CLIPS_VERSION = 2
 MIN_CLIP_S = 5.0
 MAX_CLIP_S = 15.0
 PAD_S = 1.5
 DEFAULT_LEN_S = 8.0
+GROUP_TOL_S = 0.35  # 起止各相差不超过 0.35 s 视为同一段，归入同一组
 
 
 def fmt_clock(sec: float) -> str:
@@ -140,13 +144,25 @@ def _clip_urls(job_id: str, start: float, end: float, is_video: bool) -> dict[st
     }
 
 
+_SCOPE_LABELS = {
+    "physiology": "人声生理约束",
+    "articulation": "发音/咬字动力学",
+    "environment": "录音环境/现场痕迹",
+    "prosody": "语气/共鸣动力学",
+    "expression_dynamics": "表情动态",
+    "prosody_expression": "语气—表情匹配",
+    "affect_congruence": "神态—情绪一致性",
+    "oral_state": "口腔状态",
+}
+
+
 def _iter_evidence_lists(result: dict[str, Any]):
-    """遍历结果里所有可能展示给用户的证据列表。"""
+    """遍历结果里所有可能展示给用户的证据列表，产出 (scope_label, side, list)。"""
     ex = result.get("explanations")
     if isinstance(ex, dict):
         for key in ("for_ai", "for_real"):
             if isinstance(ex.get(key), list):
-                yield ex[key]
+                yield "综合解释", key, ex[key]
     for key in ("physiology", "articulation", "environment", "prosody"):
         blk = result.get(key)
         if isinstance(blk, dict):
@@ -154,32 +170,42 @@ def _iter_evidence_lists(result: dict[str, Any]):
             if isinstance(blk_ex, dict):
                 for side in ("for_ai", "for_real"):
                     if isinstance(blk_ex.get(side), list):
-                        yield blk_ex[side]
+                        yield _SCOPE_LABELS[key], side, blk_ex[side]
     av = result.get("av_sync")
     if isinstance(av, dict):
-        for sub in (av, av.get("expression_dynamics"), av.get("prosody_expression"),
-                    av.get("affect_congruence"), av.get("oral_state")):
+        for sub_key, sub in (
+            ("av", av), ("expression_dynamics", av.get("expression_dynamics")),
+            ("prosody_expression", av.get("prosody_expression")),
+            ("affect_congruence", av.get("affect_congruence")), ("oral_state", av.get("oral_state")),
+        ):
             if not isinstance(sub, dict):
                 continue
             sub_ex = sub.get("explanations")
             if isinstance(sub_ex, dict):
                 for side in ("for_ai", "for_real"):
                     if isinstance(sub_ex.get(side), list):
-                        yield sub_ex[side]
+                        yield ("声画一致性" if sub_key == "av" else _SCOPE_LABELS[sub_key]), side, sub_ex[side]
     vis = result.get("visual")
     if isinstance(vis, dict):
         vis_ex = vis.get("explanations")
         if isinstance(vis_ex, dict):
             for side in ("for_ai", "against_ai"):
                 if isinstance(vis_ex.get(side), list):
-                    yield vis_ex[side]
+                    yield "画面检测", side, vis_ex[side]
     pitch = result.get("pitch")
     if isinstance(pitch, dict):
         pex = pitch.get("explanation")
         if isinstance(pex, dict):
             for side in ("for_corrected", "against"):
                 if isinstance(pex.get(side), list):
-                    yield pex[side]
+                    yield "修音检测", side, pex[side]
+
+
+def _side_label(side: str) -> str:
+    return {
+        "for_ai": "支持疑似 AI", "for_real": "支持真实",
+        "against_ai": "反向线索", "for_corrected": "支持修音", "against": "不支持修音",
+    }.get(side, side)
 
 
 def attach_evidence_clips(
@@ -202,21 +228,84 @@ def attach_evidence_clips(
         duration = 8.0
     fallback = _tl_peak_range(result, duration)
 
-    n_items = 0
-    for lst in _iter_evidence_lists(result):
+    # 1) 收集成员并给每条证据绑定切片
+    records: list[dict[str, Any]] = []
+    for scope, side, lst in _iter_evidence_lists(result):
         for item in lst:
             if not isinstance(item, dict):
                 continue
             ranges = item.get("time_ranges")
             anchor = ranges if ranges else fallback
             start, end = pick_clip_window(anchor, duration)
-            item["clip"] = _clip_urls(job_id, start, end, is_video)
-            n_items += 1
+            clip = _clip_urls(job_id, start, end, is_video)
+            item["clip"] = clip
+            records.append({
+                "item": item, "clip": clip, "scope": scope, "side": side,
+                "title": str(item.get("title") or "未命名证据"),
+                "has_ranges": bool(ranges),
+            })
+
+    # 2) 相同/近似窗口归纳为切片组（起止各相差 ≤ GROUP_TOL_S）
+    clusters: list[dict[str, Any]] = []
+    for rec in records:
+        c = rec["clip"]
+        hit = None
+        for g in clusters:
+            if abs(g["start"] - c["start"]) <= GROUP_TOL_S + 1e-9 and abs(g["end"] - c["end"]) <= GROUP_TOL_S + 1e-9:
+                hit = g
+                break
+        if hit is None:
+            hit = {"start": c["start"], "end": c["end"], "records": []}
+            clusters.append(hit)
+        hit["records"].append(rec)
+    # 按时间顺序编号 G1、G2…；同组使用组内第一条（最长/最早证据）的切片 URL
+    clusters.sort(key=lambda g: (g["start"], g["end"]))
+    groups: list[dict[str, Any]] = []
+    for idx, g in enumerate(clusters, start=1):
+        gid = f"G{idx}"
+        recs = g["records"]
+        rep: dict[str, Any] = next((r["clip"] for r in recs if r["scope"] == "综合解释"), recs[0]["clip"])
+        members = [
+            {
+                "scope": r["scope"], "side": r["side"], "side_label": _side_label(r["side"]),
+                "title": r["title"], "start": r["clip"]["start"], "end": r["clip"]["end"],
+                "has_time_ranges": bool(r.get("has_ranges")),
+            }
+            for r in recs
+        ]
+        for r in recs:
+            r["clip"]["group"] = gid
+            r["clip"]["group_size"] = len(recs)
+            r["clip"]["group_label"] = f"切片 {gid} · {r['clip']['label']} · {len(recs)} 条证据共用" if len(recs) > 1 else f"切片 {gid} · {r['clip']['label']}"
+        groups.append({
+            "id": gid,
+            "start": rep["start"], "end": rep["end"], "duration": rep["duration"], "label": rep["label"],
+            "kind": rep["kind"], "is_video": rep["is_video"],
+            "video_url": rep["video_url"], "audio_url": rep["audio_url"],
+            "poster_url": rep["poster_url"], "download_url": rep["download_url"],
+            "evidence_count": len(recs),
+            "duplicate_count": len(recs) - 1,
+            "shared": len(recs) > 1,
+            "fallback_count": sum(1 for r in recs if not r.get("has_ranges")),
+            "scopes": list(dict.fromkeys(r["scope"] for r in recs)),
+            "members": members,
+        })
+
+    shared_groups = [g for g in groups if g["shared"]]
     result["evidence_clips"] = {
         "version": EVIDENCE_CLIPS_VERSION,
         "is_video": is_video,
-        "count": n_items,
-        "note": "每条证据按关联时间范围（否则时间轴峰值窗口）绑定 1–15 s 切片；视频任务提供带画面与声音的 MP4 切片、独立音频切片与关键帧，纯音频任务提供 MP3 切片。",
+        "count": len(records),
+        "group_count": len(groups),
+        "shared_group_count": len(shared_groups),
+        "unique_count": len(groups),
+        "merged_duplicates": len(records) - len(groups),
+        "groups": groups,
+        "note": (
+            "每条证据按关联时间范围（否则时间轴峰值窗口）绑定 1–15 s 切片；视频任务提供带画面与声音的 MP4 切片、"
+            "独立音频切片与关键帧，纯音频任务提供 MP3 切片。起止各相差 ≤0.35 s 的切片已归纳为同一组（G1、G2…），"
+            "每组只保留一份播放/下载入口；每条证据的 clip.group 与 group_size 仍标明它属于哪组、共用几条证据。"
+        ),
     }
     return result
 

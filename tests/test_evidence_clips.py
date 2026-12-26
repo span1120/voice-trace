@@ -104,6 +104,71 @@ class AttachClipsTests(unittest.TestCase):
         self.assertGreaterEqual(co["end"], 21.5 - 1e-6)
         self.assertEqual(r["evidence_clips"]["count"], 4)
         self.assertTrue(r["evidence_clips"]["is_video"])
+        # v1.13 切片分组：无区间证据与反证共用时间轴峰值回退窗口 → 合并为 G2；其余各成一组
+        ec = r["evidence_clips"]
+        self.assertEqual(ec["version"], 2)
+        self.assertEqual(ec["group_count"], 3)
+        self.assertEqual(ec["shared_group_count"], 1)
+        self.assertEqual(ec["merged_duplicates"], 1)
+        self.assertEqual(ec["unique_count"], 3)
+        self.assertEqual(top[0]["clip"]["group_size"], 1)
+        self.assertEqual(top[1]["clip"]["group_size"], 2)
+        self.assertEqual(r["explanations"]["for_real"][0]["clip"]["group"], top[1]["clip"]["group"])
+        self.assertEqual(r["av_sync"]["oral_state"]["explanations"]["for_ai"][0]["clip"]["group_size"], 1)
+        for g in ec["groups"]:
+            self.assertEqual(g["evidence_count"], len(g["members"]))
+            self.assertIn("group", top[0]["clip"])
+            self.assertTrue(g["audio_url"])
+
+    def test_identical_or_near_windows_are_grouped_and_traceable(self):
+        """起止各相差 ≤0.35 s 的证据切片归纳为同一组，只保留一份组级播放 URL；每条证据仍知道所属组。"""
+        r = {
+            "audio": {"duration": 40.0, "info": {"is_video": True, "duration": 40.0}},
+            "explanations": {
+                "for_ai": [
+                    {"title": "证据 A", "time_ranges": [[10.0, 12.0]]},
+                    {"title": "证据 B", "time_ranges": [[10.1, 12.1]]},
+                    {"title": "证据 C（另一段）", "time_ranges": [[25.0, 28.0]]},
+                ],
+                "for_real": [],
+            },
+            "av_sync": {
+                "oral_state": {
+                    "explanations": {
+                        "for_ai": [{"title": "证据 D", "time_ranges": [[10.0, 12.0]]}],
+                        "for_real": [],
+                    }
+                }
+            },
+        }
+        attach_evidence_clips(r, "abcdef123456")
+        ec = r["evidence_clips"]
+        self.assertEqual(ec["count"], 4)
+        self.assertEqual(ec["group_count"], 2)
+        self.assertEqual(ec["shared_group_count"], 1)
+        self.assertEqual(ec["merged_duplicates"], 2)
+        shared = [g for g in ec["groups"] if g["shared"]]
+        self.assertEqual(len(shared), 1)
+        g = shared[0]
+        self.assertEqual(g["id"], "G1")
+        self.assertEqual(g["evidence_count"], 3)
+        self.assertEqual(g["duplicate_count"], 2)
+        self.assertTrue(g["video_url"])
+        self.assertEqual(g["download_url"], g["video_url"])
+        self.assertEqual(len(g["members"]), 3)
+        self.assertIn("口腔状态", g["scopes"])
+        self.assertIn("综合解释", g["scopes"])
+        # 三条同一窗口的证据都指向 G1，另有独立证据指向 G2
+        a, b, c = r["explanations"]["for_ai"]
+        d = r["av_sync"]["oral_state"]["explanations"]["for_ai"][0]
+        self.assertEqual((a["clip"]["group"], b["clip"]["group"], d["clip"]["group"]), ("G1", "G1", "G1"))
+        self.assertEqual(a["clip"]["group_size"], 3)
+        self.assertEqual(d["clip"]["group_size"], 3)
+        self.assertEqual(c["clip"]["group"], "G2")
+        self.assertEqual(c["clip"]["group_size"], 1)
+        # 组级窗口只出现一次（用于界面去重播放），且覆盖原证据时间范围
+        self.assertLessEqual(g["start"], 10.0 + 1e-6)
+        self.assertGreaterEqual(g["end"], 12.1 - 1e-6)
 
     def test_audio_only_result_has_no_video_urls(self):
         r = _fake_result(is_video=False)

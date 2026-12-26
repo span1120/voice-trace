@@ -173,7 +173,58 @@ def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
-def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any] | None = None) -> dict[str, float] | None:
+def _mouth_visual_features(P: list[tuple[float, float]], rgb: np.ndarray, iod: float) -> dict[str, float]:
+    """内唇轮廓内的可见像素线索：暗腔比例 vs 亮组织（舌/牙齿）填充比例。
+
+    MediaPipe 478 点没有舌头关键点；这里只回答一个像素级问题：
+    「嘴唇已经明显张开时，内唇围成的区域里到底有多少是暗的口腔空腔，多少被亮色的
+    舌体/牙齿/唇缘等填满？」归一化用同帧脸颊/鼻尖肤色亮度，降低灯光与美颜曝光差异。
+    手持麦/手指遮住内唇时读数不可靠（暗色网罩可能被当成暗腔，亮色遮挡可能被当成组织），
+    该局限在口腔模块中明确说明。
+    """
+    nan = float("nan")
+    try:
+        import cv2  # 视频路径已依赖 OpenCV
+        h, w = rgb.shape[:2]
+        poly = np.array([P[i] for i in _INNER_LIP_POLY], dtype=np.float32)
+        mask = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(mask, [np.round(poly).astype(np.int32)], 255)
+        area = int((mask > 0).sum())
+        if area < 10:
+            return {"cavity_ratio": nan, "tissue_ratio": nan, "mouth_rv": nan}
+        mask_er = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
+        ys, xs = np.nonzero(mask_er > 0)
+        if ys.size < 6:
+            ys, xs = np.nonzero(mask > 0)
+        if ys.size < 6:
+            return {"cavity_ratio": nan, "tissue_ratio": nan, "mouth_rv": nan}
+        vals = []
+        rad = max(2, int(round(iod * 0.06)))
+        for idx in (50, 280, 205, 425, 1):
+            px, py = int(P[idx][0]), int(P[idx][1])
+            patch = rgb[max(0, py - rad):min(h, py + rad + 1), max(0, px - rad):min(w, px + rad + 1)]
+            if patch.size:
+                vals.append(patch.reshape(-1, 3).astype(np.float32))
+        if not vals:
+            return {"cavity_ratio": nan, "tissue_ratio": nan, "mouth_rv": nan}
+        skin_ref = np.median(np.concatenate(vals, axis=0), axis=0)
+        skin_v = float(skin_ref.max())
+        if not math.isfinite(skin_v) or skin_v < 40.0:
+            return {"cavity_ratio": nan, "tissue_ratio": nan, "mouth_rv": nan}
+        pix = rgb[ys, xs].astype(np.float32)
+        v = pix.max(axis=1)
+        rel = v / skin_v
+        return {
+            "cavity_ratio": round(float((rel < 0.45).mean()), 4),
+            "tissue_ratio": round(float((rel >= 0.55).mean()), 4),
+            "mouth_rv": round(float(np.median(rel)), 4),
+        }
+    except Exception:  # noqa: BLE001
+        return {"cavity_ratio": nan, "tissue_ratio": nan, "mouth_rv": nan}
+
+
+def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any] | None = None,
+                       rgb: np.ndarray | None = None) -> dict[str, float] | None:
     P = [(float(p.x) * w, float(p.y) * h) for p in pts]
     if len(P) < 400:
         return None
@@ -220,6 +271,8 @@ def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any
         "roll": round(roll, 4),
         "face_w_px": round(fw, 1),
     }
+    if rgb is not None:
+        out.update(_mouth_visual_features(P, rgb, iod))
     # MediaPipe 52 项表情 blendshape（0–1）：与笑/皱眉/抬眉/眼裂/脸颊相关项
     bs: dict[str, float] = {}
     if blendshapes:
@@ -336,7 +389,8 @@ def _extract_face_series(video_path: str | Path, duration: float) -> tuple[list[
                 res = engine.detect(rgb, int(round(t * 1000)))
                 if res.face_landmarks:
                     bs = res.face_blendshapes[0] if getattr(res, "face_blendshapes", None) else None
-                    f = _landmark_features(res.face_landmarks[0], small.shape[1], small.shape[0], bs)
+                    # 内唇区域像素线索（暗腔 vs 舌/牙齿填充）与几何/表情同帧计算
+                    f = _landmark_features(res.face_landmarks[0], small.shape[1], small.shape[0], bs, rgb)
                     if f:
                         rows.append({"t": round(t, 3), "ok": 1, **f})
                     else:
@@ -1355,6 +1409,9 @@ def analyze_av_sync(
     # 口腔状态—发声开口一致性：内唇开口面积 + 下颌张开（blendshape）
     iaper_v = vseries("iaper", 0.08)
     jawopen_v = vseries("bs_jaw", 0.08)
+    # v1.13 口腔可见空腔：内唇区域内暗腔像素比例与亮组织（舌/牙齿）填充比例
+    cavity_v = vseries("cavity_ratio", 0.12)
+    tissue_v = vseries("tissue_ratio", 0.12)
 
     has_mouth = np.isfinite(gap_v) & np.isfinite(marea_v) & np.isfinite(mar_v)
     mouth_open = np.where(has_mouth, _z(_fill_nan(gap_v)) + _z(_fill_nan(marea_v)) + _z(_fill_nan(mar_v)), np.nan)
@@ -1676,11 +1733,12 @@ def analyze_av_sync(
                               "value": f"静态 {_acm.get('static_score', '—')} · 动态 {('—' if _adr is None else f'ρ={_adr:+.2f}')} · 指数 {affect_cong['score']:.0f}/100",
                               "hint": "持续笑意/紧绷 vs 歌声低沉/明亮（静态）+ 控制张口度后的笑意变化与歌声明暗/高低同步（动态）；仅旁证不改分"})
 
-    # 口腔状态—发声开口一致性：洪亮/高亮/高音时内口腔应打开；仅用可见开口近似（不含舌头关键点）
+    # 口腔状态—发声开口一致性：洪亮/高亮/高音时内口腔应打开；用可见开口 + 张口时可见暗腔像素近似（不含舌头关键点）
     try:
         oral_state = analyze_oral_state(
             t_grid, fps, db_g, cent_g, midi_g, voiced_g,
             gap_v, iaper_v, jawopen_v, A["noise_floor_db"],
+            cavity_ratio=cavity_v, tissue_ratio=tissue_v,
         )
     except Exception as e:  # noqa: BLE001
         log.exception("AV oral state analysis failed")
@@ -1688,9 +1746,13 @@ def analyze_av_sync(
     if oral_state.get("available"):
         metrics["oral_state"] = oral_state.get("metrics")
         _osm = oral_state.get("metrics") or {}
+        _cav_txt = (
+            f" · 张口空腔不足 {_osm.get('visible_cavity_blocked_pct', 0):.0f}%（{_osm.get('visible_cavity_blocked_seconds', 0):.2f} s）"
+            if _osm.get("visible_cavity_available") else " · 像素空腔未启用"
+        )
         metrics_cards.append({"label": "口腔状态—发声开口",
-                              "value": f"高需求失配 {_osm.get('mismatch_pct', 0):.1f}% · {_osm.get('mismatch_seconds', 0):.2f} s · 指数 {oral_state['score']:.0f}/100",
-                              "hint": "洪亮/高亮/高音需求帧中嘴几乎未张开的占比；内唇开口/下颌张开近似内口腔开放，不含舌头关键点，仅旁证不改分"})
+                              "value": f"高需求失配 {_osm.get('mismatch_pct', 0):.1f}%{_cav_txt} · 指数 {oral_state['score']:.0f}/100",
+                              "hint": "洪亮/高亮/高音需求帧中嘴几乎未张开的占比，以及嘴唇已明显张开但内唇区域可见暗腔不足的占比；像素亮度近似内口腔空腔，不含舌头关键点，仅旁证不改分"})
 
     # 9) 绘图（失败不影响主结果）
     plot_url = None
