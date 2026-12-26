@@ -1,0 +1,167 @@
+# 开发者指南（Development Guide）
+
+面向想读代码、修 Bug、加检测维度、做二次开发或发版的人。用户安装与使用见 [`README.md`](../README.md) 与 [`快速上手.txt`](../快速上手.txt)，算法细节见 [`TECHNICAL_REPORT.md`](../TECHNICAL_REPORT.md)。
+
+## 1. 环境准备
+
+### 推荐开发环境
+
+- Windows 10/11 x64 或 Ubuntu 22.04/24.04；
+- Python 3.12；
+- NVIDIA GPU（仅跑单元测试/静态检查不需要 GPU；跑真实推理建议 ≥8 GB 显存，视频全流程 ≥12 GB，推荐 16 GB）；
+- FFmpeg（Windows 一键脚本放 `tools/ffmpeg/bin/ffmpeg.exe`；Linux 用系统包）；
+- Node.js 20+（只用于 `node --check static/app.js` 语法检查）。
+
+### 最短流程（已安装过本项目的机器）
+
+```powershell
+# Windows
+.\.venv\Scripts\python.exe -m py_compile app.py core\config.py core\pipeline.py core\scoring.py
+node --check static\app.js
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe scripts\setup_models.py --check
+.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765
+```
+
+```bash
+# Linux / macOS 开发者（模型推理仅 NVIDIA CUDA 环境验证过，CPU 可跑纯逻辑测试）
+python3.12 -m venv .venv && . ./.venv/bin/activate
+pip install -r requirements.txt
+pip install --target tools/mp_libs mediapipe==1.5.0
+python scripts/setup_models.py
+python -m uvicorn app:app --host 127.0.0.1 --port 8765
+```
+
+> `requirements.txt` 按 CUDA 12.8 实测版本固定了 PyTorch 2.9.1；其他 CUDA 版本请按 [PyTorch 官方安装矩阵](https://pytorch.org/get-started/locally/) 替换 `torch/torchvision/torchaudio`，不要盲目混装。
+
+## 2. 代码地图
+
+| 路径 | 职责 |
+| --- | --- |
+| `app.py` | FastAPI 服务：页面、上传/任务队列、公开模式鉴权与限流、结果 JSON、HTML 报告、打印模板、WebSocket/实时路径 |
+| `core/config.py` | `APP_VERSION`、模型卡片、融合权重、阈值（含 `SONG_CONSENSUS_FLOOR`）、路径与环境配置 |
+| `core/pipeline.py` | 主流水线：解码 → 内容路由 → 人声分离 → 滑窗推理 → 双视角仲裁 → 各取证模块 → `finalize_result` |
+| `core/models.py` | 模型加载与推理封装：AASIST4、Spectra-AASIST3、AST-AudioSet、WavLM、AST-Music-60s 等；`calibrate_p_fake` |
+| `core/singing.py` / `core/sofia_runtime.py` | SOFIA 歌声专项模型封装与运行时 |
+| `core/scoring.py` | 窗口级/文件级融合、概率校准、双视角冲突仲裁、v1.9 跨源强一致下限、置信度、时间轴、`build_explanations` 证据与公式 |
+| `core/forensics.py` | 六维声学取证：频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态/接缝、来源元数据 |
+| `core/pitch.py` | 修音（音高校正）检测：CREPE F0、半音量化、平台、阶梯瞬跳、颤音缺失 |
+| `core/vision.py` | 视频逐帧画面 AI 检测（Smaug + CommunityForensics + 人脸区域复核） |
+| `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点）、表情微动态、语气—表情匹配、融合调整 |
+| `core/physiology.py` | 人声生理约束筛查（跨音区音色、音高—力量/明亮度、气口） |
+| `core/articulation.py` | 发音/咬字动力学旁证 |
+| `core/environment.py` | 录音环境/现场痕迹旁证 |
+| `core/prosody.py` | 语气与共鸣动力学旁证 |
+| `core/audio_io.py` | FFmpeg 解码、重采样、音频信息探测、人声轨读取 |
+| `static/app.js` / `index.html` / `styles.css` | 单页前端：检测台、结果页、科普页、技术原理页、历史记录；无构建步骤，直接由 FastAPI 托管 |
+| `scripts/` | 安装、模型下载、便携版打包、smoke test、评测脚本 |
+| `deploy/` | Dockerfile / docker-compose / Caddyfile / 一键服务器部署脚本与文档 |
+| `tests/` | 不依赖 GPU 与模型权重的纯逻辑单元测试（CI 运行） |
+| `TECHNICAL_REPORT.md` | 白皮书：模型选型、公式、阈值、校准、回归与局限（改动评分必须同步） |
+
+### 一次检测的数据流（简化）
+
+```text
+上传文件 / 麦克风
+  → FFmpeg 解码 + 元数据
+  → AST-AudioSet 内容路由（speech / song / music）
+  → 歌曲：Demucs 人声分离 → 原始混音 + 分离人声双视角滑窗（4.04 s / 1 s 步长）
+  → AASIST4 + Spectra-AASIST3（+ 歌曲 SOFIA）逐窗推理 → 单模型校准 → 窗口融合
+  → 双视角仲裁（一致 / 单视角 / 冲突折中）
+  → AST-Music-60s 整曲视角（0.10 权重，±0.40 logit）
+  → 声画一致性保守调整（可见人脸视频，±0.40 logit）
+  → v1.9 跨源强一致下限（仅歌曲、仅保下限）
+  → 置信度 + 局部可疑片段 + 时间轴
+  → 六维声学取证 / 修音 / 画面 AI / 生理 / 咬字 / 环境 / 语气 / 语气—表情（旁证与解释）
+  → finalize_result → 结果 JSON → Web 结果页 / HTML 报告
+```
+
+## 3. 如何新增/修改一个检测维度
+
+1. **先确认许可与科学依据**：新模型或数据必须许可兼容（代码 MIT；不要引入 GPL/AGPL 导致分发冲突，或明确隔离为可选依赖）；README/TECHNICAL_REPORT 需写清它测什么、为什么、何时失效。
+2. **放入独立模块**：例如 `core/new_dim.py`，提供 `analyze_xxx(...) -> dict`，内部包含 `available/applicable/score/components/metrics/metrics_cards/explanations/verdict/limitations`（可参考 `core/prosody.py` 或 `core/articulation.py` 的返回结构）；失败/不适用返回 `available: false`，不要让主流程崩溃。
+3. **接入流水线**：在 `core/pipeline.py::_process_after_routing` 中调用并写入结果顶层字段；注意复用已解码音频/人声轨，避免重复解码。
+4. **决定是否进入概率**：
+   - 默认只作旁证：写进 `explanations.for_ai/for_real` 与 `limitations`，**不改** `p_ai`；
+   - 若要改分：必须单独开 RFC/Issue，提供真/假样本回归、误报分析、与现有模型的独立性论证，并在 `TECHNICAL_REPORT.md` 记录公式与阈值。不要用少数样本硬调权重。
+5. **结果页与报告**：`static/app.js` 增加卡片/chip/技术页说明；`app.py` 打印报告模板同步；必要时更新 `CITATION.cff`、`CHANGELOG.md`。
+6. **测试**：
+   - 纯逻辑放到 `tests/`（不加载模型权重）；
+   - 有模型推理的做一次真样本 + AI 样本回归，记录在 `TECHNICAL_REPORT.md` §7；
+   - 不要提交用户素材或大文件。
+
+## 4. 评分校准规则（v1.9）维护提醒
+
+`core/config.py::SONG_CONSENSUS_FLOOR` 与 `core/scoring.py::_evaluate_song_consensus_floor`：
+
+- 仅 `content_type == "song"`、时长 ≥12 s、整曲模型可用、双视角可用时计算；
+- `strong`：AASIST4 分离人声 ≥90% 且覆盖 ≥90% + SOFIA 人声 ≥45% + AST-Music ≥90% → 下限 86%；
+- `convergent`：AASIST4 ≥65%/覆盖 ≥65% + Spectra ≥50%/覆盖 ≥50% + SOFIA ≥45% + AST-Music ≥90% → 下限 74%；
+- 只取 `max(原分, 下限)`，不重复加 logit；`score.av_adjustment.p_after_av_pct` 必须保留校准前 AV 后值；
+- 改阈值或公式前请先阅读 `TECHNICAL_REPORT.md` §4.2.5 与 §7.8，并在 `tests/test_calibration.py` 增补边界用例。
+
+## 5. 前端与 API 修改
+
+- 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
+- 静态资源通过 `static/index.html` 的 `?v=1.9.0` 做缓存破坏；发版时同步更新版本号。
+- API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
+- 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
+
+## 6. 测试与回归
+
+```powershell
+# 1) 静态与语法
+.\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
+node --check static\app.js
+
+# 2) 无模型单元测试（CI 运行）
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+# 3) 模型就绪检查与 smoke
+.\.venv\Scripts\python.exe scripts\setup_models.py --check
+.\.venv\Scripts\python.exe scripts\smoke_models.py
+
+# 4) 单文件流水线冒烟（参数见脚本用法）
+.\.venv\Scripts\python.exe scripts\run_pipeline_test.py --help
+```
+
+- **不要**把本地 `data/jobs` 的检测记录、视频、模型权重提交到仓库。
+- 涉及评分的 PR 必须写明：改动前后同一批样本的结果、是否改变真唱样本、局限与被稀释/误报风险。
+- 涉及 UI 的 PR 建议附截图（注意脱敏），并在本地浏览器验证结果页、技术页与打印报告。
+
+## 7. 版本与发布流程
+
+1. 更新 `core/config.py::APP_VERSION`（语义化版本，例如 `1.9.1`）。
+2. 更新 `CHANGELOG.md`（新增 `[x.y.z] - 日期`）、`CITATION.cff` 的 `version` / `date-released`、`README.md` 中的当前版本与相关实测、`static/index.html` 的静态资源 `?v=`、`docker-compose.yml` 镜像 tag、`deploy/README.md` 中的 zip 文件名。
+3. 同步 `static/app.js` 技术页与 `TECHNICAL_REPORT.md` 公式/回归；若改模型或许可，更新 `MODELS.md`、`THIRD_PARTY_NOTICES.md`。
+4. 跑通 CI（`ci.yml`）、本地单测与至少一真一假回归；如需便携版，运行 `scripts/build_portable.ps1 -Force`（会读取 `APP_VERSION`）。
+5. 提交并打标签：
+
+```powershell
+git add -A
+git commit -m "release: vX.Y.Z"
+git tag -a vX.Y.Z -m "VoiceTrace vX.Y.Z"
+git push origin main --tags
+```
+
+6. GitHub Actions `release.yml` 会在标签推送后运行测试并生成源码包 Release；也可本地 `git archive --format=zip --prefix=VoiceTrace-vX.Y.Z/ HEAD -o dist/VoiceTrace-vX.Y.Z-open-source.zip` 后手动上传。
+7. 发布后按 `开源与发布指南.md` 的「发布后检查清单」自查。
+
+## 8. 常见开发问题
+
+| 现象 | 排查 |
+| --- | --- |
+| `ModuleNotFoundError: torch` / 依赖缺失 | 确认使用的是 `.venv` 内 Python，且安装了 `requirements.txt` |
+| 模型文件缺失 | `python scripts/setup_models.py --check` 看缺哪些，再运行 `setup_models.py` |
+| MediaPipe 报错 | 确认已 `pip install --target tools/mp_libs mediapipe==1.5.0`，且未与主环境 opencv 混装 |
+| 显存不足 | 关闭占显存的程序；仅音频 8 GB 起，视频全功能 12 GB 起、16 GB 推荐（见 `配置清单.md`） |
+| 端口占用 | 改 `VOICETRACE_PORT` 或 `--port`；`停止声鉴.bat` 结束 8765 监听进程 |
+| 前端改了不生效 | 更新 `static/index.html` 的 `?v=` 或强制刷新（Ctrl+F5） |
+| 单元测试导入失败 | 确认从仓库根目录运行，且已安装 `numpy` 与 CPU 版 `torch`（测试只导入 `core.scoring`/`core.config`） |
+
+## 9. 许可提醒（提交前必读）
+
+- 代码/文档以 MIT 贡献与分发；**不需要 CLA**，建议 `git commit -s` 做 DCO 签名。
+- 不要提交权重、`data/`、`.cache/`、`.venv/`、`tools/ffmpeg/`、`tools/mp_libs/`。
+- 新增模型前核对 `MODELS.md`；不要引入与 MIT 冲突的代码，不要把非商用权重打包进 Release。
+- 对评分/阈值的修改必须保留「统计性取证、非司法鉴定」与局限说明，不夸大准确率。

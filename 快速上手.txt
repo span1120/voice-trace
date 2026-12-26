@@ -3,7 +3,7 @@
 
 【先看：你拿到的是哪一种？】
 · 如果是「声鉴VoiceTrace-v1.4.1-便携版」文件夹（里面直接有 声鉴VoiceTrace.exe）：
-  这是绿色便携版，不用装 Python、不用联网下载、不用运行任何 .bat。
+  这是绿色便携版（当前内置引擎 1.9.0，目录名沿用旧的 v1.4.1），不用装 Python、不用联网下载、不用运行任何 .bat。
   1) 把整个文件夹解压到固定目录，例如 D:\VoiceTrace-Portable（不要只复制 exe）
   2) 双击 声鉴VoiceTrace.exe，等窗口显示“引擎已就绪”，会自动打开浏览器
   3) 用完在启动窗口点“停止并退出”；详细说明见文件夹里的 使用说明.txt
@@ -46,7 +46,13 @@
 
 【隐私与许可】
 · 本机版的所有音频、视频与报告只保存在本机 data\jobs\ 目录，不上传云端。
-· 代码为 MIT 许可；部分模型权重仅限非商业用途，详见 THIRD_PARTY_NOTICES.md。
+· 代码为 MIT 许可，任何人都可以 fork、修改、再分发和升级（详见 GOVERNANCE.md、CONTRIBUTING.md）。
+· 模型权重不随源码分发，部分模型仅限非商业用途；想商用请先看 MODELS.md（需替换模型或取得授权）。
 · 检测结果是统计性取证，不是司法鉴定结论。
+
+【遇到问题 / 想参与】
+· 先看 README.md 的常见问题、配置清单.md、SUPPORT.md。
+· 开源发布后可通过 Issues 反馈（附版本、显卡、/api/health、脱敏日志）；安全问题按 SECURITY.md 私密报告。
+· 任何人都可以提交改进：见 CONTRIBUTING.md 与 docs/DEVELOPMENT.md；路线图见 ROADMAP.md。
 
 更多说明：README.md（完整功能）、配置清单.md（硬件要求）、技术白皮书见 TECHNICAL_REPORT.md。

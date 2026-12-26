@@ -1,0 +1,9 @@
+blank_issues_enabled: true
+# 发布到 GitHub 后，可把维护者联系方式/ Discussions 链接补充在这里：
+# contact_links:
+#   - name: 安全漏洞（私密报告）
+#     url: https://github.com/OWNER/VoiceTrace/security/advisories/new
+#     about: 请不要在公开 Issue 中披露安全细节
+#   - name: 使用问答与讨论
+#     url: https://github.com/OWNER/VoiceTrace/discussions
+#     about: 安装、使用、部署与科普交流

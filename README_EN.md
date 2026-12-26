@@ -1,0 +1,98 @@
+# VoiceTrace (声鉴) — AI Singing / Voice Forensics Workbench
+
+> **English overview.** Full feature details, evidence explanations, UI guide and deployment notes are currently written in Chinese in [`README.md`](README.md) and [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md). This page gives international users and contributors the essentials.
+
+VoiceTrace is a **local-first, explainable forensics tool for AI-generated singing / speech, pitch correction (Auto-Tune), AI-generated video frames, and audio–visual consistency**. Drop in **any file with an audio track** (audio or video container), or speak into the microphone: the engine runs state-of-the-art open speech-deepfake detectors (AASIST4, Spectra-AASIST3), a singing-specialist model (SOFIA), and an AI-music-generation model (AST-Music-60s), then combines them with acoustic, physiological, articulation, prosody, visual and lip-sync evidence. It outputs a calibrated AI-likelihood score, confidence, and **itemized reasons, formulas and limitations** instead of a single opaque number.
+
+> VoiceTrace is a statistical forensics assistant, **not** a judicial appraisal and not proof by itself.
+
+## Highlights (v1.9.0)
+
+- **Any audio/video input** decoded by FFmpeg: WAV, MP3, FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, WEBM, AVI, etc.
+- **Speech & singing routes** with automatic routing; singing uses Demucs vocal separation and dual-view (mix vs. vocals) cross-forensics.
+- **AI audio / singing detection**: AASIST4 + Spectra-AASIST3 (+ SOFIA for singing) + AST-Music-60s whole-track view, with calibrated probabilities and per-window coverage.
+- **v1.9 cross-source consensus floor**: corrects diluted strong AI evidence in songs (strong → 86%, convergent → 74%, floor only, never double-counts logit).
+- **Pitch-correction (Auto-Tune) detection**: CREPE F0 contour, semitone quantization, plateaus, stepped jumps, vibrato loss.
+- **Video frame AI detection**: Smaug + CommunityForensics + face-region re-check.
+- **Audio–visual consistency**: MediaPipe 478-point lip/mouth/eyebrow dynamics vs. syllable energy, vowel F1 opening and pitch; flags lip-sync/expression decoupling as auxiliary evidence.
+- **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology, articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match.
+- **Web UI, live microphone, printed HTML report, JSON export**, plus a plain-language listening/watching guide page.
+- **Public deployment mode**: access code, per-IP rate limits, queue cap, upload size/duration caps, automatic retention cleanup; Docker Compose + Caddy HTTPS.
+
+## Quick start
+
+### A. Windows + NVIDIA GPU (easiest, no command line)
+
+1. Download/clone this repository to a folder with ≥25–30 GB free disk.
+2. Double-click **`一键安装并启动.bat`** (One-click install & start). It installs Python 3.12 if needed, creates `.venv`, installs dependencies, downloads FFmpeg and ≈6 GB of models, creates a desktop shortcut, starts the local service, and opens <http://127.0.0.1:8765>.
+3. Later, double-click the desktop shortcut or `启动声鉴.bat`. Double-click `停止声鉴.bat` to stop the engine.
+
+**Requirements:** Windows 10/11 x64; NVIDIA GPU (audio-only ≥8 GB VRAM; full video ≥12 GB, 16 GB recommended); 16 GB RAM; CUDA 12.x driver. See [`配置清单.md`](配置清单.md) for the full hardware checklist (RTX 2060 8 GB is audio-only; full video is not guaranteed).
+
+### B. Manual install (Windows / Linux dev)
+
+```bash
+python3.12 -m venv .venv
+. ./.venv/bin/activate          # Windows: .\.venv\Scripts\activate
+pip install -r requirements.txt
+# FFmpeg: put ffmpeg on PATH, or tools/ffmpeg/bin/ffmpeg.exe on Windows
+# MediaPipe 1.5.0 is isolated from the main env:
+pip install --target tools/mp_libs mediapipe==1.5.0
+python scripts/setup_models.py
+python -m uvicorn app:app --host 127.0.0.1 --port 8765
+```
+
+Open <http://127.0.0.1:8765>. Models and `.venv` are not committed; they are downloaded locally.
+
+### C. Public web instance for everyone (operator-deployed)
+
+For users **without a GPU** or on phones, an operator can deploy the same service with public mode:
+
+```bash
+cp .env.example .env    # edit DOMAIN, access code, limits
+sudo bash deploy/start_server.sh
+```
+
+See [`deploy/README.md`](deploy/README.md). Public deployment has a GPU server cost and, in mainland China, typically ICP filing; it is still bound by model non-commercial licenses.
+
+## Privacy and local-first design
+
+All uploads, extracted audio, reports and logs stay in `data/jobs/` on your machine. The local mode binds `127.0.0.1` and does not upload media to any cloud. Public mode cleans tasks after the configured retention window (default 24 h) and hides global history.
+
+## Licensing — read before commercial use
+
+| Component | License |
+| --- | --- |
+| This repository's code, scripts, frontend, docs | **MIT** — fork, modify, redistribute, upgrade freely |
+| AASIST4, Spectra-AASIST3 weights | **CC BY-NC 4.0 (non-commercial only)** |
+| SOFIA weights/code | Research terms (check upstream) |
+| AST-Music-60s weights | Model card declares no license — confirm with author before redistribution/commercial use |
+| Smaug / CommunityForensics / MediaPipe / WavLM / Demucs / FFmpeg | Respective upstream licenses |
+
+Model weights are **not** in Git or source archives; `scripts/setup_models.py` downloads them from upstream. Full inventory, sizes, replacement notes and commercial-use checklist: [`MODELS.md`](MODELS.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Contributing and governance
+
+Anyone can **fork, modify, redistribute and publish improved versions under MIT** — no CLA required. To get changes into the upstream repository, open an Issue/PR; see:
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to report bugs, add a model/dimension, test and submit PRs
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — code map, dev setup, testing and release process
+- [`GOVERNANCE.md`](GOVERNANCE.md) — roles, decisions, maintainer path
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md)
+- [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`开源与发布指南.md`](开源与发布指南.md)
+
+## Docs map
+
+| Document | What's inside |
+| --- | --- |
+| [`README.md`](README.md) | Full Chinese manual: features, UI, evidence, regressions, FAQ, deployment |
+| [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md) | Whitepaper: models, formulas, thresholds, calibration, limitations, references |
+| [`快速上手.txt`](快速上手.txt) | One-page quick start for non-technical users |
+| [`配置清单.md`](配置清单.md) | Minimum/recommended hardware & preflight checklist |
+| [`MODELS.md`](MODELS.md) | Model inventory, licenses, download verification, commercial replacement |
+| [`deploy/README.md`](deploy/README.md) | Public deployment with Docker + Caddy |
+| [`开源与发布指南.md`](开源与发布指南.md) | Publishing without an account, release checklist, community setup |
+
+## Citation
+
+See [`CITATION.cff`](CITATION.cff). Please also cite the upstream models you use (AASIST4/Spectra `arXiv:2612.23279`, SOFIA `arXiv:2606.16612`, AST-Music model card, and others listed in the technical report).

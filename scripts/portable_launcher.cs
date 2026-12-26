@@ -109,7 +109,7 @@ namespace VoiceTracePortable
             _lblTitle.Bounds = new Rectangle(30, 20, 520, 42);
 
             _lblSub = new Label();
-            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  绿色便携版 v1.4.1";
+            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  绿色便携版 v{{APP_VERSION}}";
             _lblSub.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             _lblSub.ForeColor = Color.FromArgb(45, 212, 191);
             _lblSub.Bounds = new Rectangle(32, 64, 520, 22);

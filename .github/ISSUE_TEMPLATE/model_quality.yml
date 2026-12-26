@@ -1,0 +1,77 @@
+name: 模型质量 / 样本反馈
+description: 某个样本判错、分数不合理、证据不足，或模型许可/商用问题
+title: "[Model] "
+labels: ["model-quality"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请不要上传未获授权的他人视频/音频、人脸或未成年人素材。**
+        敏感素材可只提供分项 JSON 与脱敏描述；模型质量反馈会帮助校准，但请理解统计性取证无法保证单案例 100% 准确。
+  - type: dropdown
+    id: label
+    attributes:
+      label: 你对这个样本的了解
+      options:
+        - 已确认是 AI 假唱 / AI 合成歌声（例如本人制作或作者确认）
+        - 已确认是 AI 合成语音 / 克隆语音
+        - 已确认是真唱 / 真人录音
+        - 已确认是修音（Auto-Tune/音高校正），不是 AI 生成
+        - 疑似预录对口型 / 直播录屏
+        - 不确定，想求证
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 引擎版本
+      placeholder: "1.9.0"
+    validations:
+      required: true
+  - type: textarea
+    id: sample-info
+    attributes:
+      label: 样本信息
+      description: 文件名/是否可公开、时长、音频还是视频、编码参数、生成器（如 Suno/Udio/ACE-Step/其他）、直播录屏还是原始文件、是否二次转码。
+      placeholder: xxx_raw.mp4，18.4s，AAC 128kbps，AI 翻唱（Suno v5），可提供 10s 脱敏片段...
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 当前结果与你的疑问
+      description: 综合分、判决、置信度、主要模型分项、`score.consensus_calibration` / `av_adjustment`（如有）。可直接贴结果页复制的结论或脱敏 JSON 片段。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 你认为判错的原因 / 期望改进的证据
+      description: 例如「人声 AASIST4 很高但被混音拖低」「Ai 音乐整曲 100% 却没影响综合」「修音与 AI 没区分」「真唱被误报」等。
+    validations:
+      required: true
+  - type: textarea
+    id: attachment
+    attributes:
+      label: 可公开的脱敏片段或分项 JSON（可选）
+      description: 只有确认已获授权、且不含个人隐私时才附上；也可只粘贴数字。
+    validations:
+      required: false
+  - type: dropdown
+    id: licensing
+    attributes:
+      label: 这个问题是否涉及许可/商用？
+      options:
+        - 不涉及，仅模型质量
+        - 想商用，需要替换非商用模型建议
+        - 发现许可标注错误或遗漏
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我确认所提供素材已获授权且已脱敏；如有隐私风险，我只提供数字与文字描述。
+          required: true

@@ -1,0 +1,99 @@
+name: Bug 报告
+description: 安装失败、报错、界面异常或结果文件/报告显示问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认：
+        - 已搜索现有 Issue，避免重复；
+        - 已移除真实姓名、人脸、直播间信息、访问口令、Token 与服务器 IP；
+        - **安全问题不要用本模板**，请按 SECURITY.md 私密报告；
+        - 模型判错请使用「模型质量 / 样本反馈」模板。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 简述问题与影响（例如：启动报错、上传后一直排队、结果页空白、分数异常）。
+      placeholder: 点击「一键安装并启动.bat」后窗口闪退，重新打开提示...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出可以稳定复现的操作。
+      placeholder: |
+        1. 双击 一键安装并启动.bat
+        2. 打开 http://127.0.0.1:8765
+        3. 上传 xxx.mp4，选择自动识别
+        4. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果 vs 实际结果
+      placeholder: 预期正常出报告；实际页面提示 500...
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装 / 运行方式
+      options:
+        - Windows 一键安装（一键安装并启动.bat / 安装声鉴.bat）
+        - Windows 绿色便携版（声鉴VoiceTrace.exe）
+        - 手动源码运行（uvicorn / Python）
+        - Docker / 公开部署
+        - 其他（在补充信息里说明）
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 引擎版本（/api/health 的 version）
+      placeholder: "1.9.0"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 系统与硬件
+      description: 操作系统、显卡型号与显存、驱动版本、内存、磁盘可用空间、Python 版本。
+      placeholder: Windows 11 64 位 / RTX 3060 12GB / 驱动 570.xx / 16GB 内存 / 35GB 可用
+    validations:
+      required: true
+  - type: textarea
+    id: health
+    attributes:
+      label: /api/health 输出（如能打开）
+      description: 粘贴关键字段即可，不要包含访问口令或公网地址。
+      render: json
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 / 报错信息（已脱敏）
+      description: 常见位置：`data/server.err.log`、`data/server.log`、`data/jobs/<id>/...` 或浏览器控制台。
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: sample
+    attributes:
+      label: 输入样本信息
+      description: 类型（音频/视频/直播录屏）、时长、编码参数（ffprobe 输出更佳）、是否可公开脱敏复现。**不要上传未获授权的他人素材。**
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 Issue，并确认此问题不是安全问题。
+          required: true
+        - label: 我已移除隐私信息、访问口令、Token 与未授权素材。
+          required: true

@@ -6,6 +6,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
+$configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.9.0' }
+
 function Fail([string]$msg) {
     Write-Host ""
     Write-Host "[声鉴] 安装未完成：$msg" -ForegroundColor Red
@@ -14,7 +17,7 @@ function Fail([string]$msg) {
 }
 
 Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host "  声鉴 VoiceTrace · 一键安装并启动（v1.4.1）" -ForegroundColor Cyan
+Write-Host "  声鉴 VoiceTrace · 一键安装并启动（v$appVersion）" -ForegroundColor Cyan
 Write-Host "  自动装好运行环境与模型，完成后浏览器自动打开检测台" -ForegroundColor Cyan
 Write-Host "========================================================" -ForegroundColor Cyan
 

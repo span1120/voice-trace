@@ -4,7 +4,7 @@
   构建声鉴 VoiceTrace Windows 绿色便携版（双击 exe 即用的完整文件夹）。
 .DESCRIPTION
   把本机已验证的 .venv 运行库、独立 Python 3.12、模型权重、FFmpeg、MediaPipe 库与项目源码
-  封装到 dist\声鉴VoiceTrace-v1.4.1-便携版；目标电脑不需要安装 Python / pip / 模型，也不需要联网。
+  封装到 dist\声鉴VoiceTrace-v1.4.1-便携版（目录名沿用旧版以兼容桌面快捷方式；版本号自动读取 core\config.py 的 APP_VERSION）；目标电脑不需要安装 Python / pip / 模型，也不需要联网。
   不包含 data\jobs 历史任务、data 日志和 .cache\uv 缓存；排除 site-packages 中 pip/uv 升级残留的 ~orch 目录。
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_portable.ps1
@@ -16,6 +16,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+$configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
+if ($configText -notmatch 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { throw '无法从 core\config.py 解析 APP_VERSION' }
+$appVersion = $Matches[1]
+Write-Host "声鉴 VoiceTrace 便携版构建：版本号 $appVersion"
 
 if (-not $OutDir) { $OutDir = Join-Path $root 'dist\声鉴VoiceTrace-v1.4.1-便携版' }
 $outFull = [IO.Path]::GetFullPath($OutDir)
@@ -39,7 +44,7 @@ function Invoke-Robo([string]$Src, [string]$Dst, [string[]]$Extra = @()) {
 
 Write-Host '[1/7] 复制项目源码、模型、FFmpeg、MediaPipe 与 Demucs 离线缓存…'
 Copy-Item -LiteralPath (Join-Path $root 'app.py') -Destination $outFull
-foreach ($f in 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md') {
+foreach ($f in 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'MODELS.md', 'README.md') {
     if (Test-Path -LiteralPath (Join-Path $root $f)) { Copy-Item -LiteralPath (Join-Path $root $f) -Destination $outFull }
 }
 Invoke-Robo (Join-Path $root 'core') (Join-Path $outFull 'core') @('/XD', '__pycache__')
@@ -75,7 +80,7 @@ if ($tilde.Count -gt 0) { $extra = @('/XD') + $tilde }
 Invoke-Robo $sp $spDst $extra
 
 Write-Host '[4/7] 写入使用说明…'
-$readme = Get-Content -LiteralPath (Join-Path $root 'scripts\portable_readme.txt') -Raw -Encoding UTF8
+$readme = (Get-Content -LiteralPath (Join-Path $root 'scripts\portable_readme.txt') -Raw -Encoding UTF8).Replace('{{APP_VERSION}}', $appVersion)
 $utf8Bom = New-Object System.Text.UTF8Encoding($true)
 [IO.File]::WriteAllText((Join-Path $outFull '使用说明.txt'), $readme, $utf8Bom)
 
@@ -83,13 +88,20 @@ Write-Host '[5/7] 编译便携版启动器 声鉴VoiceTrace.exe…'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "未找到 C# 编译器：$csc" }
 $exe = Join-Path $outFull '声鉴VoiceTrace.exe'
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll (Join-Path $root 'scripts\portable_launcher.cs')
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw '启动器编译失败' }
+$launcherTmp = Join-Path ([IO.Path]::GetTempPath()) ("VoiceTracePortableLauncher_{0}.cs" -f $PID)
+try {
+    $launcherSrc = (Get-Content -LiteralPath (Join-Path $root 'scripts\portable_launcher.cs') -Raw -Encoding UTF8).Replace('{{APP_VERSION}}', $appVersion)
+    [IO.File]::WriteAllText($launcherTmp, $launcherSrc, $utf8Bom)
+    & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll $launcherTmp
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw '启动器编译失败' }
+} finally {
+    if (Test-Path -LiteralPath $launcherTmp) { Remove-Item -LiteralPath $launcherTmp -Force -ErrorAction SilentlyContinue }
+}
 
 Write-Host '[6/7] 写入版本标记并核对关键文件…'
 $meta = [ordered]@{
     name = '声鉴 VoiceTrace'
-    version = '1.4.1'
+    version = $appVersion
     edition = 'portable'
     built_at = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     python = '3.12'

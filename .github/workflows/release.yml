@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 发布前检查
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m compileall -q app.py core scripts tests
+          node --check static/app.js
+          python -m unittest discover -s tests -v
+
+      - name: 生成源码包（不含权重、媒体与运行环境）
+        run: |
+          mkdir -p dist
+          ZIP="dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip"
+          git archive --format=zip --prefix="VoiceTrace-${GITHUB_REF_NAME}/" -o "$ZIP" HEAD
+          sha256sum "$ZIP" > "${ZIP}.sha256"
+          ls -lh "$ZIP" "${ZIP}.sha256"
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip" \
+            "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256" \
+            --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
+            --generate-notes
