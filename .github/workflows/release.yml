@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: "20"
 
+      - name: 安装 FFmpeg（同曲分轨 MP3 编码测试需要）
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: 发布前检查
         run: |
           python -m pip install --upgrade pip
