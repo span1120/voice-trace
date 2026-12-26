@@ -1448,8 +1448,28 @@ function renderResult(r) {
       ${reasonList((pe.explanations?.for_ai || []).slice(0, 3), '语气—表情未达到失配阈值；这不等于证明表情一定由声音驱动。')}
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 语气—表情匹配的局限</h3><ul>${(pe.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>` : '';
+  const affectBlock = (() => {
+    const ac = av.affect_congruence || {};
+    if (!(ac.available && ac.applicable)) return '';
+    const acTone = ac.verdict === 'suspicious' ? 'ai' : (ac.verdict === 'natural' ? 'real' : 'neutral');
+    const acComponentsHtml = (ac.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const acMetricsHtml = (ac.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const acForReal = (ac.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 神态—歌声情绪一致性：神态笑意/紧绷与歌声低沉/明亮是否对得上 <span class="chip ${acTone}" style="margin-left:8px">${esc(ac.label || '')} · ${Number(ac.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(ac.headline || '')}。用 MediaPipe 表情 blendshape（嘴角上扬/下撇、降眉）与嘴角几何高度判断是否有持续笑意或紧绷神态，用音区（音高高低）+ 音色明暗（谱质心）构造「声学情绪代理」V；同时检查控制张口度后嘴角笑意变化与歌声走向是否同向。只作旁证，不改 AV 五分量与综合分；不是情绪识别或读心术，营业微笑、反讽演绎、滤镜、遮挡与 15 fps 抽帧都会造成失配或漏检。</p>
+      <div class="pv-components">${acComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${acMetricsHtml}</section>
+      ${reasonList((ac.explanations?.for_ai || []).slice(0, 3), '神态与歌声情绪未达到失配阈值；这不等于证明神态一定由声音自然带动。')}
+      ${acForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${acForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 神态—歌声情绪一致性的局限</h3><ul>${(ac.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
-    <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
+    <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
       <div class="pv-hero-grid">
         <div class="pv-score tone-${avTone}">
@@ -1469,6 +1489,7 @@ function renderResult(r) {
     <section class="pv-metrics-grid">${avMetricsHtml}</section>
     ${expressionDynBlock}
     ${prosodyExprBlock}
+    ${affectBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -2462,6 +2483,15 @@ function renderTech() {
         <tr><td><b>② 语气反差—表情幅度匹配（45%）</b></td><td>语音尺度 = 0.4×音域/10 半音 + 0.3×响度范围/18 dB + 0.3×亮度范围/2 八度；表情尺度 = 0.5×抬眉幅度/0.08 + 0.5×眼裂幅度/0.30。仅在极端失配时加分：语音尺度≥1.55 且表情≤0.42 加 14；语音≥1.35 且表情≤0.52 加 8；表情≥1.55 且语音≤0.50 加 12；表情≥1.35 且语音≤0.65 加 6；两者都活跃且匹配减 4。</td><td>语气夸张但上半脸几乎完全不动，或表情非常夸张而语气很平，是「表情表演声音」的另一种表现；幅度都活跃时说明声音与表情共同被调动。</td><td>表情幅度个体差异大；遮挡、滤镜、镜头裁剪会低估眉眼幅度；害羞/酷感风格或夸张表演都可能失配；阈值设得较极端。</td></tr>
       </tbody></table>
       <p class="extra-note">档位：≥62 明显失配 · 56–61 弱疑点 · ≤44 自然 · 其余常见。本机有脸样本实测：125416 58.1（弱疑点：ρ=−0.502，p=8.4e−13）；67b3 55.0（常见但接近弱疑点）；144228 43.8（自然同向，ρ=+0.205）；0b740 49.9、ea22 48.2、f5f5 48.2 等均常见。只作旁证，不改 AV 五分量与综合概率。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('visual', 19)} 神态—歌声情绪一致性（视频，仅可见人脸，0–100 失配倾向，v1.10 新增）</h2>
+      <p class="extra-note" style="margin-top:0">针对「神态是开心，但歌唱得很低沉悲伤」这类表情与歌声情绪色彩不一致：真人唱歌时情绪通常同时写在脸上与声音里；如果画面持续笑意而歌声始终低沉偏暗，或神态与歌声走向相反，可作为「神态与歌声情绪脱节」的旁证。本项不是情绪识别，也不读取歌词，只作旁证、不改 AV 五分量与综合概率。</p>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI/表演式假唱</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 神态—歌声情绪色彩（55%）</b></td><td>面部用 MediaPipe 52 项表情 blendshape 中的 mouthSmile / mouthFrown / browDown 与几何嘴角上移（相对内唇中心，按眼距归一）交叉确认：只有 blendshape 微笑≥0.30 且几何嘴角上移≥0.035 眼距的帧才算「笑意帧」，占比≥22% 为较多笑意、≥35% 为持续笑意。声音构造「声学情绪代理」V：音区分 = clip((浊音中位 MIDI−60)/7, −1..1)，明暗分 = clip(log2(谱质心中位/1300 Hz)/0.8, −1..1)，V=0.55×音区分+0.45×明暗分（−1 低沉偏暗 … +1 明亮高扬）。</td><td>持续笑意（≥35% 帧）且 V≤−0.35（低沉偏暗）加 26 分；持续笑意且 V≤−0.25 加 20；较多笑意且 V≤−0.35 加 18、V≤−0.25 加 12；反向（皱眉/降眉≥20% 帧且 V≥+0.45）加 22、≥12% 且 V≥+0.30 加 12；笑意配明亮声线（V≥+0.25）减 6、紧绷配低沉减 4；其余不加分。V 越负代表音区越低、音色越暗。</td><td>真人也会「营业微笑」唱悲伤情歌、紧张习惯性微笑、反讽/反差演绎或风格化表演；声部天生偏低或音色偏暗不是疑点，必须与持续笑意/紧绷同时出现才计分。歌词与旋律情绪也可以相反，本项不知道歌词。</td></tr>
+        <tr><td><b>② 表情—歌声情绪同步（45%）</b></td><td>先把「笑意信号 = 0.65×微笑 blendshape + 0.35×几何嘴角上移」对张口度 mar 做最小二乘回归取残差，剔除「高音张嘴把嘴角拉平」的机械伪相关；再把残差笑意与歌声情绪代理（0.55×音高 z + 0.45×log2 谱质心 z）各做 0.8 s 平滑，仅在有效人脸且浊音帧上算 Spearman ρ 与 p（至少 4 秒、n≥60）。</td><td>显著反向（ρ≤−0.50 且 p&lt;0.001 得 72；ρ≤−0.35 且 p&lt;0.01 得 63；ρ≤−0.22 且 p&lt;0.05 得 56）说明「歌声变亮/升高时笑意反而收，或歌声变暗时笑意反而强」，神态与声音按两套节奏走。显著同向（ρ≥0.35 得 42、≥0.20 得 46）只作弱支持，不能证明真实。</td><td>表情幅度本身很小或歌声起伏不足时动态按中性 50；遮挡、滤镜、镜头仰俯、咬字与面部追踪抖动仍可能残留；15 fps 抽帧与低分辨率会削弱信号。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位与「语气—表情匹配」一致：≥62 明显失配 · 56–61 弱疑点 · ≤44 自然同向 · 其余常见。综合分 = 0.55×静态 + 0.45×动态。本机样本实测：AI 假唱 fdf940 56.6（弱疑点：持续笑意 48% 有效帧，静态与明亮歌声同向 44 分，但控制张口度后笑意与歌声走向显著相反 ρ=−0.505，p=1.6e−20，动态 72 分 → 进入顶层证据栏）；AI 08438、0b740、125416、144228、ea22、2146、67b3、23840、4322、9f1c 均 50–52.7 常见（不触发，不硬凑证据）；真人 f5f5 50.0、db66 50.0（db66 笑意帧 21% 低于阈值、V=−0.20 未达低沉阈值）不误报。样本少、片段短，只作工程校准；阈值仍偏保守，明确反例仍由人工听审复核。</p>
     </section>
   </div>
 

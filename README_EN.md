@@ -6,7 +6,7 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 
 > VoiceTrace is a statistical forensics assistant, **not** a judicial appraisal and not proof by itself.
 
-## Highlights (v1.9.0)
+## Highlights (v1.10.0)
 
 - **Any audio/video input** decoded by FFmpeg: WAV, MP3, FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, WEBM, AVI, etc.
 - **Speech & singing routes** with automatic routing; singing uses Demucs vocal separation and dual-view (mix vs. vocals) cross-forensics.
@@ -15,7 +15,9 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 - **Pitch-correction (Auto-Tune) detection**: CREPE F0 contour, semitone quantization, plateaus, stepped jumps, vibrato loss.
 - **Video frame AI detection**: Smaug + CommunityForensics + face-region re-check.
 - **Audio–visual consistency**: MediaPipe 478-point lip/mouth/eyebrow dynamics vs. syllable energy, vowel F1 opening and pitch; flags lip-sync/expression decoupling as auxiliary evidence.
-- **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology, articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match.
+- **v1.10 expression–vocal affect congruence (auxiliary)**: MediaPipe 52 facial blendshapes + mouth-corner geometry estimate sustained smiling/tense expression; compared with an acoustic affect proxy from vocal register (median MIDI) and timbre brightness (median spectral centroid), plus mouth-opening-controlled dynamic coupling between smile and voice. Example: a smiling face with a consistently low/dark voice is surfaced as explainable auxiliary evidence (never changes the AI probability; not emotion reading).
+- **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology, articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match, expression–vocal affect congruence.
+- **Roadmap vision — reference audio library & comparative listening (V2–V3)**: see [`ROADMAP.md`](ROADMAP.md) for the planned authorized large-scale corpus, fingerprint/embedding retrieval, DTW alignment, side-by-side A/B listening of original vs. uploaded vs. AI cover, and data/licensing boundaries.
 - **Web UI, live microphone, printed HTML report, JSON export**, plus a plain-language listening/watching guide page.
 - **Public deployment mode**: access code, per-IP rate limits, queue cap, upload size/duration caps, automatic retention cleanup; Docker Compose + Caddy HTTPS.
 

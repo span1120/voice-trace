@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 
 from .config import APP_VERSION, MODELS_DIR, ROOT
+from .affect import analyze_affect_congruence
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -86,7 +87,7 @@ class _FaceEngine:
             min_face_detection_confidence=0.5,
             min_face_presence_confidence=0.5,
             min_tracking_confidence=0.5,
-            output_face_blendshapes=False,
+            output_face_blendshapes=True,
         )
         self._lm = vision.FaceLandmarker.create_from_options(opts)
         self._mp = mp
@@ -169,7 +170,7 @@ def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
-def _landmark_features(pts: list[Any], w: float, h: float) -> dict[str, float] | None:
+def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any] | None = None) -> dict[str, float] | None:
     P = [(float(p.x) * w, float(p.y) * h) for p in pts]
     if len(P) < 400:
         return None
@@ -193,7 +194,11 @@ def _landmark_features(pts: list[Any], w: float, h: float) -> dict[str, float] |
     area = 0.5 * abs(sum(xs[i] * ys[(i + 1) % len(xs)] - xs[(i + 1) % len(xs)] * ys[i] for i in range(len(xs))))
     marea = area / (fw * fw)
     roll = math.atan2(P[263][1] - P[33][1], P[263][0] - P[33][0])
-    return {
+    # 嘴角高度（几何笑脸线索）：嘴角相对内唇中心上移为正，按眼距归一；张嘴发“啊”时可能变负
+    corner_y = (P[61][1] + P[291][1]) / 2.0
+    center_y = (P[13][1] + P[14][1]) / 2.0
+    smile_geo = (center_y - corner_y) / iod
+    out = {
         "gap": round(gap, 5),
         "mar": round(mar, 5),
         "ogap": round(outer_gap, 5),
@@ -202,11 +207,42 @@ def _landmark_features(pts: list[Any], w: float, h: float) -> dict[str, float] |
         "jaw": round(jaw, 5),
         "eye": round((eye_l + eye_r) / 2.0, 5),
         "brow": round(brow, 5),
+        "smile_geo": round(smile_geo, 5),
         "cx": round(P[1][0] / w, 5),
         "cy": round(P[1][1] / h, 5),
         "roll": round(roll, 4),
         "face_w_px": round(fw, 1),
     }
+    # MediaPipe 52 项表情 blendshape（0–1）：与笑/皱眉/抬眉/眼裂/脸颊相关项
+    bs: dict[str, float] = {}
+    if blendshapes:
+        for c in blendshapes:
+            nm = getattr(c, "category_name", None)
+            sc = getattr(c, "score", None)
+            if nm is not None and sc is not None:
+                bs[str(nm)] = float(sc)
+
+    def _avg(*names: str) -> float:
+        vals = [bs[n] for n in names if n in bs]
+        return float(sum(vals) / len(vals)) if vals else float("nan")
+
+    if len(bs) >= 30:
+        out.update({
+            "bs_ok": 1.0,
+            "bs_smile": round(_avg("mouthSmileLeft", "mouthSmileRight"), 5),
+            "bs_frown": round(_avg("mouthFrownLeft", "mouthFrownRight"), 5),
+            "bs_brow_down": round(_avg("browDownLeft", "browDownRight"), 5),
+            "bs_brow_inner": round(float(bs.get("browInnerUp", float("nan"))), 5),
+            "bs_brow_outer": round(_avg("browOuterUpLeft", "browOuterUpRight"), 5),
+            "bs_cheek": round(_avg("cheekSquintLeft", "cheekSquintRight"), 5),
+            "bs_eye_squint": round(_avg("eyeSquintLeft", "eyeSquintRight"), 5),
+            "bs_eye_wide": round(_avg("eyeWideLeft", "eyeWideRight"), 5),
+            "bs_pucker": round(_avg("mouthPucker", "mouthPucker"), 5),
+            "bs_jaw": round(float(bs.get("jawOpen", float("nan"))), 5),
+        })
+    else:
+        out["bs_ok"] = 0.0
+    return out
 
 
 def _extract_face_series(video_path: str | Path, duration: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -292,7 +328,8 @@ def _extract_face_series(video_path: str | Path, duration: float) -> tuple[list[
                 rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
                 res = engine.detect(rgb, int(round(t * 1000)))
                 if res.face_landmarks:
-                    f = _landmark_features(res.face_landmarks[0], small.shape[1], small.shape[0])
+                    bs = res.face_blendshapes[0] if getattr(res, "face_blendshapes", None) else None
+                    f = _landmark_features(res.face_landmarks[0], small.shape[1], small.shape[0], bs)
                     if f:
                         rows.append({"t": round(t, 3), "ok": 1, **f})
                     else:
@@ -1302,6 +1339,12 @@ def analyze_av_sync(
     brow_v = vseries("brow")
     cx_v = vseries("cx", 0.02)
     cy_v = vseries("cy", 0.02)
+    # 神态—歌声情绪一致性：MediaPipe 表情 blendshape 与嘴角几何高度
+    bs_smile_v = vseries("bs_smile", 0.20)
+    bs_frown_v = vseries("bs_frown", 0.15)
+    bs_brow_down_v = vseries("bs_brow_down", 0.15)
+    bs_brow_inner_v = vseries("bs_brow_inner", 0.15)
+    smile_geo_v = vseries("smile_geo", 0.20)
 
     has_mouth = np.isfinite(gap_v) & np.isfinite(marea_v) & np.isfinite(mar_v)
     mouth_open = np.where(has_mouth, _z(_fill_nan(gap_v)) + _z(_fill_nan(marea_v)) + _z(_fill_nan(mar_v)), np.nan)
@@ -1606,6 +1649,22 @@ def analyze_av_sync(
         metrics_cards.append({"label": "语气—表情匹配",
                               "value": f"ρ={('—' if _pr is None else f'{_pr:+.2f}')} · 指数 {pros_expr['score']:.0f}/100",
                               "hint": f"复合语气强度 vs 上半脸 Spearman（p={('—' if _pp is None else f'{_pp:.2g}')}）；仅旁证不改分"})
+    affect_cong = analyze_affect_congruence(
+        t_grid, fps,
+        face={"bs_smile": bs_smile_v, "bs_frown": bs_frown_v,
+              "bs_brow_down": bs_brow_down_v, "bs_brow_inner": bs_brow_inner_v,
+              "smile_geo": smile_geo_v, "mar": mar_v},
+        vocal={"midi_g": midi_g, "cent_g": cent_g, "db_g": db_g, "voiced_g": voiced_g,
+               "raw_midi": A["midi"], "raw_cent": A["cent"], "raw_db": A["db"],
+               "raw_voiced": A["voiced"], "noise_floor_db": A["noise_floor_db"]},
+    )
+    if affect_cong.get("available"):
+        metrics["affect_congruence"] = affect_cong.get("metrics")
+        _acm = affect_cong.get("metrics") or {}
+        _adr = _acm.get("dynamic_rho")
+        metrics_cards.append({"label": "神态—歌声情绪",
+                              "value": f"静态 {_acm.get('static_score', '—')} · 动态 {('—' if _adr is None else f'ρ={_adr:+.2f}')} · 指数 {affect_cong['score']:.0f}/100",
+                              "hint": "持续笑意/紧绷 vs 歌声低沉/明亮（静态）+ 控制张口度后的笑意变化与歌声明暗/高低同步（动态）；仅旁证不改分"})
 
     # 9) 绘图（失败不影响主结果）
     plot_url = None
@@ -1632,6 +1691,7 @@ def analyze_av_sync(
         "components": components,
         "expression_dynamics": expr_dyn,
         "prosody_expression": pros_expr,
+        "affect_congruence": affect_cong,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

@@ -516,6 +516,16 @@ def build_explanations(
             for item in (pe_exp.get("for_real") or [])[:1]:
                 add(for_real, f"语气—表情匹配：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)))
+        # 神态—歌声情绪一致性（静态：持续笑意/紧绷 vs 低沉/明亮；动态：控制张口度后的笑意—歌声同步；仅旁证，不改分）
+        ac = av.get("affect_congruence") or {}
+        if ac.get("applicable"):
+            ac_exp = ac.get("explanations") or {}
+            for item in (ac_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"神态—歌声情绪：{item.get('title', '')}", item.get("detail", ""),
+                    0.62 * float(item.get("strength", 0.3)))
+            for item in (ac_exp.get("for_real") or [])[:1]:
+                add(for_real, f"神态—歌声情绪：{item.get('title', '')}", item.get("detail", ""),
+                    0.40 * float(item.get("strength", 0.3)))
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -609,6 +619,13 @@ def build_explanations(
             limitations.append(
                 "语气—表情匹配把音高/响度/谱质心合成语气强度、把抬眉/眼裂合成表情强度，不是情绪识别；"
                 "表演风格、闭眼投入、提词器、美颜滤镜、遮挡与 15 fps 抽帧都会削弱相关性，只作旁证、不改 AV 五分量与综合概率。"
+            )
+        _ac = av.get("affect_congruence") or {}
+        if _ac.get("applicable"):
+            limitations.append(
+                "神态—歌声情绪一致性用面部笑意/紧绷动作单元与音区/明暗声学代理比较，不是情绪识别或读心术；"
+                "真人「营业微笑」、反讽/反差演绎、舞台风格、滤镜、遮挡、低分辨率、人声分离与 15 fps 抽帧都可能造成假失配或漏检；"
+                "该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率。"
             )
     if content.get("content_type") == "song":
         cc_lim = result.get("consensus_calibration") or {}

@@ -2,6 +2,27 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.10.0] — 2026-12-26
+
+### 新增
+
+- **神态—歌声情绪一致性（`core/affect.py` → `av_sync.affect_congruence`，视频可见人脸时启用，仅旁证不改分）**：
+  - 利用 MediaPipe 52 项表情 blendshape（mouthSmile / mouthFrown / browDown）与几何嘴角上移（相对内唇中心、按眼距归一）交叉识别笑意帧；用音区（中位 MIDI）+ 音色明暗（中位谱质心）构造声学情绪代理 `V = 0.55×音区分 + 0.45×明暗分 ∈ [-1,1]`（−1 低沉偏暗 … +1 明亮高扬）。
+  - 静态分量（55%）：持续笑意 + 低沉偏暗（如「神态开心、歌声低沉悲伤」）或紧绷/皱眉 + 明亮高扬等保守阈值加分；动态分量（45%）：先对张口度 `mar` 做最小二乘回归剔除「高音张嘴拉平嘴角」的假相关，再将残余笑意与歌声情绪代理各平滑 0.8 s 后算 Spearman ρ。
+  - 结果 JSON 新增 `av_sync.affect_congruence`（components / metrics / metrics_cards / explanations）；结果页新增独立面板与 3 张指标卡；打印报告新增对应章节；技术原理页新增公式、阈值、失灵条件与反例说明；顶层证据栏新增「神态—歌声情绪」条目（权重 0.62/0.40，仅排序不改概率）。
+  - **不是情绪识别/读心术**，不知道歌词；明确说明营业微笑、反讽/反差演绎、舞台风格、滤镜、遮挡、低分辨率、15 fps 抽帧与人声分离误差都会造成假失配或漏检。
+- **路线图长期展望：参考音频库与「对照听审」**（`ROADMAP.md`）：新增 V2–V3 四阶段规划——授权数据规范与参考库（V2.0）、指纹检索与 DTW 对齐（V2.1）、原唱/上传/AI 翻唱多轨 A/B 同步对照听审工作台（V2.2）、大数据分桶校准与生成器归因（V3.0）；同时写明存储/算力量级、「与原唱逐音一致 ≠ 自动等于 AI」的证据边界与版权/授权红线。
+- `tests/test_affect.py`：7 个纯逻辑单元测试（静态笑意 vs 低沉、真人边界不误报、动态反向、张口度混杂剔除、笑意配明亮不触发、无 blendshape 回归、无有效人声不适用）；CI/Release 测试依赖增加 `scipy`（仍不下载模型权重、不需 GPU）。
+
+### 变更
+
+- 版本号升级到 `1.10.0`（`core/config.py`、`CITATION.cff`、`docker-compose.yml`、`static/index.html` 缓存参数、`README.md`、`README_EN.md`、`TECHNICAL_REPORT.md`、`MODELS.md`、`配置清单.md`、`快速上手.txt`、`开源与发布指南.md`、`docs/DEVELOPMENT.md`、`SECURITY.md` 同步）。
+- 便携版目录名继续沿用 `声鉴VoiceTrace-v1.4.1-便携版` 以兼容旧快捷方式，启动器与文档版本号自动读取 `APP_VERSION`。
+
+### 未改变
+
+- 综合 AI 概率、AV 五分量、声画置信度、修音/画面/音频模型与 v1.9 跨源强一致校准均不变；新模块只进入旁证证据栏，不参与概率融合。
+
 ## [1.9.0 开源发布准备] — 2026-12-26
 
 ### 新增

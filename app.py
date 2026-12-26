@@ -1066,6 +1066,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     expression_html = _aux_block_html("表情微动态（眨眼规律性 / 上半脸参与度 / 上下半脸协同）", (r.get("av_sync") or {}).get("expression_dynamics") or {}, "表情微动态异常指数")
     prosody_html = _aux_block_html("语气与共鸣动力学（短时反差 / 共鸣跳变候选 / 高低音换声区音色锁定）", r.get("prosody") or {}, "语气与共鸣异常指数")
     prosody_expr_html = _aux_block_html("语气—表情匹配（语气强度—眉眼响应 / 语气反差—表情幅度匹配）", (r.get("av_sync") or {}).get("prosody_expression") or {}, "语气—表情失配指数")
+    affect_html = _aux_block_html("神态—歌声情绪一致性（持续笑意/紧绷 vs 歌声低沉/明亮；控制张口度的笑意—歌声动态同步）", (r.get("av_sync") or {}).get("affect_congruence") or {}, "神态—歌声情绪失配指数")
     physiology_html = ""
     if ph.get("available") and ph.get("applicable"):
         phs = float(ph.get("score") or 0)
@@ -1326,6 +1327,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {prosody_html}
 {expression_html}
 {prosody_expr_html}
+{affect_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

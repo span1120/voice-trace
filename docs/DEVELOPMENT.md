@@ -47,7 +47,8 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/forensics.py` | 六维声学取证：频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态/接缝、来源元数据 |
 | `core/pitch.py` | 修音（音高校正）检测：CREPE F0、半音量化、平台、阶梯瞬跳、颤音缺失 |
 | `core/vision.py` | 视频逐帧画面 AI 检测（Smaug + CommunityForensics + 人脸区域复核） |
-| `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点）、表情微动态、语气—表情匹配、融合调整 |
+| `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点 + 52 项表情 blendshape）、表情微动态、语气—表情匹配、神态—歌声情绪接入、融合调整 |
+| `core/affect.py` | v1.10 神态—歌声情绪一致性旁证（笑意/紧绷 vs 歌声低沉/明亮；控制张口度的动态同步；纯 numpy + scipy，复用 av_sync 特征） |
 | `core/physiology.py` | 人声生理约束筛查（跨音区音色、音高—力量/明亮度、气口） |
 | `core/articulation.py` | 发音/咬字动力学旁证 |
 | `core/environment.py` | 录音环境/现场痕迹旁证 |
@@ -72,7 +73,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
   → 声画一致性保守调整（可见人脸视频，±0.40 logit）
   → v1.9 跨源强一致下限（仅歌曲、仅保下限）
   → 置信度 + 局部可疑片段 + 时间轴
-  → 六维声学取证 / 修音 / 画面 AI / 生理 / 咬字 / 环境 / 语气 / 语气—表情（旁证与解释）
+  → 六维声学取证 / 修音 / 画面 AI / 生理 / 咬字 / 环境 / 语气 / 语气—表情 / 神态—歌声情绪（旁证与解释）
   → finalize_result → 结果 JSON → Web 结果页 / HTML 报告
 ```
 
@@ -100,10 +101,20 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - 只取 `max(原分, 下限)`，不重复加 logit；`score.av_adjustment.p_after_av_pct` 必须保留校准前 AV 后值；
 - 改阈值或公式前请先阅读 `TECHNICAL_REPORT.md` §4.2.5 与 §7.8，并在 `tests/test_calibration.py` 增补边界用例。
 
+### 4.1 v1.10 神态—歌声情绪一致性（旁证）维护提醒
+
+`core/affect.py::analyze_affect_congruence`：
+
+- 只消费 `core/av_sync.py` 已算好的逐帧特征（`bs_smile` / `bs_frown` / `bs_brow_down` / `smile_geo` / `mar` / 音节时间 / MIDI / 谱质心 / 浊音掩码）；没有 blendshape 时只用几何 `smile_geo` 回退；
+- 静态 55%：笑意帧需 `bs_smile≥0.30 且 smile_geo≥0.035`，占比 ≥0.22/≥0.35 分档；声音情绪代理 `V=0.55×clip((midi_med−60)/7,−1,1)+0.45×clip(log2(cent_med/1300)/0.8,−1,1)`；失配加分阈值见 `TECHNICAL_REPORT.md` §4.3.10；
+- 动态 45%：笑意信号先对 `mar` 做最小二乘残差再与歌声代理平滑 0.8 s 后算 Spearman，样本要求 ≥4 s、n≥60、残差 std≥0.012、voice std≥0.15；
+- 综合分不参与概率、不改 AV 五分量；进入顶层证据权重 0.62/0.40；**不能**写成情绪识别/读心术/知道歌词；
+- 改动阈值须同步 `tests/test_affect.py` 并跑缓存 14 样本回归（至少确认真唱 db66、f5f5 不误报）。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.9.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.10.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -114,7 +125,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行）
+# 2) 无模型单元测试（CI 运行；当前 14 项：test_calibration.py 7 + test_affect.py 7，需 numpy/scipy）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke
