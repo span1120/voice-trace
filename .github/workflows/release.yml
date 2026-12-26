@@ -50,4 +50,4 @@ jobs:
             "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip" \
             "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256" \
             --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
-            --generate-notes
+            --notes-file RELEASE_NOTES.md
