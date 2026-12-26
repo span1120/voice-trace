@@ -34,7 +34,7 @@
 
 ## 校验
 
-- 本发行版附件提供 `VoiceTrace-v1.13.0-open-source.zip`（约 0.56 MB）与 `VoiceTrace-v1.13.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**。
+- 本发行版附件提供 `VoiceTrace-v1.13.0-open-source.zip`（约 2.5 MB）与 `VoiceTrace-v1.13.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**。
 - PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.13.0-open-source.zip`（与 `.sha256` 文件内容对比）
 - 也可解压后运行 `python -m unittest discover -s tests -v` 验证（39 项，无需 GPU 与权重）。
 
