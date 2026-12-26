@@ -193,6 +193,8 @@ _SCOPE_LABELS = {
     "oral_state": "口腔状态",
     "preparation": "预备动作—协同发音",
     "multivoice": "多声源—双声重叠/极速换声",
+    "technique_state": "技巧—口颌状态",
+    "speech_song": "唱—说声学差异",
 }
 
 
@@ -203,7 +205,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
         for key in ("for_ai", "for_real"):
             if isinstance(ex.get(key), list):
                 yield "综合解释", key, ex[key]
-    for key in ("physiology", "articulation", "environment", "prosody", "multivoice"):
+    for key in ("physiology", "articulation", "environment", "prosody", "multivoice", "speech_song"):
         blk = result.get(key)
         if isinstance(blk, dict):
             blk_ex = blk.get("explanations")
@@ -218,6 +220,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
             ("prosody_expression", av.get("prosody_expression")),
             ("affect_congruence", av.get("affect_congruence")), ("oral_state", av.get("oral_state")),
             ("preparation", av.get("preparation")),
+            ("technique_state", av.get("technique_state")),
         ):
             if not isinstance(sub, dict):
                 continue

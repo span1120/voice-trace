@@ -942,6 +942,28 @@ def _process_after_routing(
         emit({"type": "progress", "stage": "pitch", "pct": 95,
               "label": f"多声源旁证：{multivoice.get('label')}（指数 {multivoice.get('score')}/100）"})
 
+    # ---------- 4b-4) 唱—说声学差异旁证（同段里的唱段 vs 说段：混响/底噪/音色/响度，不改概率） ----------
+    emit({"type": "progress", "stage": "pitch", "pct": 95,
+          "label": "唱—说声学差异：候选唱段/说段自动分段 · 混响尾音 · 音色 · 响度"})
+    try:
+        from .speech_song import analyze_speech_song, speech_song_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("speech_song import failed")
+        analyze_speech_song = None
+        speech_song_unavailable = None
+        model_errors.append(f"唱说差异模块加载失败: {type(e).__name__}: {e}")
+    speech_song = None
+    if analyze_speech_song is not None:
+        try:
+            speech_song = analyze_speech_song(pitch_audio, SR, content_type=content_type, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("speech_song analysis failed")
+            speech_song = speech_song_unavailable(f"唱—说声学差异分析异常：{type(e).__name__}: {e}", source=pitch_source)
+            model_errors.append(f"唱说差异: {type(e).__name__}: {e}")
+    if speech_song and speech_song.get("applicable"):
+        emit({"type": "progress", "stage": "pitch", "pct": 95,
+              "label": f"唱—说声学差异：{speech_song.get('label')}（指数 {speech_song.get('score')}/100）"})
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -1017,6 +1039,7 @@ def _process_after_routing(
         "environment": environment,
         "prosody": prosody,
         "multivoice": multivoice,
+        "speech_song": speech_song,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1123,13 +1146,18 @@ def finalize_quick_from_array(
         mic_mv = _mv_fn(audio16k, SR, content_type=content_type, source="mic", face_visible_hint=False)
     except Exception:  # noqa: BLE001
         mic_mv = None
+    try:
+        from .speech_song import analyze_speech_song as _ss_fn
+        mic_ss = _ss_fn(audio16k, SR, content_type=content_type, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_ss = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
-        "prosody": mic_pros, "multivoice": mic_mv,
+        "prosody": mic_pros, "multivoice": mic_mv, "speech_song": mic_ss,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},

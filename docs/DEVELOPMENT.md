@@ -180,9 +180,9 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - **主软件集成点**：`app.py` 的 `/api/compute/settings`、`/api/compute/test` 在 `PUBLIC_MODE` 下返回 403；`/api/compute/test` 只在测试 URL 与已保存 URL 完全一致且未填新 Key 时复用已保存 Key，且只返回脱敏摘要；`/api/health` 远程态返回 `device="remote_api"`、`compute_mode="remote"` 与 `compute.remote`（带 TTL 4.5 s 缓存，`_remote_probe_summary`），不阻塞健康检查；`_job_thread` 远程调用 `run_remote_file_job` 后仍需 `_ensure_playback`（本地生成 MP3）；`_same_song_thread` 远程取回结果后**必须**在本地 `_ensure_same_playback` A/B 并用本地 `probe_media` 覆盖 `result.files`，否则本地播放/媒体端点会失效；远程证据切片不需要节点传文件——主软件 `/api/jobs/{id}/evidence-clip` 本来就按需从本地原文件用 FFmpeg 生成，URL 由 `rewrite_remote_result` 改写成本地 job_id 即可。
 - **实时麦克风**：远程模式 `WS /ws/mic` 接受后立即发送 `{"type":"error","message":"当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。"}` 并 `close(4009)`；前端 `openMic` 也会拦截。不要声称远程模式支持麦克风。
 - **前端 `#/compute`**：`state.computeModeDraft` 保存当前选择的本机/远程草稿；`renderComputeSettings` 在 fetch 设置后 `await refreshHealth()` 再渲染（避免直接打开页面时误显示「尚未连接」）；`refreshHealth` 远程分支更新胶囊（远程算力 · 显卡 / 远程节点模型未就绪 / 远程算力未连接）后直接 return，不读本机 `h.models`；`procMeta` 初始文案与结果页耗时 KPI 均需有远程分支；`computeNodeStatusHtml` 远程读 `computeInfo().remote`。改 UI 后 `node --check static/app.js`，并实际打开 `#/compute` 验证远程/本机两种态。
-- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出目录与 zip 名读取 `core/config.py` 的 `APP_VERSION`（当前 `dist/VoiceTrace-v1.20.0-compute-kit/`、`.zip` 与 `.sha256`，约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
+- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出目录与 zip 名读取 `core/config.py` 的 `APP_VERSION`（当前 `dist/VoiceTrace-v1.21.0-compute-kit/`、`.zip` 与 `.sha256`，43 个文件、351,835 字节（含新增 `core/technique_state.py` 与 `core/speech_song.py`））；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
 - **CI 依赖**：`tests/test_compute_node.py` 会 `import requests`、`fastapi` 并在后台线程启动 `uvicorn.Server`（本地无 `httpx`，不要改用 FastAPI `TestClient`）；`ci.yml` 与 `release.yml` 已补 `fastapi requests uvicorn python-multipart`，且 `compileall` 包含 `voice_trace_compute.py`；`release.yml` 额外执行 `scripts/build_compute_kit.py` 并把 compute-kit zip 与 `.sha256` 一并附加到 GitHub Release。
-- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **87 项通过**（v1.19 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`；v1.20 为纯前端页面，仍为 87 项；v1.18 时为 86 项）。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
+- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **95 项通过**（v1.19 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`；v1.20 为纯前端页面，仍为 87 项；v1.21 新增 `tests/test_technique_state.py` 4 项与 `tests/test_speech_song.py` 4 项，共 95 项；v1.18 时为 86 项）。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
 
 ### v1.20 互动辨假页面维护提醒
 
@@ -200,12 +200,18 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
   - 收敛提示：`tested=0` → 未记录；`abnormal=0` → 未发现异常（<10 项提示补齐，≥10 项提示全部通过不证明真人）；仅 1 个非 l0 层异常 → 单层可能是链路/听错/紧张/设备/遮挡；跨 2 个独立层 → `mid`，提示补齐第 2–4 层对照；跨 ≥3 个独立层且涉及 `l2/l3/l4` → `high`（值得取证复核）；其他（如跨层但未涉及核心层）不升级。**tone 只有 low/mid/high 三档，不是分数或概率**。
   - 复制文本含逐层 20 项、异常项、备注与免责声明；`navigator.clipboard.writeText` 失败时降级到隐藏 textarea + `execCommand('copy')`；清空按钮同时清 DOM、localStorage 并重置提示。`#interactOpenAll` / `#interactCloseAll` 直接切换所有 `.interact-test` 的 `open`。
 - **响应式与验收**：窄屏下 `#interact-layers` 的 `.section-head` 使用 `.interact-layers-head`（允许换行），按钮组 `.interact-section-actions` 不得固定 100% 宽度，否则窄屏会横向溢出；宽表放在 `.guide-table-scroll` 内横向滚动。改动后至少运行 `node --check static/app.js`，并用真实浏览器（至少一个 509×585 窄视口）检查：6 层/20 项/6 专题/12 行/4 规则/6 误读数量、`<details>` 单开/全部展开/收起、记录器 0/1/2/3 层状态切换、刷新后 localStorage 恢复、复制反馈、清空、`#/guide → #/interact → #/` 路由回归、`documentElement.scrollWidth === clientWidth`。
-- **不新增 Python 测试**：本页为纯前端；全套仍为 87 项。若未来把互动记录接入后端任务/导出文件格式，再在 `tests/` 增加对应纯逻辑测试并同步 `TECHNICAL_REPORT.md` §5.23。
+- **不新增 Python 测试（v1.20）**：本页为纯前端；全套当时仍为 87 项。若未来把互动记录接入后端任务/导出文件格式，再在 `tests/` 增加对应纯逻辑测试并同步 `TECHNICAL_REPORT.md` §5.23。
+
+### v1.21 技巧—口颌状态与唱—说声学差异维护提醒
+
+- **`core/technique_state.py`**（视频旁证，由 `core/av_sync.py` 在 `preparation` 后调用并写入 `metrics["technique_state"]`，同时作为 `av_sync.technique_state` 返回）：输入为 15 fps 对齐网格上的口颌/面部 blendshape、基频/响度/质心/浊音/噪声概率与 `noise_floor_db`；设计红线是「只用可见口颌/面部作代理、看不到喉部与声带、只作旁证、不改 AV 五分量与综合概率」。调整阈值时同步 `tests/test_technique_state.py`（合成自然/失配、近静止通道防噪声放大、高音吃力闸门）与 `TECHNICAL_REPORT.md` §5.24/§10；结果页 `techniqueBlock()` 在 `avBlock` 内 `${prepBlock}` 之后，事件行视频切片 scope 为 `technique_state`。
+- **`core/speech_song.py`**（音频旁证，`core/pipeline.py` 的文件路径 multivoice 后与麦克风路径均调用）：0.5 s 块自动分候选唱段/说段，比较 `room_mismatch` 0.40 / `timbre_mismatch` 0.35 / `loudness_gap` 0.25（缺失自适应归一）。**防误报闸门不可删**：`room_s` 仅在组内存在足够低能量停顿帧时估计，`room_gate = room_s >= 54.0`，仅 `room_gate and families_high >= 2`（分项 `score ≥57`）允许 `weak/suspicious`，否则封顶（room_gate ≤55，无 room ≤54）；`metrics` 保留 `room_gate/flag_ok/raw_weighted_score`。改阈值同步 `tests/test_speech_song.py` 与 `TECHNICAL_REPORT.md` §5.24；结果页 `speechSongBlock()` 的每个 `regions[]` 行按视频/纯音频生成 `evidence-clip` 切片，scope 为 `speech_song`。
+- **证据链与测试**：两项分别通过 `core/scoring.py` 的 `av` 分支（`technique_state`）与顶层 `speech_song` 分支接入 `for_ai/for_real/time_ranges/source_key`，并由 `core/evidence_clips.py` 的 `_SCOPE_LABELS` 与 `_iter_evidence_lists` 汇总切片；`app.py::_aux_block_html` 的 `tech_html/ss_html` 负责打印报告。全套 95 项通过（`test_technique_state.py` 4 + `test_speech_song.py` 4 为本版新增）。
 
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.20.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.21.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -216,7 +222,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests voice_trace_compute.py
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 87 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 11 + test_vision_beauty.py 6 + test_same_song.py 12 + test_compute_node.py 11，需 numpy/scipy/librosa/fastapi/requests/uvicorn/python-multipart）
+# 2) 无模型单元测试（CI 运行；当前 95 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 11 + test_vision_beauty.py 6 + test_same_song.py 12 + test_compute_node.py 11 + test_technique_state.py 4 + test_speech_song.py 4，需 numpy/scipy/librosa/fastapi/requests/uvicorn/python-multipart）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

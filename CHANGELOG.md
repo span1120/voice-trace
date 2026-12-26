@@ -2,6 +2,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.21.0] — 2026-12-26
+
+### 新增
+
+- **歌唱技巧—口颌/面部状态旁证（`core/technique_state.py`，仅视频；不改综合概率）**：把「不同唱法对应不同口颌/面部状态」做成可解释、可回放切片的独立旁证。强颤音（4–8 Hz 音高/响度调制）段检查口唇与下颌是否存在同频可见微抖；高音用力段（音高、响度/明亮度偏高）检查口颌张开与面部吃力 blendshape（皱眉、挤眼、面颊收紧等）相对基线的增量。两项按可用性自适应归一（`vibrato_visual` 0.40 / `high_note_effort` 0.60）；对近静止通道设置噪声底限，防止把抽帧噪声放大成高 z；高音需满足口颌张开或面部吃力增量阈值。结果页「技巧—口颌状态」展示每段颤音/高音事件与切片链接，打印报告同步输出；MediaPipe 478 点看不到喉部与声带，只用可见口颌/面部作代理，只作旁证、不改 AV 五分量与综合概率。
+- **唱—说声学差异旁证（`core/speech_song.py`，音频路径 + 实时麦克风路径；不改综合概率）**：用 0.5 s 块自动分出候选唱段与说段，比较混响尾音/房间底噪、MFCC 音色分布/谱质心、响度三层声学差异（权重 0.40 / 0.35 / 0.25，缺失自适应归一），并逐段绑定视频/音频证据切片。仅在存在足够低能量停顿帧时才估计底噪/尾音，避免把持续长音当底噪；设防误报闸门：只有混响/底噪断层可测（`room_s≥54`）且至少两类分项偏高（`≥57`）才允许弱/强疑点，否则封顶保持中性。结果页「唱—说声学差异」展示候选唱段/说段、组件读数、疑点/反证与切片链接；打印报告同步输出。
+- **接入流水线与证据链**：`core/av_sync.py` 在 `preparation` 后调用 `analyze_technique_state` 并写入 `metrics["technique_state"]`；`core/pipeline.py` 文件路径与麦克风路径均调用 `analyze_speech_song`；`core/scoring.py` 新增 `technique_state`（av 分支）与 `speech_song`（顶层）for_ai/for_real 解释与 limitations；`core/evidence_clips.py` 新增「技巧—口颌状态」「唱—说声学差异」scope 标签与遍历；`static/app.js` 新增 `techniqueBlock`、`speechSongBlock`、顶部 chips 与复制文案指数；`app.py` 打印报告新增两块辅助结果。
+- **入口与适配**：结果页新增「唱—说声学差异」与「技巧—口颌」chips；两条新旁证均明确注明只作疑点、不单独定性、不改综合概率；窄屏与桌面布局沿用既有响应式规则。
+
+### 测试
+
+- 新增 `tests/test_technique_state.py`（4 项）与 `tests/test_speech_song.py`（4 项），覆盖合成「自然/失配」对照、近静止通道防放大、高音吃力闸门、唱说防误报闸门、短音频不可用；全套 **95 项** Python 单测通过（无需 GPU/权重）。
+- `compileall -q app.py core scripts tests voice_trace_compute.py` 与 `node --check static/app.js` 通过。
+- 历史真实短视频任务 `9f1a2b89314a`（15.5 s）工程回归：`technique_state available=True applicable=True normal 49.2`（for_ai 5 / for_real 2，未误报）；`speech_song available=True applicable=True natural 34.6`（候选唱段 10.2 s / 说段 6.0 s，尾音/底噪不可测被闸门封顶，未误报）。以上均为工程验证与小样本校准，不是准确率声明。
+
+### 文档、版本与边界
+
+- 版本号升至 **1.21.0**（`core/config.py`、`CITATION.cff`、`docker-compose.yml`、`MODELS.md`、`static/index.html` 的 `?v=1.21.0` 与 `static/app.js` 回退版本）；`README.md` / `README_EN.md` / `CHANGELOG.md` / `RELEASE_NOTES.md` / `ROADMAP.md` / `TECHNICAL_REPORT.md` §5.24 与 §10 / `docs/DEVELOPMENT.md` / `docs/COMPUTE_NODE.md` / `配置清单.md` / `开源与发布指南.md` / `快速上手.txt` / `scripts/portable_readme.txt` / `compute_kit/README.md` / `deploy/README.md` 同步更新。
+- **不改动**：单文件与同曲检测的模型权重、综合概率融合公式、各维度阈值、同曲鉴定判定与算力节点协议；两项新旁证只进入证据链、结果页、报告与切片追溯，不改融合概率。在线网页版仍暂不提供。
+
 ## [1.20.0] — 2026-12-26
 
 ### 新增

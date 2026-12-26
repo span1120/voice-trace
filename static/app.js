@@ -371,7 +371,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.20.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.21.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -488,7 +488,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.20</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.21</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -1653,6 +1653,47 @@ function renderResult(r) {
     ${mvForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${mvForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 多声源旁证的局限与复核建议</h3><ul>${(mv.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
 
+  // ===== 唱—说声学差异（同段里的唱段 vs 说段：混响/底噪/音色/响度） =====
+  const speechSongBlock = (() => {
+    const ss = r.speech_song || {};
+    if (!(ss.available && ss.applicable)) return '';
+    const ssTone = (ss.verdict === 'suspicious' || ss.verdict === 'weak') ? 'ai' : (ss.verdict === 'natural' ? 'real' : 'neutral');
+    const ssComponentsHtml = (ss.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 断层倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const ssMetricsHtml = (ss.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const ssRegions = (ss.regions || []).slice(0, 10);
+    const ssRows = ssRegions.map((g) => {
+      const a = Number(g.start || 0), b = Number(g.end || 0);
+      const isSong = g.kind === 'singing_segment';
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${isVideo ? 'video' : 'audio'}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      return `<tr><td><span class="chip ${isSong ? 'ai_soft' : 'neutral'}" style="padding:1px 6px;font-size:10.5px">${isSong ? '候选唱段' : '候选说段'}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s（${Number(g.duration || 0).toFixed(2)} s）<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${g.loudness_db ?? '—'} dB</td><td>${g.centroid_hz ?? '—'} Hz</td></tr>`;
+    }).join('');
+    return `
+    <div class="section-head"><div><div class="eyebrow">SPEECH–SINGING ACOUSTIC GAP</div><h2>唱—说声学差异：同一段里唱歌与讲话的混响、音色、音量是否出现断层</h2><p>v1.21 新增的音频旁证：用 0.5 s 块自动分出候选唱段与候选说段，比较混响尾音、房间底噪、MFCC 音色分布/谱质心与响度。真人在同一房间、同一支麦下唱歌与讲话本来就有自然差异，所以只有在「混响/底噪断层可测」且音色/响度中至少两类同时偏高时才给弱/强疑点；只有一类异常仅作描述，不升级。</p></div><div class="sh-side"><span class="chip ${ssTone}">${esc(ss.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${ssTone}">
+          <div class="pv-score-k">唱—说声学断层指数</div>
+          <div class="pv-score-big"><b>${Number(ss.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥56 弱疑点 · ≥64 强疑点（仅旁证，不改综合概率）</div>
+          <div class="pv-tags"><span class="chip">${ss.source === 'vocals' ? '基于分离人声轨' : (ss.source === 'mic' ? '麦克风实时音频' : '基于混音音轨')}</span><span class="chip">候选唱段 ${Number(ss.metrics?.song_duration || 0).toFixed(1)} s / 说段 ${Number(ss.metrics?.speech_duration || 0).toFixed(1)} s</span><span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(ss.headline || '')}</div>
+          <p class="dim-summary">${esc(ss.summary || '')}</p>
+          <div class="pv-components">${ssComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${ssMetricsHtml}</section>
+    ${ssRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>自动分段</th><th>时间范围 / 对应切片</th><th>活跃帧响度中位</th><th>谱质心中位</th></tr></thead><tbody>${ssRows}</tbody></table></div><p class="extra-note">候选唱段/说段来自声学聚类（不是语音识别，不识别歌词）；每段都给出独立切片链接，点击可回放原画面/原声核对现场混响、话筒与伴奏变化。</p>` : ''}
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的唱—说差异线索</h3>${reasonList((ss.explanations?.for_ai || []).slice(0, 4), '唱段与说段未同时出现多类声学断层，或混响/底噪断层不足；这不等于证明唱与说一定同源。')}</section>
+    ${(ss.explanations?.for_real || []).length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${(ss.explanations?.for_real || []).slice(0, 2).map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 唱—说声学差异的局限与复核建议</h3><ul>${(ss.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>`;
+  })();
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -1866,6 +1907,37 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 预备动作—协同发音的局限</h3><ul>${(pp.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const techniqueBlock = (() => {
+    const ts = av.technique_state || {};
+    if (!(ts.available && ts.applicable)) return '';
+    const tsTone = (ts.verdict === 'suspicious' || ts.verdict === 'weak') ? 'ai' : (ts.verdict === 'natural' ? 'real' : 'neutral');
+    const tsComponentsHtml = (ts.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const tsMetricsHtml = (ts.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const tsEvents = (ts.events || []).slice(0, 12);
+    const tsRows = tsEvents.map((e) => {
+      const isVib = e.kind === 'vibrato_low_motion';
+      const a = Number(e.start || 0), b = Number(e.end || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=video&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const readout = isVib
+        ? `颤音 ${Number(e.rate_hz || 0).toFixed(1)} Hz · 深度 ${Number(e.depth_st || 0).toFixed(2)} 半音 · 可见微动/基线 ${Number(e.visual_tremor_ratio || 0).toFixed(2)} · 残留 RMS ${Number(e.visual_tremor_rms || 0).toFixed(2)} z`
+        : `音高中位 MIDI ${Number(e.mean_midi || 0).toFixed(1)} · ${Number(e.mean_db || 0).toFixed(1)} dB（第 ${Number(e.db_percentile || 0).toFixed(0)} 百分位）· 质心 ${Number(e.mean_centroid_hz || 0).toFixed(0)} Hz · 口颌变化 ${Number(e.mouth_delta || 0) >= 0 ? '+' : ''}${Number(e.mouth_delta || 0).toFixed(2)} z · 面部吃力变化 ${Number(e.strain_delta || 0) >= 0 ? '+' : ''}${Number(e.strain_delta || 0).toFixed(2)} z`;
+      return `<tr><td><span class="chip ${e.passed ? 'real' : 'ai_soft'}" style="padding:1px 6px;font-size:10.5px">${isVib ? (e.passed ? '可见微抖' : '强颤音少微抖') : (e.passed ? '有吃力反应' : '高音少反应')}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(readout)}</td></tr>`;
+    }).join('');
+    const tsForReal = (ts.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 技巧—口颌状态：强颤音时口唇/下颌是否微抖，高音用力时是否显得吃力 <span class="chip ${tsTone}" style="margin-left:8px">${esc(ts.label || '')} · ${Number(ts.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(ts.headline || '')}。v1.21 按「不同唱歌技巧会留下不同的口颌/面部状态」设计：① 音频检出 4–8 Hz 强颤音段时，口唇与下颌通常会有同频可见微抖；② 高音区且响度/明亮度偏高的持续段，真人常需张口、下颌打开或出现皱眉/挤眼/面中部收紧等吃力反应。MediaPipe 478 点<b>看不到喉部与声带</b>，本模块只用口唇/下颌可见微抖与面部吃力作代理；强颤音也可由喉部主导、闭口音、假声/弱唱、面无表情、遮挡、15 fps 抽帧与美颜磨皮都会漏检。只作旁证，不改 AV 五分量与综合分。</p>
+      <div class="pv-components">${tsComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${tsMetricsHtml}</section>
+      ${tsRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>技巧段类型</th><th>时间范围 / 对应切片</th><th>关键读数</th></tr></thead><tbody>${tsRows}</tbody></table></div><p class="extra-note">上表列出可评估的强颤音段与高音用力段；每行均带证据切片链接，点击可回放对应画面核对口唇/下颌是否在抖、高音时口颌与眉眼是否参与。</p>` : ''}
+      ${reasonList((ts.explanations?.for_ai || []).slice(0, 3), '颤音段可见微抖与高音吃力反应未达到明显失配阈值；这不等于证明一定是自然演唱。')}
+      ${tsForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${tsForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 技巧—口颌状态的局限</h3><ul>${(ts.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -1890,6 +1962,7 @@ function renderResult(r) {
     ${affectBlock}
     ${oralBlock}
     ${prepBlock}
+    ${techniqueBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -1919,10 +1992,12 @@ function renderResult(r) {
   if (env.available && env.applicable) chips.push(`<span class="chip ${envTone}">环境痕迹 ${Number(env.score || 0).toFixed(0)} / 100 · ${esc(env.label || '')}</span>`);
   if (pros.available && pros.applicable) chips.push(`<span class="chip ${prosTone}">语气共鸣 ${Number(pros.score || 0).toFixed(0)} / 100 · ${esc(pros.label || '')}</span>`);
   if (mvAvail) chips.push(`<span class="chip ${mvTone}">多声源 ${Number(mv.score || 0).toFixed(0)} / 100 · ${esc(mv.label || '')}</span>`);
+  if (r.speech_song?.available && r.speech_song?.applicable) chips.push(`<span class="chip ${(r.speech_song.verdict === 'suspicious' || r.speech_song.verdict === 'weak') ? 'ai' : (r.speech_song.verdict === 'natural' ? 'real' : 'neutral')}">唱—说差异 ${Number(r.speech_song.score || 0).toFixed(0)} / 100 · ${esc(r.speech_song.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
   if (av.preparation?.available && av.preparation?.applicable) chips.push(`<span class="chip ${av.preparation.verdict === 'suspicious' || av.preparation.verdict === 'weak' ? 'ai' : (av.preparation.verdict === 'natural' ? 'real' : 'neutral')}">预备动作 ${Number(av.preparation.score || 0).toFixed(0)} / 100 · ${esc(av.preparation.label || '')}</span>`);
+  if (av.technique_state?.available && av.technique_state?.applicable) chips.push(`<span class="chip ${av.technique_state.verdict === 'suspicious' || av.technique_state.verdict === 'weak' ? 'ai' : (av.technique_state.verdict === 'natural' ? 'real' : 'neutral')}">技巧—口颌 ${Number(av.technique_state.score || 0).toFixed(0)} / 100 · ${esc(av.technique_state.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
@@ -2051,6 +2126,8 @@ function renderResult(r) {
   ${prosodyBlock}
 
   ${multivoiceBlock}
+
+  ${speechSongBlock}
 
   ${visualBlock}
 
@@ -2383,10 +2460,14 @@ function initResultInteractions(r, ctx) {
       if (oralC.available && oralC.applicable) extra.push(`口腔状态—发声开口指数：${Number(oralC.score || 0).toFixed(0)} / 100（${oralC.label || ''}；洪亮/高亮发声时口腔是否打开，仅旁证，不改分）`);
       const prepC = av.preparation || {};
       if (prepC.available && prepC.applicable) extra.push(`预备动作—协同发音指数：${Number(prepC.score || 0).toFixed(0)} / 100（${prepC.label || ''}；快速音高跃迁/元音转换前口颌与唇形是否提前准备，仅旁证，不改分）`);
+      const techC = av.technique_state || {};
+      if (techC.available && techC.applicable) extra.push(`技巧—口颌状态指数：${Number(techC.score || 0).toFixed(0)} / 100（${techC.label || ''}；强颤音时口唇/下颌可见微抖、高音用力时口颌/面部吃力反应，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const mvC = r.multivoice || {};
     if (mvC.available && mvC.applicable) extra.push(`多声源旁证指数：${Number(mvC.score || 0).toFixed(0)} / 100（${mvC.label || ''}；同时双声重叠 ${Number(mvC.metrics?.dual_pitch_episodes || 0)} 段/${Number(mvC.metrics?.dual_pitch_seconds || 0).toFixed(2)} s，无气口极速双音色交替 ${Number(mvC.metrics?.rapid_switch_episodes || 0)} 段/${Number(mvC.metrics?.rapid_switch_total_switches || 0)} 次；仅旁证，不改分）`);
+    const ssC = r.speech_song || {};
+    if (ssC.available && ssC.applicable) extra.push(`唱—说声学差异指数：${Number(ssC.score || 0).toFixed(0)} / 100（${ssC.label || ''}；候选唱段 ${Number(ssC.metrics?.song_duration || 0).toFixed(1)} s / 说段 ${Number(ssC.metrics?.speech_duration || 0).toFixed(1)} s，混响尾音/底噪/音色/响度对比，仅旁证，不改分）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }

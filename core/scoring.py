@@ -555,6 +555,30 @@ def build_explanations(
                 add(for_real, f"预备动作—协同发音：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)),
                     time_ranges=item.get("time_ranges"), source_key="preparation")
+        # 歌唱技巧—口颌/面部状态（强颤音时口唇/下颌微抖；高音用力时口颌打开/面部吃力；仅旁证，不改分）
+        tech = av.get("technique_state") or {}
+        if tech.get("applicable"):
+            tech_exp = tech.get("explanations") or {}
+            for item in (tech_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"技巧—口颌状态：{item.get('title', '')}", item.get("detail", ""),
+                    0.58 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="technique_state")
+            for item in (tech_exp.get("for_real") or [])[:1]:
+                add(for_real, f"技巧—口颌状态：{item.get('title', '')}", item.get("detail", ""),
+                    0.40 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="technique_state")
+    # —— 唱—说声学差异（同段里的唱段与说段混响/底噪/音色/响度是否出现多类断层；仅旁证，不改分） ——
+    ss = result.get("speech_song")
+    if ss and ss.get("applicable"):
+        ss_exp = ss.get("explanations") or {}
+        for item in (ss_exp.get("for_ai") or [])[:3]:
+            add(for_ai, f"唱—说声学差异：{item.get('title', '')}", item.get("detail", ""),
+                0.56 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="speech_song")
+        for item in (ss_exp.get("for_real") or [])[:1]:
+            add(for_real, f"唱—说声学差异：{item.get('title', '')}", item.get("detail", ""),
+                0.38 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="speech_song")
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -703,6 +727,22 @@ def build_explanations(
                 "不会唱歌的初学者、轻声/假声/闭口音、长音慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成假失配，"
                 "而训练有素的 AI 歌声或精细对口型也可能呈现正常预备；该维度只作旁证，不改 AV 五分量与综合 AI 概率，也不单独定性。"
             )
+        _tech = av.get("technique_state") or {}
+        if _tech.get("applicable"):
+            limitations.append(
+                "技巧—口颌状态旁证（v1.21）检查两件事：① 4–8 Hz 强颤音段，口唇/下颌是否出现同频可见微抖；"
+                "② 高音区且响度/明亮度偏高的持续段，口颌打开、皱眉/挤眼/面颊收紧是否比局部基线增加。"
+                "MediaPipe 478 点看不到喉部与声带，喉部主导的颤音、闭口音、假声/弱唱、习惯性面无表情、手持麦遮挡、侧脸、"
+                "15 fps 抽帧、视频压缩与美颜磨皮都会导致漏检；该维度只作旁证，不改 AV 五分量与综合 AI 概率，也不单独定性。"
+            )
+    _ss_lim = result.get("speech_song") or {}
+    if _ss_lim.get("applicable"):
+        limitations.append(
+            "唱—说声学差异旁证（v1.21）用声学启发式把同段音频分成候选唱段与说段，比较混响尾音/底噪、MFCC 音色分布与谱质心、响度差；"
+            "唱歌与讲话本来就会在明亮度、共鸣和响度上明显不同，因此只有在混响/底噪断层可测且至少两类线索同时偏高时才给弱/强疑点。"
+            "说唱、念白、戏腔、美声、清唱、耳语、多人对话、短于约 1.4 秒的说话段、舞台混响/效果器、压缩/自动增益、换麦或远近、"
+            "伴奏闪避与 Demucs 分离都会影响结果；自动分段不是语音识别或歌词识别，该维度只作旁证，不改综合 AI 概率。"
+        )
     _mv_lim = result.get("multivoice") or {}
     if _mv_lim.get("applicable"):
         limitations.append(

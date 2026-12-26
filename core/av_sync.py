@@ -33,6 +33,7 @@ from .config import APP_VERSION, MODELS_DIR, ROOT
 from .affect import analyze_affect_congruence
 from .oral_state import analyze_oral_state, oral_unavailable
 from .preparation import analyze_preparation, preparation_unavailable
+from .technique_state import analyze_technique_state, technique_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -1413,6 +1414,9 @@ def analyze_av_sync(
     # v1.13 口腔可见空腔：内唇区域内暗腔像素比例与亮组织（舌/牙齿）填充比例
     cavity_v = vseries("cavity_ratio", 0.12)
     tissue_v = vseries("tissue_ratio", 0.12)
+    # v1.21 技巧—口颌状态：高音吃力相关的挤眼/面颊收紧 blendshape
+    bs_eye_squint_v = vseries("bs_eye_squint", 0.15)
+    bs_cheek_v = vseries("bs_cheek", 0.15)
 
     has_mouth = np.isfinite(gap_v) & np.isfinite(marea_v) & np.isfinite(mar_v)
     mouth_open = np.where(has_mouth, _z(_fill_nan(gap_v)) + _z(_fill_nan(marea_v)) + _z(_fill_nan(mar_v)), np.nan)
@@ -1779,6 +1783,30 @@ def analyze_av_sync(
             ),
         })
 
+    # v1.21 歌唱技巧—口颌/面部状态：强颤音时口唇/下颌可见微抖；高音用力时口颌打开/面部吃力
+    try:
+        technique_state = analyze_technique_state(
+            t_grid, fps, A["t"], A["midi"], A["voiced"],
+            lipw_v, gap_v, jawopen_v, jawopen_v, iaper_v,
+            bs_brow_down_v, bs_frown_v, bs_eye_squint_v, bs_cheek_v,
+            midi_g, db_g, cent_g, voiced_g, A["noise_floor_db"],
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV technique state analysis failed")
+        technique_state = technique_unavailable(f"歌唱技巧—口颌状态分析异常：{type(e).__name__}: {e}")
+    if technique_state.get("available"):
+        metrics["technique_state"] = technique_state.get("metrics")
+        _tsm = technique_state.get("metrics") or {}
+        metrics_cards.append({
+            "label": "技巧—口颌状态",
+            "value": (
+                f"颤音 {_tsm.get('vibrato_visual_pass', 0)}/{_tsm.get('vibrato_visual_assessable', 0)} 可见微抖 · "
+                f"高音 {_tsm.get('high_note_pass', 0)}/{_tsm.get('high_note_assessable', 0)} 有反应 · "
+                f"指数 {technique_state['score']:.0f}/100"
+            ),
+            "hint": "强颤音段口唇/下颌是否同频微抖、高音用力段口颌/面部是否更吃力；MediaPipe 看不到喉部，仅以口唇/下颌代理，15 fps/闭口音/假声易漏检，仅旁证不改分",
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1807,6 +1835,7 @@ def analyze_av_sync(
         "affect_congruence": affect_cong,
         "oral_state": oral_state,
         "preparation": preparation,
+        "technique_state": technique_state,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

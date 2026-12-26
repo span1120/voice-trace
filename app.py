@@ -2058,6 +2058,8 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     oral_html = _aux_block_html("口腔状态—发声开口一致性（洪亮/高亮发声时内唇开口面积、内唇间距、下颌张开度，以及张口时可见内口腔空腔是否跟得上；像素近似，非舌头追踪）", (r.get("av_sync") or {}).get("oral_state") or {}, "口腔开口失配指数")
     prep_html = _aux_block_html("预备动作—协同发音（快速音高跃迁前口颌准备 / 元音转换前唇形预动；不能识别翘平舌或直接追踪舌头，仅旁证不改分）", (r.get("av_sync") or {}).get("preparation") or {}, "预备不足倾向指数")
     mv_html = _aux_block_html("多声源旁证（同时双声重叠 / 无气口极速双音色交替；真实双人合唱、和声、约德尔、口技可能误报，仅旁证不改分）", r.get("multivoice") or {}, "多声源旁证指数")
+    tech_html = _aux_block_html("技巧—口颌状态（强颤音时口唇/下颌可见微抖；高音用力时口颌打开/面部吃力；看不到喉部与声带，仅旁证不改分）", (r.get("av_sync") or {}).get("technique_state") or {}, "技巧—口颌失配指数")
+    ss_html = _aux_block_html("唱—说声学差异（同段里的候选唱段 vs 说段：混响尾音/底噪、MFCC 音色分布与谱质心、响度；自动分段非语音识别，仅旁证不改分）", r.get("speech_song") or {}, "唱—说声学断层指数")
     _mv = r.get("multivoice") or {}
     if _mv.get("available") and _mv.get("applicable") and (_mv.get("events") or []):
         _mv_info = (r.get("audio") or {}).get("info") or {}
@@ -2385,7 +2387,9 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {affect_html}
 {oral_html}
 {prep_html}
+{tech_html}
 {mv_html}
+{ss_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

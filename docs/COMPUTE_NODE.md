@@ -1,4 +1,4 @@
-# 独立算力套件与算力节点 API（v1.20.0）
+# 独立算力套件与算力节点 API（v1.21.0）
 
 > 适用对象：不想安装主软件界面、只想下载模型或把显卡算力借给别人的用户；以及想在自己程序里调用 VoiceTrace 检测能力的开发者。
 >
@@ -17,7 +17,7 @@
 | 无界面算力节点（REST API） | `python voice_trace_compute.py serve --host 0.0.0.0 --port 8766`；Windows 套件双击 `启动算力节点.bat` | ✅ 无主界面 | 单卡串行执行文件检测与同曲鉴定，Bearer Key 鉴权，支持排队上限、上传上限、产物下载、定时清理 |
 | 看状态 | `python voice_trace_compute.py info` | ✅ | 打印版本、GPU、依赖与模型是否就绪 |
 
-> **重要边界**：算力节点只提供**离线文件检测**与**同曲鉴定**；**实时麦克风 / 直播流式检测必须使用主软件本机算力**（远程模式下主软件会拦截麦克风并给出提示）。主软件普通本地模式与历史样本评分逻辑、权重与阈值在 v1.18.0 与 v1.20.0 均没有改变；v1.19 只改结果页证据切片播放交互（悬浮窗 + 同切片疑点/反证旁注），v1.20 只新增前端「互动辨假」科普页与逐层记录器，不改变算力节点协议与评分。
+> **重要边界**：算力节点只提供**离线文件检测**与**同曲鉴定**；**实时麦克风 / 直播流式检测必须使用主软件本机算力**（远程模式下主软件会拦截麦克风并给出提示）。主软件普通本地模式与历史样本评分逻辑、权重与阈值在 v1.18.0 与 v1.21.0 均没有改变；v1.19 只改结果页证据切片播放交互（悬浮窗 + 同切片疑点/反证旁注），v1.20 只新增前端「互动辨假」科普页与逐层记录器，不改变算力节点协议与评分。
 
 ---
 
@@ -25,17 +25,17 @@
 
 ### 2.1 独立算力套件 zip（推荐给普通用户）
 
-到开源发行版页面下载 **`VoiceTrace-v1.20.0-compute-kit.zip`**（与 `.sha256` 同目录）：
+到开源发行版页面下载 **`VoiceTrace-v1.21.0-compute-kit.zip`**（与 `.sha256` 同目录）：
 
-- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.20.0>
-- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.20.0>
+- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.21.0>
+- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.21.0>
 
 压缩包**只包含算力所需文件**：`voice_trace_compute.py`、`core/`、模型下载脚本、`requirements.txt`、`LICENSE`、`MODELS.md`、`THIRD_PARTY_NOTICES.md`、本文件与 `compute_kit/` 里的 `.bat` 脚本和 `README_算力节点.md`；**不含**主界面 `static/`、`app.py`、模型权重（`models/` 需自己下载或从已有安装目录复制）。
 
 校验（PowerShell）：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.20.0-compute-kit.zip
+Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.21.0-compute-kit.zip
 # 与随附 .sha256 文件里的哈希对比
 ```
 
@@ -44,8 +44,8 @@ Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.20.0-compute-kit.zip
 克隆仓库后直接运行根目录的 `voice_trace_compute.py`；主软件安装脚本生成的 `.venv/` 与 `models/` 可直接复用。
 
 ```bash
-git clone --branch v1.20.0 https://github.com/span1120/voice-trace.git
-# 国内：git clone --branch v1.20.0 https://gitee.com/span98/voice-trace.git
+git clone --branch v1.21.0 https://github.com/span1120/voice-trace.git
+# 国内：git clone --branch v1.21.0 https://gitee.com/span98/voice-trace.git
 cd voice-trace
 python voice_trace_compute.py info
 ```
@@ -61,7 +61,7 @@ python voice_trace_compute.py info
 
 ## 3. Windows 算力套件：双击即用
 
-解压 `VoiceTrace-v1.20.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
+解压 `VoiceTrace-v1.21.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -177,7 +177,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
 `GET /healthz` —— 无需鉴权，仅表示进程存活：
 
 ```json
-{"ok": true, "service": "voicetrace-compute-node", "version": "1.20.0"}
+{"ok": true, "service": "voicetrace-compute-node", "version": "1.21.0"}
 ```
 
 `GET /api/v1/compute/health` —— 需鉴权：
@@ -188,7 +188,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
   "service": "VoiceTrace Compute Node",
   "api_version": 1,
   "name": "声鉴 VoiceTrace",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "node_name": "E2E-Node",
   "device": "cuda",
   "gpu": "NVIDIA GeForce RTX 5060 Ti",
@@ -225,7 +225,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
 返回 `200`：
 
 ```json
-{"job_id": "f7dc279e7c9c", "status": "queued", "filename": "sample.mp4", "mode": "auto", "file_size": 737920, "node_name": "E2E-Node", "version": "1.20.0"}
+{"job_id": "f7dc279e7c9c", "status": "queued", "filename": "sample.mp4", "mode": "auto", "file_size": 737920, "node_name": "E2E-Node", "version": "1.21.0"}
 ```
 
 #### 查询：`GET /api/v1/compute/jobs/{job_id}`
@@ -236,7 +236,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
   "error": null,
   "events": [{"type": "progress", "ts": 1798287360.1, "pct": 12.0, "stage": "prepare", "label": "..."}],
   "filename": "sample.mp4", "mode": "auto", "file_size": 737920,
-  "node_name": "E2E-Node", "version": "1.20.0",
+  "node_name": "E2E-Node", "version": "1.21.0",
   "created_at": 1798287345.8, "started_at": 1798287346.0, "finished_at": 1798287366.4,
   "elapsed_seconds": 20.45,
   "artifact_names": ["spectrogram.png", "visual_contact.png", "av_sync.png"]
@@ -428,9 +428,9 @@ server {
 
 ---
 
-## 10. 验证记录（v1.18.0 算力节点工程验证，v1.19.0 / v1.20.0 延续；不是准确率声明）
+## 10. 验证记录（v1.18.0 算力节点工程验证，v1.19.0 / v1.21.0 延续；不是准确率声明）
 
-- 单元测试：新增 `tests/test_compute_node.py` 11 项，v1.18.0 全套 86 项通过；v1.19.0 增至 **87 项**通过（新增 `tests/test_evidence_clips.py` 的成员完整 detail / 精确 `time_ranges` 用例，无需 GPU/权重）；v1.20.0 未新增 Python 推理逻辑，全套仍为 **87 项**通过；覆盖 URL 校验、配置保存/掩码/环境变量锁定、结果 URL/ID 改写、节点鉴权、文件任务生命周期与产物白名单、空文件/失败任务、排队上限与运行中删除 409、同曲 API、`RemoteComputeClient` 真实 HTTP 交互。
+- 单元测试：新增 `tests/test_compute_node.py` 11 项，v1.18.0 全套 86 项通过；v1.19.0 增至 **87 项**通过；v1.20.0 纯前端仍为 87 项；v1.21.0 新增 `tests/test_technique_state.py`（4 项）与 `tests/test_speech_song.py`（4 项），全套 **95 项**通过（无需 GPU/权重）；覆盖 URL 校验、配置保存/掩码/环境变量锁定、结果 URL/ID 改写、节点鉴权、文件任务生命周期与产物白名单、空文件/失败任务、排队上限与运行中删除 409、同曲 API、`RemoteComputeClient` 真实 HTTP 交互，以及两项新旁证的合成分支与防误报闸门。
 - 真实节点（RTX 5060 Ti 16 GB，独立进程 `voice_trace_compute.py serve`，临时数据目录）+ 主软件（8765）远程模式：
   - 健康：`device=remote_api`、`compute_mode=remote`；节点 `ready=true`、已加载 `aasist4/audioset/spectra/wavlm_sv/ast_music`、显存约 5.2 GB、延迟约 5–30 ms。
   - 远程文件检测：样本 `42e8930fc1b0/source.mp4`（0.74 MB）远程耗时 20.45 s，结果 `P(AI)=75.42%` 与历史本机一致；`spectrogram.png`（533,658 B）、`audio`（MP3）、证据切片（MP4 385,176 B / MP3 48,584 B）均返回 200；4 组切片 URL 改写为本机任务；`compute.backend=remote` 且 `outputs_deleted_on_node=true`；节点任务目录已清空。
@@ -438,6 +438,6 @@ server {
   - 独立 CLI：`info`/`check` 正常；`analyze` 不启动 Web 完成同一 0.74 MB 样本（35.64 s），`P(AI)=75.42%`，工作目录生成 `result.json`、`spectrogram.png`、`visual_contact.png`、`av_sync.png` 与 `frames/`。
   - 前端：直接打开 `#/compute` 在远程模式下显示节点在线、指标与指南；测试后已恢复本机模式并清理临时设置与测试任务。
 
-> **v1.20.0 延续说明**：算力节点协议与 API 未改动，远程模式无需重配；全套 87 项单测通过。远程任务的证据切片仍由主软件按本地原文件按需生成（`rewrite_remote_result` 后打开任务自动重挂 `EVIDENCE_CLIPS_VERSION=3`），悬浮窗播放、同切片疑点/反证旁注、进度高亮与本地任务完全一致；v1.20 新增的「互动辨假」页面是纯前端静态知识与本地记录器，不依赖算力节点，也不会调用节点 API。
+> **v1.21.0 延续说明**：算力节点协议与 API 未改动，远程模式无需重配；全套 95 项单测通过。远程任务的证据切片仍由主软件按本地原文件按需生成（`rewrite_remote_result` 后打开任务自动重挂 `EVIDENCE_CLIPS_VERSION=3`），悬浮窗播放、同切片疑点/反证旁注、进度高亮与本地任务完全一致；v1.21 新增的「技巧—口颌状态」（`core/technique_state.py`）与「唱—说声学差异」（`core/speech_song.py`）随核心模块一起包含在算力套件中，远程文件检测会自动运行并返回对应 metrics/事件（远端运行），切片仍由主软件本地生成；v1.20「互动辨假」页面是纯前端静态知识与本地记录器，不依赖算力节点，也不会调用节点 API。
 >
 > 测试样本均为作者已授权的内部回归样本；不同电脑、显卡、驱动与文件长度下耗时不同，以上仅为工程验证。

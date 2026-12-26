@@ -1,4 +1,4 @@
-# 模型清单与许可说明（v1.20.0）
+# 模型清单与许可说明（v1.21.0）
 
 > 本文件是 `THIRD_PARTY_NOTICES.md` 的补充，面向使用者、二次开发者与商业授权评估。
 > 本文是工程整理，不构成法律意见；实际许可以各上游仓库页面、模型卡与随附 LICENSE 为准。
@@ -11,6 +11,7 @@
 - **v1.16 预备动作—协同发音不新增任何模型权重**：纯 numpy 复用 `av_sync.py` 已有的 MediaPipe 478 点口型/下颌/唇宽序列与 12 阶 LPC F1/F2、CREPE/音高、响度序列；仅增加 CPU 计算，不改变显存门槛与上游许可范围。
 - **v1.17 多声源旁证不新增任何模型权重**：`core/multivoice.py` 只用 numpy/scipy/librosa 做 STFT 残差谐波、YIN 基频、MFCC 与确定性 2-means 聚类，仅增加少量 CPU 计算，不改变显存门槛与上游许可范围。
 - **v1.20 互动辨假科普页不新增任何模型权重**：内容为纯前端知识库与本地浏览器记录器（`static/app.js` / `static/styles.css`），不运行新的模型推理、不改变综合概率、阈值与显存门槛。
+- **v1.21 技巧—口颌状态与唱—说声学差异不新增任何模型权重**：`core/technique_state.py` 复用 `av_sync.py` 已有的 MediaPipe 478 点口颌/面部 blendshape 与音高/响度/质心/浊音序列；`core/speech_song.py` 复用音频重采样与 numpy/scipy/librosa 特征（MFCC/谱质心/RMS/基频）；两项只增加 CPU 计算，不改变显存门槛、上游许可范围、综合概率与阈值。
 - **不要把权重、用户上传的音频/视频、检测记录提交到仓库或 Release 附件**。
 
 ## 1. 参与评分的模型
