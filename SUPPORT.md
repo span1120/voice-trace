@@ -7,7 +7,7 @@
 | 第一次用，不想看长文 | [`快速上手.txt`](快速上手.txt) |
 | 确认我的显卡/内存/磁盘能不能跑 | [`配置清单.md`](配置清单.md) |
 | 了解功能、界面、证据与实测 | [`README.md`](README.md) |
-| 部署给大众用的在线版 | [`deploy/README.md`](deploy/README.md) 与 [`.env.example`](.env.example) |
+| 未来在线版共建（当前不提供官方在线版） | [`deploy/README.md`](deploy/README.md) 与 [`.env.example`](.env.example)（仅作社区共建技术储备） |
 | 了解算法、公式、阈值与局限 | [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md) |
 | 模型许可、能否商用、怎么替换模型 | [`MODELS.md`](MODELS.md) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) |
 | 参与开发、提交 PR、发版流程 | [`CONTRIBUTING.md`](CONTRIBUTING.md) 与 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |

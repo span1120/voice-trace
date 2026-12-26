@@ -8,29 +8,30 @@
 
 **请一定上传原文件**：请上传**原始、无损伤、无二次转码 / 剪辑 / 特效**的音频或录屏（优先设备直接导出的原片，不要用微信 / 平台压缩转码版）。**视频 / 音频越长，可分析的窗口、声画同步片段与旁证越充分，证据链越完整。**
 
-## 本版更新（v1.10.2）
+## 本版更新（v1.10.3）
 
+- **在线网页版暂不提供**：作者暂无云服务器、域名备案与长期运维条件，因此不再把在线网页版列为当前可用安装方式；`deploy/`、Docker 和公开模式代码仅作为未来社区共建的技术储备保留。特别欢迎有云服务资源或后端/运维经验的朋友加入，一起完善并承担部署运维后再开放。
 - 新增作者背书与寄语、安装方式速览、共建邀请与免责声明（中英文 README）：明确**用 AI 假唱冒充真唱属于欺骗，是对认真热爱和从事音乐的人的劣币驱逐良币**；并补充实测背书：**一百多个 AI 假唱直播与真人真唱直播案例批量对照测试全部判断正确；仅 2 个真人案例在 60% 左右，其余真人均未超过 60%；已确认 AI 案例综合判别最高约 98%**（内部测试记录，非绝对保证）。
 - 全新品牌图标：网页顶栏、浏览器 favicon、桌面快捷方式与便携版启动器图标全部更新；原文件与时长提示已写入文档。
 - 检测算法、模型权重与评分阈值与 v1.10.0 相同（保留 v1.10 神态—歌声情绪一致性旁证、v1.9 歌曲跨源强一致证据下限）。
 
 ## 下载与安装
 
-- **源码下载**：本页底部自动提供 `Source code (zip)` / `Source code (tar.gz)`，即标签 `v1.10.2` 的完整源码；也可运行：
+- **源码下载**：本页底部自动提供 `Source code (zip)` / `Source code (tar.gz)`，即标签 `v1.10.3` 的完整源码；也可运行：
 
   ```bash
-  git clone --branch v1.10.2 https://github.com/span1120/voice-trace.git
+  git clone --branch v1.10.3 https://github.com/span1120/voice-trace.git
   ```
 
 - 国内镜像：<https://gitee.com/span98/voice-trace>
 - 解压后，Windows + NVIDIA 显卡用户双击 `一键安装并启动.bat`（自动装 Python、依赖、FFmpeg 与模型）；硬件门槛见 `配置清单.md`（仅音频显存 8 GB 起；视频全功能 12 GB 起、推荐 16 GB；内存 16 GB；约 25–30 GB 磁盘）。RTX 2060 8 GB 可跑音频检测，视频全功能不保证。
-- 绿色便携版：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（目录名沿用旧版以兼容快捷方式，内置引擎 1.10.2）。
-- 没有 NVIDIA 显卡的普通用户：使用运营者部署的在线网页版（见 `deploy/README.md`）。
+- 绿色便携版：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（目录名沿用旧版以兼容快捷方式，内置引擎 1.10.3）。
+- **在线网页版暂不提供**：作者目前没有云服务器、域名备案与长期运维条件，因此不把在线版列为当前可用方式；`deploy/` 仅作为未来社区朋友加入共建的技术储备保留。
 
 ## 校验
 
-- 本发行版附件提供 `VoiceTrace-v1.10.2-open-source.zip`（约 0.55 MB）与 `VoiceTrace-v1.10.2-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**。
-- PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.10.2-open-source.zip`（与 `.sha256` 文件内容对比）
+- 本发行版附件提供 `VoiceTrace-v1.10.3-open-source.zip`（约 0.55 MB）与 `VoiceTrace-v1.10.3-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**。
+- PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.10.3-open-source.zip`（与 `.sha256` 文件内容对比）
 - 也可解压后运行 `python -m unittest discover -s tests -v` 验证（14 项，无需 GPU 与权重）。
 
 ## 欢迎参与共建

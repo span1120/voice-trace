@@ -2,7 +2,7 @@
 
 <img src="static/assets/voicetrace-icon-192.png" width="112" align="right" alt="声鉴 VoiceTrace 应用图标">
 
-本地运行的「AI 假唱 / 合成语音」检测与可解释取证工具。把任意**带声音的文件**（音频、视频容器都行）拖进来，或直接对着麦克风说话，引擎会在本机 NVIDIA GPU 上用两套 2026 年 12 月的最新语音伪造检测旗舰模型 + 歌声专项模型 + **整曲 AI 音乐生成检测模型（AST-Music-60s）**独立打分，再叠加六维声学取证，给出 0–100% 的 AI 倾向概率、置信度，以及「为什么判 AI」的逐条证据、科学原理与局限。另集成多路独立取证：**人声修音（Auto-Tune / 音高校正）检测**（F0 轨迹 / 半音量化 / 平台 / 阶梯瞬跳 / 颤音缺失）、**视频画面逐帧 AI 生成检测**（Smaug + CommunityForensics + 人脸区域复核）、**声画跨模态一致性**（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，并检查音高—表情/口型耦合）、**人声生理约束筛查**（跨音区音色统一度、音高—力量/明亮度耦合、换气/气口）、**v1.7 发音/咬字动力学**（音节节奏、元音空间/共振峰过渡、辅音对比度）、**v1.7 录音环境/现场痕迹**（房间尾音、近讲爆破音、动态范围/底噪）、**v1.7 表情微动态**（眨眼规律性、上半脸参与度、上下半脸协同）、**v1.8 语气与共鸣动力学**（短时语气反差、短时共鸣位置跳变候选、高低音换声区音色/亮度锁定）与**v1.8 语气—表情匹配**（复合语气强度 vs 眉眼响应、语气反差 vs 表情幅度匹配）、**v1.10 神态—歌声情绪一致性**（持续笑意/紧绷与歌声低沉/明亮是否失配、控制张口度后的笑意—歌声动态同步）。当前可执行版本号：**1.10.2**（v1.10.2 更新作者寄语与免责声明、全新品牌图标、原文件上传建议；检测算法与评分同 v1.10.0，保留神态—歌声情绪一致性旁证与 v1.9 歌曲跨源强一致证据下限）。
+本地运行的「AI 假唱 / 合成语音」检测与可解释取证工具。把任意**带声音的文件**（音频、视频容器都行）拖进来，或直接对着麦克风说话，引擎会在本机 NVIDIA GPU 上用两套 2026 年 12 月的最新语音伪造检测旗舰模型 + 歌声专项模型 + **整曲 AI 音乐生成检测模型（AST-Music-60s）**独立打分，再叠加六维声学取证，给出 0–100% 的 AI 倾向概率、置信度，以及「为什么判 AI」的逐条证据、科学原理与局限。另集成多路独立取证：**人声修音（Auto-Tune / 音高校正）检测**（F0 轨迹 / 半音量化 / 平台 / 阶梯瞬跳 / 颤音缺失）、**视频画面逐帧 AI 生成检测**（Smaug + CommunityForensics + 人脸区域复核）、**声画跨模态一致性**（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，并检查音高—表情/口型耦合）、**人声生理约束筛查**（跨音区音色统一度、音高—力量/明亮度耦合、换气/气口）、**v1.7 发音/咬字动力学**（音节节奏、元音空间/共振峰过渡、辅音对比度）、**v1.7 录音环境/现场痕迹**（房间尾音、近讲爆破音、动态范围/底噪）、**v1.7 表情微动态**（眨眼规律性、上半脸参与度、上下半脸协同）、**v1.8 语气与共鸣动力学**（短时语气反差、短时共鸣位置跳变候选、高低音换声区音色/亮度锁定）与**v1.8 语气—表情匹配**（复合语气强度 vs 眉眼响应、语气反差 vs 表情幅度匹配）、**v1.10 神态—歌声情绪一致性**（持续笑意/紧绷与歌声低沉/明亮是否失配、控制张口度后的笑意—歌声动态同步）。当前可执行版本号：**1.10.3**（v1.10.3 更新作者寄语与免责声明、全新品牌图标、原文件上传建议，并明确**官方在线网页版暂不提供**、未来欢迎社区朋友加入共建；检测算法与评分同 v1.10.0，保留神态—歌声情绪一致性旁证与 v1.9 歌曲跨源强一致证据下限）。
 
 > 视频文件会同时分析**音轨**、**逐帧画面**与**声画一致性**：音轨回答「声音是否 AI 合成 / 是否修音 / 是否符合人声生理约束」，画面回答「画面是否 AI 生成」，声画一致性在检出稳定人脸时回答「是声音牵动表情与口型，还是表情只跟着音量表演」。v1.6 把声画评分扩充为五项（新增 15% 权重的「音高—表情/口型耦合」：高音时口型/眉眼是否协同，还是只跟随响度），并新增歌曲路径的**人声生理约束筛查**（MFCC 跨音区音色距离、音高—响度/质心相关、乐句间隙气口率）；生理约束只进入证据栏、不直接改分。顶层证据栏 8 条，保留「多模型同窗一致」「整曲 AI 音乐生成视角」等证据。声画一致性只在能稳定检出人脸时生效（歌词录屏/纯音频标「不适用」且不加减分），高置信时对综合分做上限 ±0.40 logit 的保守调整；不是唇语识别，也不构成换脸认定。所有结论都是统计性取证，不构成司法鉴定或行政处分的唯一依据。
 
@@ -10,7 +10,7 @@
 
 > **开源与社区入口**：[`LICENSE`](LICENSE)（MIT）· [`MODELS.md`](MODELS.md)（模型许可/商用边界）· [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`GOVERNANCE.md`](GOVERNANCE.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md) · [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · [`README_EN.md`](README_EN.md) · [`开源与发布指南.md`](开源与发布指南.md)。**任何人都可以 fork、修改、再分发与升级（MIT），无需 CLA；模型权重按上游许可单独下载，不在仓库中。**
 
-> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.10.2>，附源码 zip 与 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（`v1.10.2` 标签源码 <https://gitee.com/span98/voice-trace/tree/v1.10.2>）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.10.2 https://github.com/span1120/voice-trace.git`。
+> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.10.3>，附源码 zip 与 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（`v1.10.3` 标签源码 <https://gitee.com/span98/voice-trace/tree/v1.10.3>）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.10.3 https://github.com/span1120/voice-trace.git`。
 
 ---
 
@@ -32,8 +32,9 @@
 | --- | --- | --- |
 | Windows 10/11 + NVIDIA 显卡（想本地跑，数据不出电脑） | **一键安装版**：解压源码后双击 `一键安装并启动.bat`，自动装 Python / 依赖 / FFmpeg / 模型并创建桌面图标 | [见「一键安装并使用」](#一一键安装并使用普通用户先看这里) |
 | 不想装 Python / 依赖，想拷贝即用 | **绿色便携版**：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（约 12 GB，需要 NVIDIA 显卡） | [见「绿色便携版」](#绿色便携版拿到-声鉴voicetrace-v141-便携版-文件夹时用这个) |
-| 没有 NVIDIA 显卡 / 手机访问 | **在线网页版**：由运营者用云 GPU 服务器部署，访问者打开网页输入口令即可，无需安装 | [见「大众使用与在线部署」](#大众使用与在线部署) |
 | 只想自己从源码跑 / 二次开发 | 克隆仓库后按 `scripts/setup_windows.ps1` 或手动安装步骤执行 | [见「从零安装」](#从零安装新电脑--公开仓库) |
+
+> **关于在线网页版**：目前**不提供官方在线网页版**——作者没有云服务器、域名备案和长期运维的条件，因此暂不把在线版列为可用方式。`deploy/` 等部署代码保留给未来愿意加入的社区朋友共建；有朋友能一起完善并承担部署运维后，再另行公布入口。
 
 ### 免责声明（请在使用前阅读）
 
@@ -53,11 +54,11 @@
 
 它会全自动完成：检查显卡与磁盘 → 没装 Python 3.12 就自动安装 → 创建虚拟环境并装依赖 → 下载 FFmpeg → 下载约 6 GB 模型 → 在桌面创建「声鉴 VoiceTrace」快捷方式 → 启动服务并自动打开浏览器。首次约 10–40 分钟（取决于网速，中途关闭后重新双击会续传，不会重复下载已完成的部分），**不需要你装 Python、敲命令或手动下模型**。以后每次使用：双击桌面「声鉴 VoiceTrace」图标即可。
 
-前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑无法本地跑**，只能用别人部署好的在线网页版（部署方法见 `deploy/README.md`）。
+前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑目前无法运行本机完整版**；官方在线网页版暂不提供（作者暂无部署运营条件），未来有待社区朋友加入共建后再开放。
 
 ### 绿色便携版（拿到 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹时用这个）
 
-`dist\声鉴VoiceTrace-v1.4.1-便携版\` 是**双击 exe 即用的绿色便携版**（当前内置引擎 **1.10.2**；目录名沿用旧的 v1.4.1 以便原桌面快捷方式继续可用；约 **11.95 GB**，约 3.68 万个文件）：已内置独立 Python 3.12、PyTorch + CUDA 运行库、全部检测模型（AASIST4 / Spectra / AudioSet / WavLM / SOFIA / AST-Music-60s / Demucs / Smaug / CommunityForensics / MediaPipe）、FFmpeg 与 MediaPipe 库。**目标电脑不需要安装 Python、pip，也不需要联网下模型。**
+`dist\声鉴VoiceTrace-v1.4.1-便携版\` 是**双击 exe 即用的绿色便携版**（当前内置引擎 **1.10.3**；目录名沿用旧的 v1.4.1 以便原桌面快捷方式继续可用；约 **11.95 GB**，约 3.68 万个文件）：已内置独立 Python 3.12、PyTorch + CUDA 运行库、全部检测模型（AASIST4 / Spectra / AudioSet / WavLM / SOFIA / AST-Music-60s / Demucs / Smaug / CommunityForensics / MediaPipe）、FFmpeg 与 MediaPipe 库。**目标电脑不需要安装 Python、pip，也不需要联网下模型。**
 
 1. 把**整个文件夹**解压/复制到本地固定目录（建议 `D:\VoiceTrace-Portable`；不要放 `C:\Program Files`，也不要放网盘同步目录；不要只复制 exe）。
 2. 双击 **`声鉴VoiceTrace.exe`**：出现深色启动窗口 → 自动在后台启动本机引擎 → 显示「引擎已就绪 · 你的显卡型号」后自动打开 `http://127.0.0.1:8765/`。冷启动约 5–40 秒。
@@ -118,7 +119,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\setup_models.py
 ```
 
-> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑跑不动。面向大众的免安装方式是使用运营者部署好的**在线网页版**（同一套 FastAPI 服务 + 一台云 GPU 服务器）：访问者打开网页、输入访问口令后上传文件即可，无需安装任何东西。部署文件（Docker + Caddy 自动 HTTPS + 公开模式加固）和步骤见 `deploy/README.md`。
+> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑目前跑不动。**在线网页版暂不提供**——作者目前没有云服务器、域名备案与持续运维的条件，因此不把在线版作为当前可用方式；仓库里的 `deploy/` 仅作为未来社区共建的技术储备，欢迎有条件的社区朋友加入一起完善在线版后再开放。
 
 ### 许可与开源（任何人都可以优化升级）
 
@@ -129,16 +130,15 @@ py -3.12 -m venv .venv
 - **参与贡献**：Bug 用 Issue 模板；新维度先讨论科学依据与许可；流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)、[`SECURITY.md`](SECURITY.md)、[`SUPPORT.md`](SUPPORT.md)、[`ROADMAP.md`](ROADMAP.md)；变更记录见 [`CHANGELOG.md`](CHANGELOG.md)；英文概览见 [`README_EN.md`](README_EN.md)；引用信息见 [`CITATION.cff`](CITATION.cff)。
 - **发布到 GitHub/Gitee（没有账号也能照着做）**：见 [`开源与发布指南.md`](开源与发布指南.md) —— 含注册、建空仓库、推送、打 tag、Release 文案、开源后检查清单与大众上线路线。
 
-### 大众使用与在线部署
+### 使用方式与当前边界
 
 | 方式 | 适合谁 | 前提 | 说明 |
 | --- | --- | --- | --- |
 | Windows 本机版（自己一键部署） | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 25–30 GB 磁盘 | 免费、数据不出本机；**双击 `一键安装并启动.bat`** 自动装好 Python/依赖/FFmpeg/模型、创建桌面快捷方式并打开浏览器；之后双击桌面图标即可；详见 `配置清单.md` |
 | Windows 绿色便携版（解压双击 exe 即用） | 不想装 Python/不想等下载、要拷给别人的用户 | 同上显卡/内存要求；**约 12 GB 磁盘**存放便携文件夹，无需联网安装 | `dist\声鉴VoiceTrace-v1.4.1-便携版\`：内置独立 Python 3.12 + CUDA 依赖 + 模型 + FFmpeg，**双击 `声鉴VoiceTrace.exe`** 自动启动引擎并打开浏览器；启动窗口可「打开检测台 / 停止并退出 / 查看日志」；完整解压后使用，分享时压缩整个文件夹 |
-| 在线网页版（运营者一键部署，大众打开即用） | **普通大众：不装环境、不买显卡，打开网页输入口令即可** | 一台带 GPU 的云服务器（建议显存 ≥16 GB、Ubuntu 22.04/24.04 + NVIDIA 驱动、50 GB 磁盘）+ 域名 + 开放 80/443 | 已实现 `VOICETRACE_PUBLIC=1` 公开模式（访问口令、按 IP 每小时次数限制、排队上限、上传大小与时长限制、24 小时自动清理、隐藏全站历史与删除）与 `Dockerfile` / `docker-compose.yml` + Caddy 自动 HTTPS；在服务器上运行 `sudo bash deploy/start_server.sh` 一键部署，详见 `deploy/README.md` |
 | 轻量/商用版 | 需要大规模开放或商业运营 | 替换非商用模型或取得授权 + 正式运维 | 当前权重为 CC BY-NC 4.0 / 研究许可，不能直接商用 |
 
-**两种「一键」的区别**：`一键安装并启动.bat` 是给**有 NVIDIA 显卡的用户在自己电脑上**用的，全程双击、不碰命令行；`deploy/start_server.sh` 是给**买一台云 GPU 服务器并希望开放给大众访问的运营者**用的（仍需云服务器账号、费用、域名，中国大陆服务器通常还需 ICP 备案，且需要 SSH 登录执行一条命令）。没有显卡的普通用户自己家电脑装不了完整引擎，这是模型推理的硬件限制，只能访问运营者部署好的在线版。公开部署同样受模型非商业许可约束。
+**关于在线网页版（暂不提供）**：作者目前没有云 GPU、域名备案与长期运维的条件，因此项目**暂不提供官方在线网页版**，也不把它列为当前可用的安装方式。仓库中的 `Dockerfile`、`docker-compose.yml`、`.env.example` 与 `deploy/` 仅作为未来社区共建的技术储备保留；如果你有云服务资源或后端/运维经验，愿意一起完善面向大众的在线版，欢迎通过 Issue 联系，待条件成熟后再正式开放。公开部署同样受模型非商业许可约束。
 
 ---
 
@@ -434,16 +434,16 @@ new-chat/
 ├─ 启动声鉴.bat                 # 已安装后：一键启动并打开浏览器
 ├─ 安装声鉴.bat                 # 只安装/修复环境与模型（不启动）
 ├─ 停止声鉴.bat                 # 停止本机 8765 端口服务
-├─ Dockerfile                   # 在线网页版镜像（Linux + NVIDIA GPU）
-├─ docker-compose.yml           # voicetrace + Caddy 自动 HTTPS 一键编排
-├─ .env.example                 # 公开部署环境变量样例
-├─ deploy/                      # 云 GPU 一键部署脚本、Caddyfile 与部署说明
+├─ Dockerfile                   # 未来在线版共建用镜像（当前不提供官方在线服务）
+├─ docker-compose.yml           # 未来在线版共建用编排（voicetrace + Caddy）
+├─ .env.example                 # 未来在线版/公开部署环境变量样例
+├─ deploy/                      # 未来在线版共建用部署脚本、Caddyfile 与说明（当前非官方服务）
 ├─ LICENSE                      # 代码 MIT 许可
 ├─ THIRD_PARTY_NOTICES.md       # 第三方模型/组件许可与限制
 ├─ CONTRIBUTING.md              # 贡献指南
 ├─ README.md                    # 本文件
 ├─ 配置清单.md                   # 最低/推荐配置、8GB 2060 专项结论、装机自检
-├─ 开源与发布指南.md             # 无账号如何发布到 GitHub/Gitee、大众在线版路线
+├─ 开源与发布指南.md             # 无账号如何发布到 GitHub/Gitee（含未来在线版共建说明）
 ├─ TECHNICAL_REPORT.md          # 技术白皮书（方法、公式、阈值、实测、局限）
 ├─ requirements.txt             # Python 依赖版本
 ├─ app.py                       # FastAPI：任务队列、上传/进度/结果/报告/麦克风 WebSocket
@@ -480,7 +480,7 @@ new-chat/
 | `scripts\portable_launcher.cs` | 便携版启动器源码（C# WinForms：启动内置 Uvicorn、轮询 `/api/health`、自动开浏览器、停止并退出、查看日志） |
 | `scripts\make_portable_icon.py` | 生成便携版 `portable_icon.ico` 图标 |
 | `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut` |
-| `deploy\start_server.sh` | Linux 云 GPU 服务器一键部署（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS），见 `deploy/README.md` |
+| `deploy\start_server.sh` | 未来在线版共建用：Linux 云 GPU 服务器部署脚本（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS）；**当前不提供官方在线服务** |
 | `scripts\setup_models.py` | 幂等下载全部模型（支持 `--check` 只检查；`fast_download.py` 负责 HF 镜像分段下载） |
 | `scripts\smoke_models.py` | 各模型加载 / 前向冒烟 |
 | `scripts\run_pipeline_test.py` | 命令行直接跑完整流水线（不经过 Web 服务） |

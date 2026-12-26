@@ -2,7 +2,7 @@
 
 > **English overview.** Full feature details, evidence explanations, UI guide and deployment notes are currently written in Chinese in [`README.md`](README.md) and [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md). This page gives international users and contributors the essentials.
 
-> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.2: <https://github.com/span1120/voice-trace/releases/tag/v1.10.2> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.2 https://github.com/span1120/voice-trace.git`
+> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.3: <https://github.com/span1120/voice-trace/releases/tag/v1.10.3> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.3 https://github.com/span1120/voice-trace.git`
 
 VoiceTrace is a **local-first, explainable forensics tool for AI-generated singing / speech, pitch correction (Auto-Tune), AI-generated video frames, and audio–visual consistency**. Drop in **any file with an audio track** (audio or video container), or speak into the microphone: the engine runs state-of-the-art open speech-deepfake detectors (AASIST4, Spectra-AASIST3), a singing-specialist model (SOFIA), and an AI-music-generation model (AST-Music-60s), then combines them with acoustic, physiological, articulation, prosody, visual and lip-sync evidence. It outputs a calibrated AI-likelihood score, confidence, and **itemized reasons, formulas and limitations** instead of a single opaque number.
 
@@ -30,7 +30,7 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 - Only upload content you have the right to process; do not upload private material, unauthorized copyrighted content or use the tool for illegal purposes.
 - Code is MIT-licensed; model weights follow their upstream licenses (some are non-commercial/research only). See [`MODELS.md`](MODELS.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-## Highlights (v1.10.2)
+## Highlights (v1.10.3)
 
 - **Any audio/video input** decoded by FFmpeg: WAV, MP3, FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, WEBM, AVI, etc.
 - **Speech & singing routes** with automatic routing; singing uses Demucs vocal separation and dual-view (mix vs. vocals) cross-forensics.
@@ -43,7 +43,7 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 - **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology, articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match, expression–vocal affect congruence.
 - **Roadmap vision — reference audio library & comparative listening (V2–V3)**: see [`ROADMAP.md`](ROADMAP.md) for the planned authorized large-scale corpus, fingerprint/embedding retrieval, DTW alignment, side-by-side A/B listening of original vs. uploaded vs. AI cover, and data/licensing boundaries.
 - **Web UI, live microphone, printed HTML report, JSON export**, plus a plain-language listening/watching guide page.
-- **Public deployment mode**: access code, per-IP rate limits, queue cap, upload size/duration caps, automatic retention cleanup; Docker Compose + Caddy HTTPS.
+- **Future online edition (community co-build; not offered yet)**: deployment scaffolding (`deploy/`, Docker Compose + Caddy, public-mode code) is kept in the repo for future contributors, but the author currently has no resources to host an official online service. Friends with cloud/operations capacity are welcome to help build it.
 
 ## Quick start
 
@@ -70,20 +70,13 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 
 Open <http://127.0.0.1:8765>. Models and `.venv` are not committed; they are downloaded locally.
 
-### C. Public web instance for everyone (operator-deployed)
+### C. Online web version — not offered yet (open for community co-build)
 
-For users **without a GPU** or on phones, an operator can deploy the same service with public mode:
-
-```bash
-cp .env.example .env    # edit DOMAIN, access code, limits
-sudo bash deploy/start_server.sh
-```
-
-See [`deploy/README.md`](deploy/README.md). Public deployment has a GPU server cost and, in mainland China, typically ICP filing; it is still bound by model non-commercial licenses.
+**There is currently no official online web version.** The author does not have the cloud GPU, domain/ICP filing and long-term operations resources needed to run a public service, so the online edition is not listed as an available option. The deployment scaffolding (`Dockerfile`, `docker-compose.yml`, `.env.example`, `deploy/`) is retained in the repository for future community contributors. If you have cloud resources or backend/ops experience and would like to help build the public-interest online edition, please open an Issue to get involved; it will only be announced after it is ready. Any public deployment remains bound by the models' non-commercial licenses.
 
 ## Privacy and local-first design
 
-All uploads, extracted audio, reports and logs stay in `data/jobs/` on your machine. The local mode binds `127.0.0.1` and does not upload media to any cloud. Public mode cleans tasks after the configured retention window (default 24 h) and hides global history.
+All uploads, extracted audio, reports and logs stay in `data/jobs/` on your machine. The local mode binds `127.0.0.1` and does not upload media to any cloud. The repo includes a public-mode code path for future community operators (retention cleanup and hidden global history), but no official online instance is currently operated.
 
 ## Licensing — read before commercial use
 
@@ -116,7 +109,7 @@ Anyone can **fork, modify, redistribute and publish improved versions under MIT*
 | [`快速上手.txt`](快速上手.txt) | One-page quick start for non-technical users |
 | [`配置清单.md`](配置清单.md) | Minimum/recommended hardware & preflight checklist |
 | [`MODELS.md`](MODELS.md) | Model inventory, licenses, download verification, commercial replacement |
-| [`deploy/README.md`](deploy/README.md) | Public deployment with Docker + Caddy |
+| [`deploy/README.md`](deploy/README.md) | Future online co-build deployment notes (not an official service) |
 | [`开源与发布指南.md`](开源与发布指南.md) | Publishing without an account, release checklist, community setup |
 
 ## Citation
