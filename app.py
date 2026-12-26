@@ -28,7 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from core.audio_io import find_ffmpeg, run_cmd, write_wav
+from core.audio_io import decode_audio, find_ffmpeg, probe_media, run_cmd, write_wav
 from core.evidence_clips import EVIDENCE_CLIPS_VERSION, attach_evidence_clips, find_source_file
 from core.config import (
     ACCESS_CODE,
@@ -58,6 +58,12 @@ from core.config import (
 )
 from core.models import ModelManager, calibrate_p_fake, sigmoid
 from core.pipeline import finalize_quick_from_array, process_file, _run_speech_models
+from core.same_song import (
+    SAME_SONG_VERSION,
+    SameSongError,
+    compare_takes,
+    MAX_COMPARE_SECONDS as SAME_SONG_MAX_SECONDS,
+)
 from core.config import AASIST4_THRESHOLD, AASIST4_T, SPECTRA_THRESHOLD, SPECTRA_T
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -69,6 +75,14 @@ JOB_STATE: dict[str, dict[str, Any]] = {}
 JOB_EVENTS: dict[str, list[dict[str, Any]]] = {}
 WS_CONNS: dict[str, set[WebSocket]] = {}
 MIC_CONNS: set[WebSocket] = set()
+SAME_SONG_DIR: Path = DATA_DIR / "same_song"
+SAME_STATE: dict[str, dict[str, Any]] = {}
+SAME_EVENTS: dict[str, list[dict[str, Any]]] = {}
+SAME_LOCK = threading.Lock()
+# 同曲鉴定只取每条音轨前 4 分钟（另加少量余量供解码/淡入淡出），避免长录屏 Demucs 耗时过久
+SAME_TRIM_SECONDS = float(SAME_SONG_MAX_SECONDS) + 5.0
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts", ".3gp", ".mpg", ".mpeg"}
+BROWSER_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".m4v"}
 ALLOWED_EXT = {
     ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".amr", ".ape",
     ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".ts", ".flv", ".3gp", ".wmv", ".mpeg", ".mpg",
@@ -133,8 +147,14 @@ def _rate_record(ip: str) -> None:
         _RATE_HITS.setdefault(ip, []).append(time.time())
 
 
+def _active_same_count() -> int:
+    return sum(1 for s in SAME_STATE.values() if s.get("status") in ("queued", "running"))
+
+
 def _active_job_count() -> int:
-    return sum(1 for s in JOB_STATE.values() if s.get("status") in ("queued", "running"))
+    # 单文件检测与同曲鉴定共用同一 GPU 串行队列与排队上限
+    return (sum(1 for s in JOB_STATE.values() if s.get("status") in ("queued", "running"))
+            + _active_same_count())
 
 
 def _cleanup_expired_jobs() -> int:
@@ -144,28 +164,34 @@ def _cleanup_expired_jobs() -> int:
     cutoff = time.time() - RETENTION_HOURS * 3600
     removed = 0
     active = {jid for jid, s in JOB_STATE.items() if s.get("status") in ("queued", "running")}
-    try:
-        entries = list(JOBS_DIR.iterdir())
-    except OSError:
-        return 0
-    for p in entries:
-        if not p.is_dir() or p.name in active or not re.fullmatch(r"[a-f0-9]{6,20}", p.name):
-            continue
+    active |= {sid for sid, s in SAME_STATE.items() if s.get("status") in ("queued", "running")}
+    for base, state_map, events_map in (
+        (JOBS_DIR, JOB_STATE, JOB_EVENTS),
+        (SAME_SONG_DIR, SAME_STATE, SAME_EVENTS),
+    ):
         try:
-            mtime = p.stat().st_mtime
-            if mtime < cutoff:
-                shutil.rmtree(p, ignore_errors=True)
-                JOB_STATE.pop(p.name, None)
-                JOB_EVENTS.pop(p.name, None)
-                removed += 1
+            entries = list(base.iterdir())
         except OSError:
             continue
+        for p in entries:
+            if not p.is_dir() or p.name in active or not re.fullmatch(r"[a-f0-9]{6,20}", p.name):
+                continue
+            try:
+                mtime = p.stat().st_mtime
+                if mtime < cutoff:
+                    shutil.rmtree(p, ignore_errors=True)
+                    state_map.pop(p.name, None)
+                    events_map.pop(p.name, None)
+                    removed += 1
+            except OSError:
+                continue
     # 清理内存中已完成且超过保留期的任务状态（结果仍从磁盘按需读取）
-    for jid in list(JOB_STATE.keys()):
-        s = JOB_STATE[jid]
-        if s.get("status") in ("done", "error") and (s.get("finished_at") or s.get("created_at") or 0) < cutoff:
-            JOB_STATE.pop(jid, None)
-            JOB_EVENTS.pop(jid, None)
+    for state_map, events_map in ((JOB_STATE, JOB_EVENTS), (SAME_STATE, SAME_EVENTS)):
+        for jid in list(state_map.keys()):
+            s = state_map[jid]
+            if s.get("status") in ("done", "error") and (s.get("finished_at") or s.get("created_at") or 0) < cutoff:
+                state_map.pop(jid, None)
+                events_map.pop(jid, None)
     return removed
 
 
@@ -184,6 +210,7 @@ async def lifespan(app: FastAPI):
     global MAIN_LOOP
     MAIN_LOOP = asyncio.get_running_loop()
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    SAME_SONG_DIR.mkdir(parents=True, exist_ok=True)
     DEMOS_DIR.mkdir(parents=True, exist_ok=True)
     # 后台加载权重，缩短首个任务等待时间
     def _warm():
@@ -386,6 +413,250 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
         _emit_threadsafe(job_id, {"type": "error", "message": state["error"]})
 
 
+def _same_event(same_id: str, event: dict[str, Any]) -> None:
+    ev = dict(event)
+    ev.setdefault("ts", time.time())
+    with SAME_LOCK:
+        SAME_EVENTS.setdefault(same_id, []).append(ev)
+
+
+def _same_relay(same_id: str, which: str, p0: int, p1: int):
+    """把 separate_vocals 内部的 17–38% 进度重映射到 A/B 各自的区间。"""
+    def relay(ev: dict[str, Any]) -> None:
+        if not isinstance(ev, dict) or ev.get("type") != "progress":
+            return
+        try:
+            raw = float(ev.get("pct") or 17.0)
+        except Exception:
+            raw = 17.0
+        frac = (raw - 17.0) / 21.0
+        frac = max(0.0, min(1.0, frac))
+        pct = int(round(p0 + frac * (p1 - p0)))
+        label = str(ev.get("label") or "人声分离中…")
+        label = label.replace("Demucs 加载 htdemucs 并分离人声…", "Demucs 加载模型并分离人声…")
+        label = label.replace("，进入多模型推理", "")
+        _same_event(same_id, {"type": "progress", "stage": f"separate_{which}", "pct": pct,
+                              "label": f"{which.upper()} 段：{label}"})
+    return relay
+
+
+def _trim_media_for_same(src: Path, dst: Path, max_seconds: float) -> Path | None:
+    """为同曲鉴定截取前 max_seconds 秒并统一为 44.1 kHz 双声道 WAV；失败返回 None。"""
+    try:
+        ff = find_ffmpeg()
+        cmd = [ff, "-y", "-v", "error", "-nostdin", "-i", str(src), "-t", f"{max_seconds:.1f}",
+               "-vn", "-sn", "-dn", "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dst)]
+        proc = run_cmd(cmd, timeout=600)
+        if proc.returncode == 0 and dst.exists() and dst.stat().st_size > 2000:
+            return dst
+    except Exception as e:  # noqa: BLE001
+        log.warning("trim for same-song failed: %s", e)
+    try:
+        if dst.exists():
+            dst.unlink()
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_same_playback(dest_dir: Path, src: Path, max_seconds: float) -> Path:
+    """生成前 max_seconds 秒的 mp3 供浏览器播放/定位；失败返回原始源文件。"""
+    out = dest_dir / "playback.mp3"
+    if out.exists() and out.stat().st_size > 1000:
+        return out
+    try:
+        ff = find_ffmpeg()
+        cmd = [ff, "-y", "-v", "error", "-nostdin", "-i", str(src), "-t", f"{max_seconds:.1f}",
+               "-vn", "-sn", "-dn", "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "4", str(out)]
+        proc = run_cmd(cmd, timeout=600)
+        if proc.returncode == 0 and out.exists() and out.stat().st_size > 1000:
+            return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("same-song playback transcode failed: %s", e)
+    try:
+        if out.exists():
+            out.unlink()
+    except Exception:
+        pass
+    return src
+
+
+def _same_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1024 * 1024 * 4)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def _same_media_entry(info: dict[str, Any], filename: str, size: int, sha: str, stored_ext: str) -> dict[str, Any]:
+    is_video = bool(info.get("has_video") or info.get("is_video"))
+    ext = (stored_ext or Path(filename).suffix or "").lower()
+    vcodec = str(info.get("video_codec") or "").lower()
+    # 浏览器原生 <video> 只对常见封装 + 开放/通用编码稳妥；HEVC 等编码退回 mp3 试听，
+    # 避免「原视频直接播放」在小众编码上黑屏且没有声音。
+    browser_video = bool(is_video and ext in BROWSER_VIDEO_EXTS and vcodec in {"h264", "vp8", "vp9", "av1"})
+    try:
+        dur = float(info.get("duration") or 0.0)
+    except Exception:
+        dur = 0.0
+    return {
+        "filename": filename,
+        "size_bytes": int(size),
+        "sha256": sha,
+        "duration": round(dur, 2),
+        "is_video": is_video,
+        "browser_video": browser_video,
+        "width": info.get("width"),
+        "height": info.get("height"),
+        "audio_codec": info.get("audio_codec"),
+        "video_codec": info.get("video_codec"),
+    }
+
+
+def _same_song_thread(same_id: str) -> None:
+    workdir = SAME_SONG_DIR / same_id
+    state = SAME_STATE[same_id]
+    try:
+        with _JOB_SLOT:
+            state["status"] = "running"
+            state["started_at"] = time.time()
+            conditions = state.get("conditions") or {}
+            src_a = Path(state["source_a"])
+            src_b = Path(state["source_b"])
+            _same_event(same_id, {"type": "progress", "stage": "prepare", "pct": 4, "label": "读取两段文件信息，确认音轨与时长…"})
+            info_a = probe_media(src_a)
+            info_b = probe_media(src_b)
+            if not info_a.get("audio_codec") and not info_a.get("duration"):
+                raise RuntimeError("A 段文件没有检测到可解码的音轨")
+            if not info_b.get("audio_codec") and not info_b.get("duration"):
+                raise RuntimeError("B 段文件没有检测到可解码的音轨")
+            files = {
+                "a": _same_media_entry(info_a, state["filename_a"], state["file_size_a"], state["sha256_a"], state["ext_a"]),
+                "b": _same_media_entry(info_b, state["filename_b"], state["file_size_b"], state["sha256_b"], state["ext_b"]),
+            }
+            _same_event(same_id, {"type": "progress", "stage": "prepare", "pct": 8, "label": "文件信息已确认，开始准备比较…"})
+            sha_a, sha_b = state["sha256_a"], state["sha256_b"]
+            duplicate_bytes = bool(sha_a and sha_a == sha_b)
+
+            stems = {
+                "a": {"used": "pending", "error": None},
+                "b": {"used": "pending", "error": None},
+            }
+            if duplicate_bytes:
+                _same_event(same_id, {"type": "progress", "stage": "compare", "pct": 35,
+                                      "label": "检测到两段文件 SHA-256 完全一致，跳过人声分离…"})
+                trim_a = _trim_media_for_same(src_a, workdir / "a" / "trim.wav", SAME_TRIM_SECONDS)
+                trim_b = _trim_media_for_same(src_b, workdir / "b" / "trim.wav", SAME_TRIM_SECONDS)
+                xa = decode_audio(trim_a or src_a, sr=SR, channels=1, max_duration=float(SAME_SONG_MAX_SECONDS))
+                xb = decode_audio(trim_b or src_b, sr=SR, channels=1, max_duration=float(SAME_SONG_MAX_SECONDS))
+                stems = {"a": {"used": "skipped_duplicate_file", "error": None}, "b": {"used": "skipped_duplicate_file", "error": None}}
+            else:
+                xa = xb = None
+                for which, src, p0, p1 in (("a", src_a, 10, 35), ("b", src_b, 36, 62)):
+                    _same_event(same_id, {"type": "progress", "stage": f"separate_{which}", "pct": p0,
+                                          "label": f"{which.upper()} 段：准备分离人声（Demucs）…"})
+                    trim = _trim_media_for_same(src, workdir / which / "trim.wav", SAME_TRIM_SECONDS)
+                    sep_input = trim or src
+                    # 先解码混音：既作人声分离失败时的回退，也用来判断分离结果是否「近乎静音」
+                    mix_x = decode_audio(sep_input, sr=SR, channels=1, max_duration=float(SAME_SONG_MAX_SECONDS))
+                    mix_rms = float(np.sqrt(np.mean(mix_x.astype(np.float64) ** 2) + 1e-12))
+                    try:
+                        from core.singing import separate_vocals
+                        sep = separate_vocals(sep_input, workdir / which, emit=_same_relay(same_id, which, p0, p1), pct0=p0, pct1=p1)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("same-song separate %s failed: %s", which, e)
+                        sep = {"available": False, "error": f"{type(e).__name__}: {e}"}
+                    if sep.get("available") and sep.get("vocals16k") is not None:
+                        x = np.asarray(sep["vocals16k"][: int(SAME_SONG_MAX_SECONDS * SR)], dtype=np.float32)
+                        v_rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2) + 1e-12))
+                        if v_rms < max(0.0015, 0.02 * mix_rms):
+                            # Demucs 对纯音乐/纯器乐或某些合成音会把「人声」判成近乎静音，
+                            # 这种输出没法做音高/音色比对，必须退回混音并标注弱旁证。
+                            sep = {"available": False, "error": f"分离出的人声过弱（人声 RMS {v_rms:.4f}，混音 RMS {mix_rms:.4f}）"}
+                        else:
+                            stems[which] = {"used": "demucs_vocals", "error": None}
+                            if which == "a":
+                                xa = x
+                            else:
+                                xb = x
+                    if not (sep.get("available") and sep.get("vocals16k") is not None):
+                        err = str(sep.get("error") or "未知错误")
+                        stems[which] = {"used": "mix_fallback", "error": err}
+                        _same_event(same_id, {"type": "progress", "stage": f"separate_{which}", "pct": p1,
+                                              "label": f"{which.upper()} 段人声分离不可用，退回原始混音比较（伴奏重合会抬高一致度）"})
+                        if which == "a":
+                            xa = mix_x
+                        else:
+                            xb = mix_x
+                    _same_event(same_id, {"type": "progress", "stage": f"separate_{which}", "pct": p1,
+                                          "label": f"{which.upper()} 段人声准备完成"})
+                if xa is None or xb is None:
+                    raise RuntimeError("未能获得可比较的音频（解码或人声分离失败）")
+
+            _same_event(same_id, {"type": "progress", "stage": "compare", "pct": 68,
+                                  "label": "对齐两段旋律，逐帧比较音高、节奏、音色、动态与波形…"})
+            result = compare_takes(
+                xa, xb, SR,
+                file_sha256_a=sha_a, file_sha256_b=sha_b,
+                max_seconds=float(SAME_SONG_MAX_SECONDS),
+                conditions=conditions,
+            )
+            stem_fallback = any(v.get("used") == "mix_fallback" for v in stems.values())
+            if stem_fallback:
+                caveat = " 注意：本次至少有一段人声分离失败，退回原始混音比较，相同伴奏/混音可能抬高一致度，只能作弱旁证。"
+                result["verdict"]["detail"] = str(result["verdict"].get("detail") or "") + caveat
+                result["limitations"].insert(0, "本次至少一段未能分离人声，退回原始混音比较：相同伴奏、修音与混音会抬高一致度，本结果只能作弱旁证。")
+                if isinstance(result.get("limits"), dict):
+                    result["limits"]["stem_fallback"] = True
+
+            _same_event(same_id, {"type": "progress", "stage": "playback", "pct": 88, "label": "生成 A/B 两段试听音频…"})
+            try:
+                _ensure_same_playback(workdir / "a", src_a, SAME_TRIM_SECONDS)
+                _ensure_same_playback(workdir / "b", src_b, SAME_TRIM_SECONDS)
+            except Exception as e:  # noqa: BLE001
+                log.warning("same-song playback failed: %s", e)
+
+            result["id"] = same_id
+            result["created_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+            result["created_ts"] = state["created_at"]
+            result["files"] = files
+            result["stems"] = stems
+            result["compare_seconds_limit"] = float(SAME_SONG_MAX_SECONDS)
+            tmp = workdir / "result.json.tmp"
+            tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, workdir / "result.json")
+            state["status"] = "done"
+            state["result"] = result
+            state["finished_at"] = time.time()
+            _same_event(same_id, {"type": "result", "pct": 100, "label": "同曲鉴定完成", "result": result})
+    except SameSongError as e:
+        log.warning("same-song %s rejected: %s", same_id, e)
+        state["status"] = "error"
+        state["error"] = str(e)
+        state["finished_at"] = time.time()
+        _same_event(same_id, {"type": "error", "message": str(e)})
+    except Exception as e:  # noqa: BLE001
+        log.exception("same-song %s failed", same_id)
+        state["status"] = "error"
+        state["error"] = f"{type(e).__name__}: {e}"
+        state["finished_at"] = time.time()
+        _same_event(same_id, {"type": "error", "message": state["error"]})
+
+
+def _load_same_from_disk(same_id: str) -> dict[str, Any] | None:
+    p = SAME_SONG_DIR / same_id / "result.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def _load_result_from_disk(job_id: str) -> dict[str, Any] | None:
     p = JOBS_DIR / job_id / "result.json"
     if not p.exists():
@@ -545,6 +816,7 @@ def health():
         "ready": bool(st["files_ready"].get("aasist4") and st["files_ready"].get("spectra")),
         "vision": _vision_status(),
         "av_sync": _av_status(),
+        "same_song": {"available": True, "version": SAME_SONG_VERSION, "max_seconds": float(SAME_SONG_MAX_SECONDS)},
         "model_cards": MODEL_CARDS,
         "server_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
     }
@@ -773,6 +1045,204 @@ def job_evidence_clip(
     if download:
         headers["Content-Disposition"] = f'attachment; filename="{fname}"'
     return FileResponse(str(path), media_type=media, headers=headers)
+
+
+# --------------------------------------------------------------------------- #
+# 同曲鉴定：上传两段同一首歌的不同时期录音/录屏，比较「模板级复现」程度
+# --------------------------------------------------------------------------- #
+SAME_CONDITION_KEYS = {"same_device", "same_environment", "same_processing", "body_state_changed", "emotion_changed", "long_gap"}
+
+
+def _parse_same_conditions(raw: str) -> dict[str, bool]:
+    if not raw or not raw.strip():
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        raise HTTPException(400, "conditions 不是合法的 JSON")
+    if not isinstance(obj, dict):
+        raise HTTPException(400, "conditions 必须是 JSON 对象")
+    out: dict[str, bool] = {}
+    for k, v in obj.items():
+        if k not in SAME_CONDITION_KEYS or v is None:
+            continue
+        if not isinstance(v, bool):
+            raise HTTPException(400, f"conditions.{k} 只能是 true / false")
+        out[k] = v
+    return out
+
+
+@app.post("/api/same-song")
+async def create_same_song(
+    request: Request,
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    conditions: str = Form(""),
+):
+    if MAX_QUEUE > 0 and _active_job_count() >= MAX_QUEUE:
+        raise HTTPException(503, f"当前排队任务已满（最多 {MAX_QUEUE} 个），请稍后再试")
+    ip = _client_ip(request)
+    wait_s = _rate_retry_after(ip)
+    if wait_s > 0:
+        mins = max(1, (wait_s + 59) // 60)
+        raise HTTPException(429, f"本小时体验次数已用完（每小时 {RATE_PER_HOUR} 次），请约 {mins} 分钟后再试")
+    cond_dict = _parse_same_conditions(conditions or "")
+
+    same_id = uuid.uuid4().hex[:12]
+    workdir = SAME_SONG_DIR / same_id
+    (workdir / "a").mkdir(parents=True, exist_ok=True)
+    (workdir / "b").mkdir(parents=True, exist_ok=True)
+
+    def _prep(upload: UploadFile, which: str) -> tuple[str, str, Path, str]:
+        filename = upload.filename or f"upload_{which}.bin"
+        ext = Path(filename).suffix.lower()
+        stored_ext = ext if re.fullmatch(r"\.[a-z0-9]{1,6}", ext) else ".bin"
+        safe_name = re.sub(r"[^\w\u4e00-\u9fff.\-]+", "_", Path(filename).name)[-80:] or f"upload_{which}.bin"
+        dest = workdir / which / ("source" + stored_ext)
+        return filename, safe_name, dest, stored_ext
+
+    _, name_a, dest_a, ext_a = _prep(file_a, "a")
+    _, name_b, dest_b, ext_b = _prep(file_b, "b")
+
+    async def _save(upload: UploadFile, dest: Path) -> tuple[int, str]:
+        total = 0
+        h = hashlib.sha256()
+        with open(dest, "wb") as f:
+            while True:
+                chunk = await upload.read(1024 * 1024 * 2)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, f"单个文件超过 {MAX_UPLOAD_MB} MB 上限")
+                h.update(chunk)
+                f.write(chunk)
+        return total, h.hexdigest()
+
+    try:
+        size_a, sha_a = await _save(file_a, dest_a)
+        size_b, sha_b = await _save(file_b, dest_b)
+    except HTTPException:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise
+    except Exception as e:  # noqa: BLE001
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(500, f"保存上传文件失败：{e}")
+    if size_a == 0 or size_b == 0:
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise HTTPException(400, "A 段或 B 段为空文件，请重新选择")
+    _rate_record(ip)
+    state = {
+        "id": same_id, "status": "queued", "created_at": time.time(), "workdir": str(workdir),
+        "filename_a": name_a, "filename_b": name_b,
+        "file_size_a": size_a, "file_size_b": size_b,
+        "sha256_a": sha_a, "sha256_b": sha_b,
+        "source_a": str(dest_a), "source_b": str(dest_b), "ext_a": ext_a, "ext_b": ext_b,
+        "conditions": cond_dict,
+    }
+    SAME_STATE[same_id] = state
+    with SAME_LOCK:
+        SAME_EVENTS[same_id] = []
+    t = threading.Thread(target=_same_song_thread, args=(same_id,), daemon=True, name=f"same-{same_id}")
+    t.start()
+    return {
+        "id": same_id, "status": "queued", "filename_a": name_a, "filename_b": name_b,
+        "file_size_a": size_a, "file_size_b": size_b, "conditions": cond_dict,
+    }
+
+
+@app.get("/api/same-song/{same_id}")
+def same_song_status(same_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
+        raise HTTPException(400, "invalid same-song id")
+    state = SAME_STATE.get(same_id)
+    if state:
+        return {
+            "id": same_id, "status": state.get("status"),
+            "filename_a": state.get("filename_a"), "filename_b": state.get("filename_b"),
+            "file_size_a": state.get("file_size_a"), "file_size_b": state.get("file_size_b"),
+            "error": state.get("error"), "events": SAME_EVENTS.get(same_id, []),
+            "result": state.get("result"),
+        }
+    result = _load_same_from_disk(same_id)
+    if result:
+        return {"id": same_id, "status": "done", "events": [], "result": result,
+                "filename_a": (result.get("files") or {}).get("a", {}).get("filename"),
+                "filename_b": (result.get("files") or {}).get("b", {}).get("filename")}
+    raise HTTPException(404, "同曲鉴定任务不存在或已过期清理")
+
+
+@app.get("/api/same-song/{same_id}/result")
+def same_song_result(same_id: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
+        raise HTTPException(400, "invalid same-song id")
+    state = SAME_STATE.get(same_id)
+    if state and state.get("result"):
+        return state["result"]
+    result = _load_same_from_disk(same_id)
+    if not result:
+        raise HTTPException(404, "同曲鉴定结果尚未生成")
+    return result
+
+
+def _same_find_source(workdir: Path, which: str) -> Path | None:
+    d = workdir / which
+    try:
+        for p in sorted(d.glob("source.*")):
+            if p.is_file() and p.stat().st_size > 0:
+                return p
+    except OSError:
+        pass
+    return None
+
+
+@app.get("/api/same-song/{same_id}/media/{which}")
+def same_song_media(same_id: str, which: str):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
+        raise HTTPException(400, "invalid same-song id")
+    which = which.lower()
+    if which not in ("a", "b"):
+        raise HTTPException(400, "which 仅支持 a / b")
+    workdir = SAME_SONG_DIR / same_id
+    if not workdir.exists():
+        raise HTTPException(404, "任务文件不存在或已过期清理")
+    state = SAME_STATE.get(same_id) or {}
+    result = state.get("result") or _load_same_from_disk(same_id) or {}
+    entry = (result.get("files") or {}).get(which) or {}
+    src = Path(state[f"source_{which}"]) if state.get(f"source_{which}") else _same_find_source(workdir, which)
+    if entry.get("browser_video") and src is not None and src.exists():
+        ext = src.suffix.lower()
+        media = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}.get(ext, "video/mp4")
+        return FileResponse(str(src), media_type=media, headers={"Cache-Control": "private, max-age=1800"})
+    pb = workdir / which / "playback.mp3"
+    if not (pb.exists() and pb.stat().st_size > 1000):
+        if src is None or not src.exists():
+            raise HTTPException(404, "源文件不存在或已过期清理")
+        pb = _ensure_same_playback(workdir / which, src, SAME_TRIM_SECONDS)
+    if pb.exists() and pb.stat().st_size > 1000:
+        media = "audio/mpeg" if pb.suffix.lower() == ".mp3" else "application/octet-stream"
+        return FileResponse(str(pb), media_type=media, headers={"Cache-Control": "private, max-age=1800"})
+    raise HTTPException(404, "试听音频尚未生成")
+
+
+@app.get("/api/same-song/{same_id}/audio/{which}")
+def same_song_audio(same_id: str, which: str):
+    """始终返回前 4 分钟试听 mp3（即使源文件是视频）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
+        raise HTTPException(400, "invalid same-song id")
+    which = which.lower()
+    if which not in ("a", "b"):
+        raise HTTPException(400, "which 仅支持 a / b")
+    workdir = SAME_SONG_DIR / same_id / which
+    pb = workdir / "playback.mp3"
+    if not (pb.exists() and pb.stat().st_size > 1000):
+        src = _same_find_source(workdir, which)
+        if src is None:
+            raise HTTPException(404, "源文件不存在或已过期清理")
+        pb = _ensure_same_playback(workdir, src, SAME_TRIM_SECONDS)
+    if pb.exists() and pb.stat().st_size > 1000:
+        return FileResponse(str(pb), media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=1800"})
+    raise HTTPException(404, "试听音频尚未生成")
 
 
 @app.get("/api/jobs/{job_id}/spectrogram.png")

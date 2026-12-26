@@ -24,6 +24,7 @@ const state = {
   routeToken: 0,
   charts: [],
   mic: null,
+  same: { fileA: null, fileB: null, conditions: {}, job: null, pollTimer: null, result: null, resultId: null },
 };
 
 const MODEL_COLORS = { fused: '#f2f7ff', aasist4: '#ff7d7d', spectra: '#f6b756', ast_spoof: '#6ea8ff', sofia: '#c084fc' };
@@ -165,6 +166,9 @@ function parseHash() {
   const h = (location.hash || '#/').replace(/^#/, '');
   if (h.startsWith('/result/')) return { name: 'result', id: h.slice(8).split('?')[0] };
   if (h.startsWith('/job/')) return { name: 'job', id: h.slice(5).split('?')[0] };
+  if (h.startsWith('/same-result/')) return { name: 'same-result', id: h.slice(13).split('?')[0] };
+  if (h.startsWith('/same-job/')) return { name: 'same-job', id: h.slice(10).split('?')[0] };
+  if (h.startsWith('/same')) return { name: 'same' };
   if (h.startsWith('/guide')) return { name: 'guide' };
   if (h.startsWith('/tech')) return { name: 'tech' };
   if (h.startsWith('/history')) return { name: 'history' };
@@ -172,9 +176,13 @@ function parseHash() {
 }
 async function route() {
   stopDemoAudio();
+  stopSamePoll();
   const token = ++state.routeToken;
   const r = parseHash();
   if (r.name === 'home') { setActiveNav('home'); renderHome(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'same') { setActiveNav('same'); renderSameSong(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'same-job') { setActiveNav('same'); openSameJob(r.id, token); return; }
+  if (r.name === 'same-result') { setActiveNav('same'); openSameResult(r.id, token); return; }
   if (r.name === 'guide') { setActiveNav('guide'); renderGuide(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'tech') { setActiveNav('tech'); renderTech(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'history') { setActiveNav('history'); renderHistory(token); window.scrollTo({ top: 0 }); return; }
@@ -3028,6 +3036,524 @@ function bindMicModal() {
   $('#micStopBtn').addEventListener('click', stopMic);
   $('#micAgainBtn').addEventListener('click', () => { resetMicUI(); startMic(); });
   window.addEventListener('resize', () => { if (!$('#micModal').classList.contains('hidden')) drawMicChart(); });
+}
+
+/* ==========================================================================
+   同曲鉴定（v1.15）
+   ========================================================================== */
+const SAME_COND_META = [
+  { key: 'same_device', label: '录音设备（话筒 / 声卡 / 手机）', falseLabel: '相同', trueLabel: '不同（换了设备）', changedValue: false },
+  { key: 'same_environment', label: '录音环境（房间 / 噪声 / 混响）', falseLabel: '相同或接近', trueLabel: '不同（换了环境）', changedValue: false },
+  { key: 'same_processing', label: '伴奏 / 混音 / 修音 / 压缩', falseLabel: '基本一致', trueLabel: '不同（修音/混音变了）', changedValue: false },
+  { key: 'body_state_changed', label: '身体与嗓子状态', falseLabel: '基本正常 / 一致', trueLabel: '有变化（疲劳、感冒、咽喉不适等）', changedValue: true },
+  { key: 'emotion_changed', label: '情绪与演绎意图', falseLabel: '基本一致', trueLabel: '有明显变化', changedValue: true },
+  { key: 'long_gap', label: '两次录制相隔时间', falseLabel: '较短（同一时期）', trueLabel: '较久（不同时期）', changedValue: true },
+];
+const SAME_COMP_METRICS = {
+  pitch: [['median_abs_cents', '中位偏差', '音分'], ['p90_abs_cents', 'P90 偏差', '音分'], ['corr', '轨迹相关', ''], ['transpose_cents', '整体移调', '音分']],
+  timing: [['onset_median_abs_ms', '起音中位残差', 'ms'], ['onset_match_rate', '起音匹配率', ''], ['onset_envelope_corr', '包络相关', ''], ['activity_agreement', '发声一致率', '']],
+  timbre: [['mfcc_cmvn_distance', 'MFCC 距离', ''], ['centroid_median_abs_diff_oct', '质心差', '八度']],
+  dynamics: [['rms_median_abs_diff_db', '响度中位差', 'dB'], ['rms_p90_abs_diff_db', '响度 P90 差', 'dB'], ['rms_corr', '包络相关', '']],
+  waveform: [['max_corr', '最大相关', ''], ['lag_seconds', '时移', 's'], ['compared_seconds', '比较时长', 's']],
+};
+
+function sameSlotHtml(which) {
+  const f = which === 'a' ? state.same.fileA : state.same.fileB;
+  const isA = which === 'a';
+  const head = `<div class="same-slot-head"><span class="same-slot-tag ${isA ? '' : 'b'}">${icon('music', 13)} ${isA ? 'A 段 · 早期 / 原版参考' : 'B 段 · 近期 / 待比对'}</span><span class="same-slot-hint">${isA ? '另一段不同时期的同一首歌' : '同一首歌的另一时期录音 / 录屏'}</span></div>`;
+  if (!f) {
+    return `${head}<div class="same-slot-empty"><div class="ico">${icon('upload', 20)}</div><b>点击或拖入${isA ? '第一段' : '第二段'}录音 / 录屏</b><span>音频或带音轨视频均可 · 至少 3 秒，建议同一段落 20 秒以上更稳</span></div>`;
+  }
+  const isVideo = /\.(mp4|mkv|mov|webm|avi|m4v|ts|flv|3gp|wmv|mpe?g)$/i.test(f.name) || /^video\//.test(f.type || '');
+  return `${head}<div class="same-file"><div class="fico">${icon(isVideo ? 'layers' : 'file', 21)}</div><div class="fmeta"><b title="${esc(f.name)}">${esc(f.name)}</b><span>${fmtBytes(f.size)} · ${isVideo ? '视频（将分离音轨）' : '音频'} · 本地处理</span></div></div>
+    <div class="same-file-actions"><button class="btn btn-ghost btn-sm" type="button" data-same-change="${which}">更换文件</button><button class="btn btn-ghost btn-sm" type="button" data-same-remove="${which}">移除</button></div>`;
+}
+function sameCondHtml() {
+  return SAME_COND_META.map((item) => {
+    const v = state.same.conditions[item.key];
+    const cur = v === undefined ? '' : String(!!v);
+    // 后端字段语义：same_device / same_environment / same_processing 的 true 表示「相同」，
+    // body_state_changed / emotion_changed / long_gap 的 true 表示「有变化」。
+    // 因此「不同 / 有变化」选项要发送 changedValue（前三个是 false，后三个是 true）。
+    const unchangedVal = String(!item.changedValue);
+    const changedVal = String(!!item.changedValue);
+    return `<div class="same-cond-item"><label for="sameCond_${item.key}">${esc(item.label)}</label><select id="sameCond_${item.key}" data-same-cond="${item.key}"><option value="" ${cur === '' ? 'selected' : ''}>不确定 / 暂不填</option><option value="${unchangedVal}" ${cur === unchangedVal ? 'selected' : ''}>${esc(item.falseLabel)}</option><option value="${changedVal}" ${cur === changedVal ? 'selected' : ''}>${esc(item.trueLabel)}</option></select></div>`;
+  }).join('');
+}
+function refreshSameSlot(which) {
+  const slot = $(`#sameSlot${which.toUpperCase()}`);
+  if (!slot) return;
+  const f = which === 'a' ? state.same.fileA : state.same.fileB;
+  slot.innerHTML = sameSlotHtml(which);
+  slot.classList.toggle('has-file', !!f);
+}
+function updateSameStartState() {
+  const btn = $('#sameStartBtn'), note = $('#sameStartNote');
+  if (!btn) return;
+  const ready = !!(state.same.fileA && state.same.fileB);
+  btn.disabled = !ready;
+  if (note) note.textContent = ready
+    ? '两段已就绪。点击开始后会先分离人声，再对齐旋律并逐帧比较；通常需要几十秒到数分钟。'
+    : '请先分别选择 A、B 两段录音/录屏。条件差异为选填，但填写后解释更准确。';
+}
+function setSameFile(which, file) {
+  if (file) {
+    if (file.size === 0) { toast('文件为空', 'err'); return; }
+    if (file.size > maxUploadMb() * 1024 * 1024) { toast(`单个文件超过 ${maxUploadMb()} MB 上限，请先裁剪片段`, 'err'); return; }
+  }
+  if (which === 'a') state.same.fileA = file; else state.same.fileB = file;
+  refreshSameSlot(which);
+  updateSameStartState();
+}
+function renderSameSong() {
+  cleanupResultCharts();
+  state.same.result = null;
+  state.same.resultId = null;
+  $('#app').innerHTML = `
+  <section class="same-hero reveal">
+    <div class="eyebrow">SAME-SONG FORENSICS · 同曲鉴定</div>
+    <h1>同一首歌，两次演唱，<span class="grad">真的可能一模一样吗？</span></h1>
+    <p>世界上没有两次完全一样的真人演唱：每一次换气、颤音、装饰音、咬字、抢拍拖拍与情绪力度都会留下不同的痕迹。AI 不知疲倦、不走音、不感冒，可以用同一模板反复生成几乎一样的版本。上传两段<b>不同时期</b>录制的同一首歌（音频或带音轨视频），声鉴会先分离人声、对齐旋律，再逐帧比较<b>音高轨迹、节奏起音、音色共鸣、语气动态与波形细节</b>，给出「复现一致度」与可追溯的局部时间窗口——不是 AI 概率，而是判断是否「同模板/同源复现」的强旁证。</p>
+  </section>
+
+  <section class="same-layout">
+    <div class="panel panel-pad reveal reveal-d1">
+      <div class="same-slots" id="sameSlots">
+        <div class="same-slot ${state.same.fileA ? 'has-file' : ''}" id="sameSlotA" data-slot="a" tabindex="0" role="button" aria-label="选择 A 段音频或视频">${sameSlotHtml('a')}</div>
+        <div class="same-slot ${state.same.fileB ? 'has-file' : ''}" id="sameSlotB" data-slot="b" tabindex="0" role="button" aria-label="选择 B 段音频或视频">${sameSlotHtml('b')}</div>
+      </div>
+      <input type="file" id="sameInputA" class="hidden" accept="audio/*,video/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.amr,.ape,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts,.flv,.3gp,.wmv,.mpeg,.mpg">
+      <input type="file" id="sameInputB" class="hidden" accept="audio/*,video/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.amr,.ape,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts,.flv,.3gp,.wmv,.mpeg,.mpg">
+
+      <div class="same-cond">
+        <div class="same-cond-title">${icon('sliders', 16)} 两次录音的条件差异（选填）</div>
+        <p class="same-cond-sub">情绪、疲惫、嗓子状态、环境、设备更换……都会让同一个人的两次演唱出现明显差异。填写后，系统会在不篡改音频原始分数的前提下，把这些因素纳入解释：跨情境仍高度一致更值得复核；因状态/设备变化造成的差异也不会被误读为「真人实锤」。</p>
+        <div class="same-cond-grid">${sameCondHtml()}</div>
+      </div>
+
+      <div class="same-start-row">
+        <button class="btn btn-primary btn-lg" id="sameStartBtn" type="button" ${state.same.fileA && state.same.fileB ? '' : 'disabled'}>${icon('bolt', 18)} 开始同曲鉴定</button>
+        <span class="same-start-note" id="sameStartNote"></span>
+      </div>
+    </div>
+
+    <div class="reveal reveal-d2">
+      <div class="panel panel-pad same-side-card">
+        <h3>${icon('headphone', 17)} 操作步骤</h3>
+        <ul>
+          <li><b>A 段</b>：放较早 / 作为参考的那一次演唱。</li>
+          <li><b>B 段</b>：放较近 / 待比对的那一次演唱。</li>
+          <li>尽量是<b>同一首歌、同一段落</b>，两段长度相近（3 秒起，建议 20 秒以上，最多取前 4 分钟）。</li>
+          <li>选填两次的设备、环境、身体/情绪状态与相隔时间，然后开始。</li>
+        </ul>
+      </div>
+      <div class="panel panel-pad same-side-card">
+        <h3>${icon('shield', 17)} 为什么能成为旁证</h3>
+        <p>真人每一次演唱都会在换气、颤音速率与深度、装饰音、起音时机、力度包络和咬字上产生差异；AI 用同一模板/同一音色反复生成时，这些细节可能像同一个模子刻出来。</p>
+      </div>
+      <div class="panel panel-pad same-side-card">
+        <h3>${icon('alert', 17)} 边界（很重要）</h3>
+        <p>同曲鉴定<b>不是 AI 概率，也不能单独定性</b>：同一人同编曲、同伴奏、强修音或同一话筒链路也会拉高一致度；反过来，情绪、疲惫、感冒/咽喉不适、环境与设备变化会让真人差异更大，而 AI 换模型/参数/情绪提示也可能生成出不同版本。<b>低一致度不能反推真人</b>，请务必结合单文件检测、原文件与人工听审。</p>
+      </div>
+    </div>
+  </section>`;
+  updateSameStartState();
+  bindSameSongPage();
+}
+function bindSameSongPage() {
+  $$('#sameSlots .same-slot').forEach((slot) => {
+    const which = slot.dataset.slot;
+    const input = $(`#sameInput${which.toUpperCase()}`);
+    slot.addEventListener('click', (e) => {
+      const rem = e.target.closest('[data-same-remove]');
+      if (rem) { e.preventDefault(); e.stopPropagation(); setSameFile(which, null); return; }
+      e.preventDefault();
+      input.click();
+    });
+    slot.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+    input.addEventListener('change', () => { if (input.files && input.files[0]) setSameFile(which, input.files[0]); input.value = ''; });
+    ['dragenter', 'dragover'].forEach((ev) => slot.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); slot.classList.add('dragover'); }));
+    ['dragleave', 'drop'].forEach((ev) => slot.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); slot.classList.remove('dragover'); }));
+    slot.addEventListener('drop', (e) => { const f = e.dataTransfer?.files?.[0]; if (f) setSameFile(which, f); });
+  });
+  $$('[data-same-cond]').forEach((sel) => sel.addEventListener('change', () => {
+    const k = sel.dataset.sameCond, v = sel.value;
+    if (v === '') delete state.same.conditions[k]; else state.same.conditions[k] = (v === 'true');
+  }));
+  $('#sameStartBtn').addEventListener('click', startSameSong);
+}
+async function startSameSong() {
+  const a = state.same.fileA, b = state.same.fileB;
+  if (!a || !b) { toast('请先分别选择 A、B 两段录音/录屏', 'err'); return; }
+  if (a.size > maxUploadMb() * 1024 * 1024 || b.size > maxUploadMb() * 1024 * 1024) { toast(`单个文件超过 ${maxUploadMb()} MB 上限`, 'err'); return; }
+  stopSamePoll();
+  const job = {
+    id: '', status: 'uploading', filename_a: a.name, filename_b: b.name,
+    file_size_a: a.size, file_size_b: b.size, events: [], lastPct: 0, result: null, error: null,
+  };
+  state.same.job = job;
+  renderSameProcessing();
+  window.scrollTo({ top: 0 });
+  const fd = new FormData();
+  fd.append('file_a', a); fd.append('file_b', b);
+  const cond = state.same.conditions || {};
+  if (Object.keys(cond).length) fd.append('conditions', JSON.stringify(cond));
+  try {
+    const res = await fetch('/api/same-song', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `上传失败（HTTP ${res.status}）`);
+    job.id = data.id || data.same_id; job.status = 'queued';
+    job.filename_a = data.filename_a || job.filename_a; job.filename_b = data.filename_b || job.filename_b;
+    history.replaceState(null, '', `#/same-job/${job.id}`);
+    renderSameProcessing();
+    startSamePoll(job.id);
+  } catch (e) {
+    job.status = 'error'; job.error = e.message || String(e);
+    renderSameProcessing();
+  }
+}
+let samePollTimer = null;
+function stopSamePoll() {
+  if (samePollTimer) { clearTimeout(samePollTimer); samePollTimer = null; }
+  if (state.same && state.same.pollTimer) { clearTimeout(state.same.pollTimer); state.same.pollTimer = null; }
+}
+function startSamePoll(id) {
+  stopSamePoll();
+  const tick = async () => {
+    const job = state.same.job;
+    if (!job || job.id !== id || job.status === 'error' || job.status === 'done') return;
+    try {
+      const res = await fetch(`/api/same-song/${id}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!state.same.job || state.same.job.id !== id) return;
+      if (!res.ok) throw new Error(data.detail || `读取任务状态失败（HTTP ${res.status}）`);
+      state.same.job.status = data.status;
+      state.same.job.events = data.events || state.same.job.events || [];
+      if (data.error) state.same.job.error = data.error;
+      if (data.status === 'done' && data.result) { stopSamePoll(); state.same.job = null; location.replace(`#/same-result/${id}`); return; }
+      if (data.status === 'error') { stopSamePoll(); state.same.job.status = 'error'; state.same.job.error = data.error || '同曲鉴定失败'; renderSameProcessing(); return; }
+      updateSameProcUI();
+    } catch (e) { /* 网络短暂抖动：继续重试 */ }
+    samePollTimer = setTimeout(tick, 1000);
+    if (state.same.job && state.same.job.id === id) state.same.pollTimer = samePollTimer;
+  };
+  samePollTimer = setTimeout(tick, 700);
+  if (state.same.job && state.same.job.id === id) state.same.pollTimer = samePollTimer;
+}
+function renderSameProcessing() {
+  cleanupResultCharts();
+  const job = state.same.job;
+  if (!job) { location.hash = '#/same'; return; }
+  if (job.status === 'error') {
+    $('#app').innerHTML = `<div class="same-proc panel panel-pad reveal"><div class="eyebrow">SAME-SONG</div><h2>同曲鉴定未能完成</h2><div class="same-err">${esc(job.error || '比对失败，请重试或更换片段')}</div><div class="same-actions"><a class="btn btn-primary" href="#/same">${icon('refresh', 16)} 返回重新选择</a></div></div>`;
+    return;
+  }
+  const last = (job.events || [])[job.events.length - 1] || {};
+  const pct = clamp(Number(last.pct ?? job.lastPct ?? 0), 0, 100);
+  $('#app').innerHTML = `
+  <div class="same-proc panel panel-pad reveal">
+    <div class="eyebrow">SAME-SONG · 同曲鉴定进行中</div>
+    <div class="same-proc-head"><h2>正在比对两段演唱的细节…</h2><span class="chip cyan" id="sameProcPct">${Math.round(pct)}%</span></div>
+    <div class="same-proc-files">
+      <div class="same-proc-file"><b>A · ${esc(job.filename_a || '第一段')}</b><span>${fmtBytes(job.file_size_a || 0)}</span></div>
+      <div class="same-proc-file"><b>B · ${esc(job.filename_b || '第二段')}</b><span>${fmtBytes(job.file_size_b || 0)}</span></div>
+    </div>
+    <div class="same-bar"><i id="sameProcBar" style="width:${pct}%"></i></div>
+    <div class="same-proc-stage" id="sameProcStage">${esc(last.label || '正在上传并排队，等待 GPU 空闲…')}</div>
+    <div class="same-proc-log" id="sameProcLog">${(job.events || []).map((ev) => `<div>· ${esc(ev.label || ev.message || '')}</div>`).join('') || '<div>等待任务开始…</div>'}</div>
+    <p class="same-start-note" style="margin-top:12px">${icon('info', 14)} 每条音轨只取前 4 分钟进行比较；人声分离（Demucs）比较耗时，通常需要几十秒到数分钟，请保持页面打开。</p>
+  </div>`;
+}
+function updateSameProcUI() {
+  const job = state.same.job;
+  if (!job) return;
+  const last = (job.events || [])[job.events.length - 1] || {};
+  const pct = clamp(Number(last.pct ?? job.lastPct ?? 0), 0, 100);
+  job.lastPct = pct;
+  const bar = $('#sameProcBar'), pctEl = $('#sameProcPct'), stage = $('#sameProcStage'), log = $('#sameProcLog');
+  if (bar) bar.style.width = `${pct}%`;
+  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  if (stage) stage.textContent = last.label || last.message || '处理中…';
+  if (log) {
+    log.innerHTML = (job.events || []).map((ev) => `<div>${ev.type === 'error' ? '✕ ' : '· '}${esc(ev.label || ev.message || '')}</div>`).join('') || '<div>等待任务开始…</div>';
+    log.scrollTop = log.scrollHeight;
+  }
+}
+function sameErrorHtml(msg) {
+  return `<div class="same-proc panel panel-pad reveal"><div class="eyebrow">SAME-SONG</div><h2>同曲鉴定结果不可用</h2><div class="same-err">${esc(msg)}</div><div class="same-actions"><a class="btn btn-primary" href="#/same">${icon('refresh', 16)} 重新开始同曲鉴定</a></div></div>`;
+}
+async function openSameJob(id, token) {
+  showLoading('正在连接同曲鉴定任务…');
+  try {
+    const res = await fetch(`/api/same-song/${id}`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (token !== state.routeToken) return;
+    if (!res.ok) throw new Error(data.detail || '同曲鉴定任务不存在或已过期');
+    if (data.status === 'done' && data.result) { state.same.job = null; location.replace(`#/same-result/${id}`); return; }
+    if (data.status === 'error') {
+      state.same.job = { id, status: 'error', error: data.error || '同曲鉴定失败', filename_a: data.filename_a, filename_b: data.filename_b, file_size_a: data.file_size_a, file_size_b: data.file_size_b, events: data.events || [] };
+      renderSameProcessing();
+      return;
+    }
+    state.same.job = {
+      id, status: data.status || 'queued', filename_a: data.filename_a, filename_b: data.filename_b,
+      file_size_a: data.file_size_a, file_size_b: data.file_size_b, events: data.events || [], lastPct: 0, result: null, error: null,
+    };
+    renderSameProcessing();
+    startSamePoll(id);
+  } catch (e) {
+    if (token === state.routeToken) $('#app').innerHTML = sameErrorHtml(e.message || String(e));
+  }
+}
+async function openSameResult(id, token) {
+  showLoading('正在载入同曲鉴定结果…');
+  try {
+    const res = await fetch(`/api/same-song/${id}`, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (token !== state.routeToken) return;
+    if (!res.ok) throw new Error(data.detail || '同曲鉴定结果不存在或已过期');
+    if (data.status === 'done' && data.result) {
+      state.same.result = data.result; state.same.resultId = id; state.same.job = null;
+      renderSameResult(data.result);
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    if (data.status === 'queued' || data.status === 'running') {
+      state.same.job = {
+        id, status: data.status, filename_a: data.filename_a, filename_b: data.filename_b,
+        file_size_a: data.file_size_a, file_size_b: data.file_size_b, events: data.events || [], lastPct: 0, result: null, error: null,
+      };
+      location.replace(`#/same-job/${id}`);
+      return;
+    }
+    if (data.status === 'error') throw new Error(data.error || '同曲鉴定失败');
+    throw new Error('结果尚未生成');
+  } catch (e) {
+    if (token === state.routeToken) $('#app').innerHTML = sameErrorHtml(e.message || String(e));
+  }
+}
+function samePlayerMediaTag(which, f) {
+  const id = state.same.resultId || state.same.result?.id || '';
+  const url = `/api/same-song/${encodeURIComponent(id)}/media/${which}`;
+  const W = which.toUpperCase();
+  if (f && f.browser_video) {
+    return `<video id="sameMedia${W}" controls playsinline preload="metadata" src="${url}"></video>`;
+  }
+  return `<audio id="sameMedia${W}" controls preload="metadata" src="${url}"></audio>`;
+}
+function sameMetricChips(comp) {
+  const pick = SAME_COMP_METRICS[comp.key] || [];
+  const metrics = comp.metrics || {};
+  return pick.map(([k, label, unit]) => {
+    const v = metrics[k];
+    if (v === null || v === undefined || typeof v === 'object') return '';
+    const av = (typeof v === 'number' && Math.abs(v) < 0.0005) ? 0 : v;
+    const val = typeof av === 'number'
+      ? (Math.abs(av) >= 100 ? av.toFixed(0) : Math.abs(av) >= 10 ? av.toFixed(1) : av.toFixed(3).replace(/0+$/, '').replace(/\.$/, ''))
+      : String(av);
+    return `<span>${esc(label)} ${esc(val)}${unit ? ' ' + esc(unit) : ''}</span>`;
+  }).filter(Boolean).join('');
+}
+function renderSameResult(r) {
+  cleanupResultCharts();
+  const id = r.id || state.same.resultId || '';
+  const verdict = r.verdict || {};
+  const tone = ['ai', 'mixed', 'warn', 'real', 'neutral'].includes(verdict.tone) ? verdict.tone : 'neutral';
+  const score = clamp(Number(r.reproduction_score) || 0, 0, 100);
+  const files = r.files || {};
+  const fa = files.a || {}, fb = files.b || {};
+  const ctx = r.context || {};
+  const changed = ctx.changed_labels || [], sameLabels = ctx.same_labels || [], clues = ctx.observed_difference_clues || [];
+  const comps = r.components || [];
+  const windows = r.windows || [];
+  const hotCount = windows.filter((w) => w.is_suspicious || Number(w.local_similarity) >= 85).length;
+  const stems = r.stems || {};
+  const fallbackStems = Object.entries(stems).filter(([, v]) => v && v.used === 'mix_fallback');
+  const stemModeText = Object.entries(stems).map(([k, v]) => `${k.toUpperCase()}：${{ demucs_vocals: 'Demucs 人声分离', mix_fallback: '混音回退', skipped_duplicate_file: '文件相同跳过' }[v?.used] || v?.used || '—'}`).join(' · ');
+  const compHtml = comps.map((c) => {
+    const s = c.score;
+    const has = s !== null && s !== undefined && Number.isFinite(Number(s));
+    const sv = has ? clamp(Number(s), 0, 100) : 0;
+    return `<div class="same-comp">
+      <div class="same-comp-head"><div><b>${esc(c.label || c.key)}</b><small>权重 ${Math.round((Number(c.weight) || 0) * 100)}%</small></div>${has ? `<div class="same-comp-score">${sv.toFixed(1)}</div>` : `<div class="same-comp-score na">不可用</div>`}</div>
+      <div class="same-comp-bar"><i style="width:${sv}%"></i></div>
+      <div class="same-comp-metrics">${sameMetricChips(c)}</div>
+      ${c.formula ? `<p class="formula">公式：${esc(c.formula)}</p>` : ''}
+      ${c.note ? `<p class="note">${esc(c.note)}</p>` : ''}
+    </div>`;
+  }).join('');
+  const winHtml = windows.length ? windows.map((w) => {
+    const hot = w.is_suspicious || Number(w.local_similarity) >= 85;
+    const ls = Number(w.local_similarity);
+    return `<button class="same-win ${hot ? 'hot' : ''}" type="button" data-win-a="${Number(w.a_start) || 0}" data-win-b="${Number(w.b_start) || 0}" title="点击让两段自动跳到这个时间并播放">
+      <span class="same-win-score">${Number.isFinite(ls) ? ls.toFixed(0) : '—'}</span>
+      <span class="same-win-body"><b>A ${fmtTimeShort(w.a_start)}–${fmtTimeShort(w.a_end)} ↔ B ${fmtTimeShort(w.b_start)}–${fmtTimeShort(w.b_end)}</b><span>音高偏差 ${w.pitch_dev_cents ?? '—'} 音分 · 音色距离 ${w.mfcc_distance ?? '—'} · 响度差 ${w.rms_diff_db ?? '—'} dB</span></span>
+    </button>`;
+  }).join('') : `<p class="muted">本次没有生成局部窗口（有效演唱不足或无法对齐）。</p>`;
+  const explainHtml = (r.explanations || []).map((e) => `<div class="same-explain kind-${esc(e.kind || 'content')}"><b>${esc(e.title || '')}</b><p>${esc(e.detail || '')}</p></div>`).join('');
+  const limitsHtml = (r.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
+  const sameInfo = r.same_song || {};
+  const contextPanel = `<div class="same-context ${ctx.any_changed ? 'note-warn' : ''}">
+    <div class="same-chip-rows">
+      ${ctx.cross_context_suspicious ? `<span class="chip ai">${icon('alert', 13)} 跨情境仍高度相似 · 建议重点复核</span>` : ''}
+      ${ctx.any_changed ? `<span class="chip neutral">条件有变化（${ctx.changed_count} 项）</span>` : (ctx.provided ? `<span class="chip cyan">条件基本一致</span>` : `<span class="chip">未填写条件差异</span>`)}
+    </div>
+    ${changed.length ? `<div class="same-chip-rows"><span class="muted">你填写的「有变化」：</span>${changed.map((x) => `<span class="chip neutral">${esc(x)}</span>`).join('')}</div>` : ''}
+    ${sameLabels.length ? `<div class="same-chip-rows"><span class="muted">你填写的「基本一致」：</span>${sameLabels.map((x) => `<span class="chip cyan">${esc(x)}</span>`).join('')}</div>` : ''}
+    <p>${esc(ctx.note || '未填写两次录音的条件差异。')}</p>
+    <ul>${clues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+  </div>`;
+
+  $('#app').innerHTML = `
+  <div class="reveal">
+    <div class="eyebrow">SAME-SONG RESULT · 同曲鉴定结果</div>
+    <div class="same-section-title" style="margin-top:8px">
+      <h2 style="margin:0;font-size:clamp(22px,3vw,30px)">同一首歌的两次录音，有多像同一模板复现？</h2>
+      <span>${esc(r.created_at || '')}</span>
+    </div>
+    <div class="same-result-top">
+      <div class="same-verdict tone-${tone}">
+        <div class="vlabel">${icon(tone === 'ai' ? 'alert' : tone === 'real' ? 'check' : 'info', 15)} ${esc(verdict.label || '同曲鉴定结果')}</div>
+        <p>${esc(verdict.detail || '')}</p>
+        <div class="same-chip-rows">
+          <span class="chip blue">同曲内容匹配 ${Number(sameInfo.content_similarity ?? 0).toFixed(1)}%</span>
+          <span class="chip ${sameInfo.matched ? 'cyan' : 'neutral'}">${sameInfo.matched ? '确认同一首歌 / 同段落' : '未确认同一首歌'}</span>
+          <span class="chip">移调 ${sameInfo.key_shift_semitones ?? '—'} 半音</span>
+          <span class="chip">A ${sameInfo.active_seconds_a ?? '—'}s · B ${sameInfo.active_seconds_b ?? '—'}s</span>
+        </div>
+        ${fallbackStems.length ? `<div class="same-warn same-stem-warn">${icon('alert', 15)} 至少一段人声分离失败，已退回原始混音比较：${esc(fallbackStems.map(([k, v]) => `${k.toUpperCase()} 段${v.error ? '（' + v.error + '）' : ''}`).join('；'))}。相同伴奏/混音可能抬高一致度，本次只能作弱旁证。</div>` : ''}
+      </div>
+      <div class="same-score-box">
+        <div class="same-score-label">复现一致度 · 0–100（不是 AI 概率）</div>
+        <div class="same-score-num">${score.toFixed(1)}<small>/ 100</small></div>
+        <div class="same-score-track"><i style="width:${score}%"></i><em style="left:65%"></em><em style="left:85%"></em></div>
+        <div class="same-score-meta">
+          <span class="chip">置信度 ${r.confidence !== undefined ? Number(r.confidence).toFixed(0) + '%' : '—'}</span>
+        </div>
+        <div class="same-score-foot">判读门槛：≥85 且四轴达标 → 疑似同模板；65–84 较相似；&lt;65 差异明显。</div>
+        <div class="same-score-foot">同曲鉴定只比较两次录音的细节有多接近；同一人同编曲/强修音/同伴奏也可能偏高，低一致度也不能反推真人。请结合单文件检测与人工听审。</div>
+      </div>
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('headphone', 17)} 两段对照试听</h3><span>点下方任意局部窗口，会让两段同时跳到对应时间</span></div>
+      <div class="same-players">
+        <div class="same-player">
+          <div class="same-player-head"><b>A · ${esc(fa.filename || '第一段')}</b><span>${fa.duration ? fmtTime(fa.duration) : ''}</span></div>
+          ${samePlayerMediaTag('a', fa)}
+          <div class="pmeta">${esc(fa.is_video ? '视频' : '音频')} · ${fmtBytes(fa.size_bytes || 0)} · SHA-256 ${esc((fa.sha256 || '').slice(0, 16))}…${fa.browser_video ? ' · 原视频直接播放' : ' · 试听为前 4 分钟音频'}</div>
+        </div>
+        <div class="same-player">
+          <div class="same-player-head"><b>B · ${esc(fb.filename || '第二段')}</b><span>${fb.duration ? fmtTime(fb.duration) : ''}</span></div>
+          ${samePlayerMediaTag('b', fb)}
+          <div class="pmeta">${esc(fb.is_video ? '视频' : '音频')} · ${fmtBytes(fb.size_bytes || 0)} · SHA-256 ${esc((fb.sha256 || '').slice(0, 16))}…${fb.browser_video ? ' · 原视频直接播放' : ' · 试听为前 4 分钟音频'}</div>
+        </div>
+      </div>
+      <div class="same-sync-row">
+        <button class="btn btn-primary btn-sm" id="samePlayBoth" type="button">${icon('play', 14)} 同步播放</button>
+        <button class="btn btn-ghost btn-sm" id="samePauseBoth" type="button">${icon('pause', 14)} 暂停两段</button>
+        <button class="btn btn-ghost btn-sm" id="sameBackBoth" type="button">回到开头</button>
+        <span class="same-sync-tip">建议戴耳机对比同一句的换气、颤音、咬字、力度与尾音。${stemModeText ? '人声来源：' + esc(stemModeText) : ''}</span>
+      </div>
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('layers', 17)} 情境条件与差异解释</h3><span>情绪、疲惫、嗓子、环境、设备的更换都会影响发挥</span></div>
+      ${contextPanel}
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('target', 17)} 五维复现一致度</h3><span>均为 0–100，越高表示两段越像同一模板/同源复现</span></div>
+      <div class="same-comp-grid">${compHtml || '<p class="muted">无分项数据。</p>'}</div>
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('clock', 17)} 局部时间窗口（5 秒窗 / 2.5 秒步长）</h3><span>${windows.length} 个窗口，其中 ${hotCount} 个 ≥85 分（异常一致）</span></div>
+      <div class="same-wins">${winHtml}</div>
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('book', 17)} 证据与解读</h3><span>逐项说明「为什么高分 / 为什么低分」</span></div>
+      <div class="same-explain-list">${explainHtml || '<p class="muted">无解释条目。</p>'}</div>
+    </div>
+
+    <div class="same-section">
+      <div class="same-section-title"><h3>${icon('alert', 17)} 方法与局限</h3><span>请在使用结论前完整阅读</span></div>
+      <div class="panel panel-pad">
+        <ul class="same-limits">${limitsHtml}</ul>
+        <p class="same-start-note" style="margin-top:12px">${esc(r.disclaimer || '')}</p>
+        <div class="same-actions">
+          <button class="btn btn-ghost btn-sm" id="sameCopyBtn" type="button">${icon('copy', 14)} 复制结论</button>
+          <button class="btn btn-ghost btn-sm" id="sameExportBtn" type="button">${icon('download', 14)} 导出 JSON</button>
+          <a class="btn btn-ghost btn-sm" href="#/same">${icon('refresh', 14)} 重新比对</a>
+        </div>
+      </div>
+    </div>
+  </div>`;
+  bindSameResult(r);
+}
+function buildSameCopyText(r) {
+  const v = r.verdict || {}, ctx = r.context || {};
+  const lines = [];
+  lines.push('声鉴 VoiceTrace · 同曲鉴定结果');
+  lines.push(`判定：${v.label || ''}`);
+  lines.push(`复现一致度：${Number(r.reproduction_score || 0).toFixed(1)} / 100（不是 AI 概率，是两次录音细节相似度）`);
+  lines.push(`置信度：${r.confidence !== undefined ? Number(r.confidence).toFixed(0) + '%' : '—'}`);
+  lines.push(`同曲内容匹配：${Number((r.same_song || {}).content_similarity || 0).toFixed(1)}% · 移调 ${(r.same_song || {}).key_shift_semitones ?? '—'} 半音`);
+  lines.push(`结论说明：${v.detail || ''}`);
+  lines.push('分项：' + (r.components || []).map((c) => `${c.label} ${c.score ?? '不可用'}`).join(' · '));
+  if (ctx.any_changed) lines.push(`条件变化：${(ctx.changed_labels || []).join('、')}`);
+  if (ctx.note) lines.push(`情境说明：${ctx.note}`);
+  lines.push(`免责声明：${r.disclaimer || ''}`);
+  lines.push('同曲鉴定是统计性取证旁证，请勿单独用于公开指控；请结合原文件、单文件检测与人工听审。');
+  return lines.join('\n');
+}
+async function sameCopyText(r) {
+  const txt = buildSameCopyText(r);
+  try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); return; } catch (e) { /* fallback */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = txt; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    toast('结论已复制到剪贴板', 'ok');
+  } catch (e) { toast('复制失败，请手动选择文本复制', 'err'); }
+}
+function sameExportJson(r) {
+  const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = `VoiceTrace-同曲鉴定-${(r.id || 'result').slice(0, 8)}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  toast('已导出 JSON 结果文件', 'ok');
+}
+function bindSameResult(r) {
+  const mediaA = $('#sameMediaA'), mediaB = $('#sameMediaB');
+  const pauseAll = () => { try { mediaA && mediaA.pause(); } catch (e) {} try { mediaB && mediaB.pause(); } catch (e) {} };
+  const playFrom = (ta, tb) => {
+    if (!mediaA || !mediaB) return;
+    pauseAll();
+    try { if (Number.isFinite(ta)) mediaA.currentTime = Math.max(0, ta); } catch (e) {}
+    try { if (Number.isFinite(tb)) mediaB.currentTime = Math.max(0, tb); } catch (e) {}
+    const p1 = mediaA.play(), p2 = mediaB.play();
+    if (p1 && p1.catch) p1.catch(() => toast('浏览器阻止了自动播放，请点播放器上的播放键', 'err'));
+    if (p2 && p2.catch) p2.catch(() => {});
+  };
+  const playBtn = $('#samePlayBoth');
+  if (playBtn) playBtn.addEventListener('click', () => { playFrom(mediaA ? mediaA.currentTime : 0, mediaB ? mediaB.currentTime : 0); });
+  const pauseBtn = $('#samePauseBoth');
+  if (pauseBtn) pauseBtn.addEventListener('click', pauseAll);
+  const backBtn = $('#sameBackBoth');
+  if (backBtn) backBtn.addEventListener('click', () => { pauseAll(); try { if (mediaA) mediaA.currentTime = 0; if (mediaB) mediaB.currentTime = 0; } catch (e) {} });
+  $$('.same-win').forEach((btn) => btn.addEventListener('click', () => {
+    // 先滚回播放器附近，再跳转并同步播放
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    playFrom(parseFloat(btn.dataset.winA) || 0, parseFloat(btn.dataset.winB) || 0);
+  }));
+  const copyBtn = $('#sameCopyBtn');
+  if (copyBtn) copyBtn.addEventListener('click', () => sameCopyText(r));
+  const exportBtn = $('#sameExportBtn');
+  if (exportBtn) exportBtn.addEventListener('click', () => sameExportJson(r));
 }
 
 /* ==========================================================================

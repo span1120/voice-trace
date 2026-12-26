@@ -50,6 +50,8 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点 + 52 项表情 blendshape）、表情微动态、语气—表情匹配、神态—歌声情绪与口腔状态接入、融合调整；v1.12 新增内唇开口面积 `iaper`；v1.13 新增 `_mouth_visual_features` 内唇区域暗腔/组织填充像素比例 |
 | `core/affect.py` | v1.10 神态—歌声情绪一致性旁证（笑意/紧绷 vs 歌声低沉/明亮；控制张口度的动态同步；纯 numpy + scipy，复用 av_sync 特征） |
 | `core/oral_state.py` | v1.12–v1.13 口腔状态—发声开口一致性旁证（发声需求前 30% 高需求帧 vs 内唇开口面积/内唇间距/jawOpen；v1.13 新增张口时可见内口腔空腔（暗腔 <15% 且亮色组织 ≥55%）第三分量 45% 与回退路由；纯 numpy + scipy，可单测） |
+| `core/beauty.py` | v1.14 美颜/磨皮滤镜干扰评估与 `resolve_face_clue` 门控；纯 numpy 可单测 |
+| `core/same_song.py` | v1.15 同曲鉴定：F0/chroma + 移调搜索 + Sakoe-Chiba DTW + 五维复现一致度 + 6 轴情境条件 + 5 s 窗口；纯 numpy/scipy，不导入 librosa/torch（CI 可导入） |
 | `core/evidence_clips.py` | v1.12–v1.13 证据切片元数据与归纳：遍历全部证据列表、选 5–15 s 切片窗口、生成 `clip` URL；v1.13 `EVIDENCE_CLIPS_VERSION=2` 按起止各差 ≤0.35 s 聚合 `G1/G2…` 共享组与 `fallback_count`（实际切片由 app.py 端点在 `clips/` 按需缓存） |
 | `core/physiology.py` | 人声生理约束筛查（跨音区音色、大动态跨度下音色统一、音高—力量/明亮度、气口；`assess_dynamic_timbre` 纯逻辑可单测） |
 | `core/articulation.py` | 发音/咬字动力学旁证 |
@@ -138,10 +140,22 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - 改公式或阈值须同步 `tests/test_vision_beauty.py`（6 项），并至少用以下便携样本的既有采样帧 + `face_box` 复核：`50377901ecd2`（96.8，降级）、`0b740`/`03eb355b4102`（60.6，刚好过阈值）、`f5f5cda2745f`（78.2，原判决不变）、`191a7ef36b30`（仅 1 帧 → 不可用）。已有一只高/低样本见 `TECHNICAL_REPORT.md` §5.17；注意 OpenCV 读中文路径必须 `np.fromfile + cv2.imdecode`（`vision.py` 内部用 PIL 帧，无此问题）。
 - 若未来在 CI 之外直接新增 `core/vision.py` 单测，注意模块顶层导入 PIL/Torch/OpenCV，不能放进仅装 numpy/scipy 的 CI；纯逻辑测试只导入 `core/beauty.py`。
 
+### v1.15 同曲鉴定维护提醒
+
+`core/same_song.py`（纯 numpy/scipy；`compare_takes` 主入口）+ `app.py` 同曲线程/端点 + `static/app.js` 同曲页面：
+
+- 信号流程：`trim_silence`（相对峰值约 −34 dB，首尾各留 0.15 s）→ F0 归一化自相关（100 fps，hop=160/win=1024，65–1000 Hz，能量门限 `max(0.0012, p95*0.035)`，peak≥0.48）→ 10 fps 12 维音级 chroma（F0 映射，浊音帧 <8% 回退频谱 chroma）→ 12 个循环移调搜索最佳 + Sakoe-Chiba 带宽 DTW（零向量帧：双侧静音 cost=0、单侧静音 cost=1）→ 路径反推 A→B/B→A 时间映射 → 将 B 的 100 fps F0/RMS/起音包络与 50 fps MFCC 映射到 A 轴逐帧比较。
+- 权重与公式在 `compare_takes` 内固定：pitch 0.32 / timing 0.28 / timbre 0.20 / dynamics 0.12 / waveform 0.08；缺失分项按可用权重重归一。判定顺序与阈值：SHA-256 相同→`duplicate_file`；chroma 内容 <62% / 时长比不在 0.45–2.2 / 浊音重叠 <1 s→`different_song`/`length_mismatch`/`insufficient_overlap`；波形最大相关 ≥0.975→`near_duplicate`；overall≥85 且 pitch≥88、timing≥82、timbre≥80、dynamics≥82→`suspicious_reproduction`；overall≥65→`similar_but_not_extreme`（有变化且 ≥78/≥85/≥78→`cross_context_high_similarity`）；否则 `natural_variation(_context)`。**这些阈值不是在真实标注集上校准的最终值**，改动须同步 `tests/test_same_song.py` 并重测合成 5 样本（`a/dup/template/human/other.wav`）与一段真实样本。
+- 情境条件键与语义：`same_device/same_environment/same_processing` 的 `true`=相同、`false`=不同；`body_state_changed/emotion_changed/long_gap` 的 `true`=有变化。前端 `SAME_COND_META.changedValue` 决定「不同/有变化」选项发送的值，**不要改回简单按 true/false 映射**（否则选「不同」会被后端当成相同）。后端 `_assess_conditions` 输出 changed/same/unknown；低一致度在有变化时不得解释为「更像真人」，跨情境高度一致才提示重点复核。
+- 窗口：5 s / 步长 2.5 s；`_local_window_metrics` 中 MFCC 为 50 fps，mask 必须按 `MFCC_FS` 独立插值，不能复用 100 fps 的 F0 mask；窗口时间已加回首尾静音偏移，前端 `.same-win` 的 `data-win-a/data-win-b` 驱动 `sameMediaA/B` 同步 seek 与播放。
+- 人声分离回退：`_same_song_thread` 先算混音 RMS；Demucs 不可用或人声过弱（`v_rms < max(0.0015, 0.02*mix_rms)`）则用混音并写 `stems[which].used="mix_fallback"`；只要有回退，必须在 `verdict.detail` 与 `limitations[0]` 标明属于「弱旁证」（相同伴奏会抬高一致度），`limits.stem_fallback=True`。
+- 浏览器视频播放：只有 `.mp4/.mov/.m4v/.webm` 且 `video_codec` 为 h264/vp8/vp9/av1 时 `browser_video=True` 用 `<video>`；HEVC 等退回 MP3 试听，避免黑屏无声。每轨最多比较前 4 分钟（上传保存完整原文件，但输入/Demucs 截前 245 s、`compare_takes max_seconds=240`）；单文件检测的 `data/jobs` 历史不受影响。
+- **定位声明**：同曲鉴定不是 AI 概率，也不进入 `/api/jobs` 单文件检测流程；前端不得把它写成「AI 实锤」。`duplicate_file`/`near_duplicate` 只证明同源录音，不能证明是否 AI。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.14.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.15.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -152,7 +166,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 45 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_evidence_clips.py 10 + test_vision_beauty.py 6，需 numpy/scipy）
+# 2) 无模型单元测试（CI 运行；当前 57 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12，需 numpy/scipy）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

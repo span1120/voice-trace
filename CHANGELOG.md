@@ -2,6 +2,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.15.0] — 2026-12-26
+
+### 新增
+
+- **同曲鉴定（`core/same_song.py`，独立旁证模块，不是 AI 概率）**：回应「AI 不知疲倦、可以用同一模板反复复现；真人每唱一遍都会不同」与「情绪、疲惫、嗓子状态、环境、设备更换都会导致两次发挥明显不同」。上传两段不同时期的同一首歌（音频/带音轨视频），先各自用 Demucs（htdemucs）分离人声；先用 F0 归一化自相关（100 fps，65–1000 Hz，能量门限 `max(0.0012, p95×0.035)`，peak≥0.48）追踪基频，映射为 10 fps、12 维音级 chroma 旋律骨架（浊音帧不足 8% 时回退频谱 chroma），12 个循环移调搜索最佳调性 + Sakoe-Chiba 带宽 DTW（零向量帧：双侧静音 cost=0、单侧静音 cost=1）确认是否同曲/同段落（门槛 62%，允许不同调、轻微变速与剪辑）；再由 A→B 时间映射把 B 段 F0/RMS/起音包络（100 fps）与 MFCC（50 fps）逐帧映射到 A 轴比较。
+- **五维复现一致度（0–100）**：音高 32%（`d_eff=0.7×|音高中位偏差|+0.3×P90`，先扣全局移调；`100×exp(−(d_eff/34)^1.45)`）+ 节奏/起音 28%（起音峰中位残差指数 55% + 起音包络相关 20% + 发声/停顿一致率 25%）+ 音色/共鸣 20%（13 维 CMVN-MFCC 中位欧氏距离 `d`，`100×exp(−(d/1.55)^1.35)`，另给谱质心差八度）+ 语气/动态 12%（`65%×100×exp(−(ΔdB/3.2)^1.4)+35%×100×max(0,RMS包络相关)`，各段按 75 分位归一）+ 波形细节 8%（±2 s 搜索最大归一化相关，`100×clip((r−0.35)/(0.97−0.35),0,1)`）；缺失模型自动按可用分项重归一。
+- **判定顺序与阈值**：① SHA-256 相同 → `duplicate_file`（同一份文件，score=100，不输出分项/窗口）；② 内容相似度 <62%、时长比不在 0.45–2.2 或浊音重叠 <1 s → `different_song` / `length_mismatch` / `insufficient_overlap`；③ 波形最大相关 ≥0.975 → `near_duplicate`（几乎同一段录音：复制/重编码/同源导出）；④ 综合 ≥85 且音高 ≥88、节奏 ≥82、音色 ≥80、动态 ≥82 → `suspicious_reproduction`（填了条件变化则 label 为「跨情境仍高度一致 · 疑似同一模板/同源生成（强旁证）」）；⑤ 综合 ≥65 → `similar_but_not_extreme`；条件有变化且综合 ≥78、音高 ≥85、节奏 ≥78 → `cross_context_high_similarity`（tone=mixed）；⑥ 其余 → `natural_variation`（有变化时 `natural_variation_context`「差异明显 · 条件变化可部分解释，不能反推真人」）。
+- **情境条件差异 6 轴（`conditions`，选填，不改原始分数，只进入解释）**：`same_device`（true=相同，false=换了设备）、`same_environment`（true=相同，false=换环境）、`same_processing`（true=基本一致，false=修音/混音变了）、`body_state_changed`（true=疲劳/感冒/咽喉不适等变化）、`emotion_changed`（true=情绪/演绎意图明显变化）、`long_gap`（true=相隔较久）。未填项保持未知、不当作相同；返回 `changed_labels/same_labels/unknown_labels/changed_count/same_count/any_changed/cross_context_suspicious`。核心逻辑：**有变化时出现低一致度不能反推真人，仍高度一致更值得复核**。`observed_difference_clues` 自动报告：谱质心中位差 ≥0.12 八度、响度 P90 差 ≥2.5 dB 或 RMS 包络相关 <0.80、起音中位残差 ≥30 ms、音高 P90 ≥25 音分。
+- **局部窗口**：5 s 窗 / 2.5 s 步长，最多约 95 个窗口；每个窗口含 `a_start/a_end/b_start/b_end/local_similarity/pitch_dev_cents/mfcc_distance/rms_diff_db/frames/is_suspicious`（局部 50% 音高 + 30% 音色 + 20% 动态，按可用重归一；≥85 标 hot）；窗口时间已加回首尾静音偏移，可直接 seek 原始文件。
+- **后端（`app.py`）**：新增 `SAME_SONG_DIR=data/same_song`、独立状态/事件与 `SAME_LOCK`；GPU 串行锁 `_JOB_SLOT` 与队列上限 `_active_job_count` 合并单文件与同曲任务；过期清理同时覆盖 `data/same_song`；`_same_song_thread` 每轨先解码混音算 `mix_rms`，再 Demucs 分离；若人声 RMS < `max(0.0015, 0.02×mix_rms)` 或分离失败，回退混音并发出提示（`stems[which].used="mix_fallback"`），结果追加「弱旁证」说明、`limits.stem_fallback=True` 并在局限首条标注；每轨截取前 245 s 输入、最多比较 240 s。新接口：`POST /api/same-song`（`file_a`/`file_b` + 选填 `conditions`；单文件 ≤ `MAX_UPLOAD_BYTES`，空文件 400，条件非对象/非布尔 400）、`GET /api/same-song/{id}`、`GET /api/same-song/{id}/result`、`GET /api/same-song/{id}/media/{a|b}`（视频且浏览器兼容编码/封装直接返回原视频，否则返回 MP3 试听）、`GET /api/same-song/{id}/audio/{a|b}`；`/api/health` 增加 `same_song{available,version:1,max_seconds:240}`；访问口令中间件自动覆盖。
+- **前端（`static/index.html` / `app.js` / `styles.css`）**：导航新增「同曲鉴定」（`#/same`）；新增科普 hero、双文件槽（点击/键盘/拖拽/更换/移除/跨重渲染保留，音频或带音轨视频、至少 3 s、文件大小校验）、6 项条件下拉、开始/处理中页（进度条 + 事件日志 + 阶段百分比 4→8→10/35→36/62→68→88→100）、结果页（判定卡、大号复现一致度与 65/85 刻度、同曲匹配 chips 与回退警告、A/B 对照播放器 + 同步播放/暂停/回到开头、情境条件面板与差异线索、5 个分项卡及公式/指标、局部窗口网格、证据解读、方法与局限、免责声明、复制结论/导出 JSON/重新比对）。视频在 mp4/mov/m4v/webm + H.264/VP8/VP9/AV1 时直接 `<video>` 原视频，HEVC 等自动退回 MP3 试听（避免黑屏无声）。结果页支持 `#/same-job/<id>` / `#/same-result/<id>` 路由与 1 s 轮询。
+- **测试**：新增 `tests/test_same_song.py` 12 项（SHA-256 重复文件短路、同音频 near_duplicate、allpass g=0.85 模板复现 suspicious≥85、类人变体非 suspicious、不同旋律 different_song、+3 半音仍同曲、过短抛 SameSongError、波形时移相关、条件全变化/全一致/未知项不视为相同、JSON 可序列化）；全套 **57 项**通过，`node --check static/app.js` 通过，`compileall app.py core tests` 通过。
+
+### 回归（仅工程验证，不是准确率声明）
+
+- **合成样本**：`a.wav` vs `template.wav`（g=0.85 全通）→ `suspicious_reproduction` 97.4（音高 100 / 节奏 95 / 音色 99.9 / 动态 100 / 波形 85.7，因合成音轨 Demucs 输出 RMS 0.0006 远弱于混音 0.2321 触发混音回退，页面明确标弱旁证）；`a.wav` vs `human.wav`（14 音分抖动、45 ms 时值、6% 时长、24 音分颤音、2.2 dB 强度、亮度 1.18、加噪）→ `natural_variation_context` 61.0（音高 57.2 / 节奏 58.9 / 音色 83.6 / 动态 78.9 / 波形 0）；`a.wav` vs `other.wav` → `different_song` 内容 33.4%。
+- **真实样本**：`50377901ecd2` 29.39 s 竖屏直播视频与「同段音频 0.985× 变速 + 1.8 kHz +2.5 dB EQ + 0.9× 音量」变体 → 两轨均 Demucs 人声分离，`natural_variation_context` 57.3（内容 96.4%，音高 36.8 / 节奏 65.4 / 音色 82.7 / 动态 88.7 / 波形 0，11 窗 3 hot）；转 H.264 480p 后再测 → 57.9，`browser_video=True`，`/media/a` 返回 `video/mp4`，结果页 `<video>` 与音频播放器点击局部窗口后同步跳转并播放（A/B currentTime≈3.61/3.71 s，paused=false）。
+- **条件表单回归**：修正 `same_device/same_environment/same_processing` 的 true=「相同」语义在界面选项值与后端解释间的映射（之前选「不同」会发送 true 被当成相同）；修复后页面选「不同（换了设备）」+「情绪有明显变化」正确显示「条件有变化（2 项）· 录音设备/话筒/声卡、情绪与演绎意图」。修复同曲结果页长门槛 chip 因 `white-space:nowrap` 溢出卡片的问题；负零时移显示为 0。
+- 单文件检测的模型权重、综合概率融合公式与其他维度阈值不变；版本号同步到 `1.15.0`。
+
 ## [1.14.0] — 2026-12-26
 
 ### 新增
