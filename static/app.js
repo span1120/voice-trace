@@ -1,7 +1,7 @@
 'use strict';
 /* ==========================================================================
    声鉴 VoiceTrace — 前端应用
-   原生 JS 单页应用：首页 / 实时处理 / 取证结果 / 听看辨别 / 技术原理 / 历史 / 麦克风
+   原生 JS 单页应用：首页 / 实时处理 / 取证结果 / 听看辨别 / 互动辨假 / 技术原理 / 历史 / 麦克风
    ========================================================================== */
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -199,6 +199,7 @@ function parseHash() {
   if (h.startsWith('/same-job/')) return { name: 'same-job', id: h.slice(10).split('?')[0] };
   if (h.startsWith('/same')) return { name: 'same' };
   if (h.startsWith('/guide')) return { name: 'guide' };
+  if (h.startsWith('/interact')) return { name: 'interact' };
   if (h.startsWith('/tech')) return { name: 'tech' };
   if (h.startsWith('/compute')) return { name: 'compute' };
   if (h.startsWith('/history')) return { name: 'history' };
@@ -214,6 +215,7 @@ async function route() {
   if (r.name === 'same-job') { setActiveNav('same'); openSameJob(r.id, token); return; }
   if (r.name === 'same-result') { setActiveNav('same'); openSameResult(r.id, token); return; }
   if (r.name === 'guide') { setActiveNav('guide'); renderGuide(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'interact') { setActiveNav('interact'); renderInteract(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'tech') { setActiveNav('tech'); renderTech(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'compute') { setActiveNav('compute'); renderComputeSettings(token); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'history') { setActiveNav('history'); renderHistory(token); window.scrollTo({ top: 0 }); return; }
@@ -369,7 +371,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.19.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.20.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -486,7 +488,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.4</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.20</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -3044,10 +3046,683 @@ function renderGuide() {
     </div>
     <div class="guide-cta-actions">
       <a class="btn btn-primary btn-lg" href="#/">去检测台上传文件 ${icon('arrow', 16)}</a>
+      <a class="btn btn-ghost btn-lg" href="#/interact">${icon('speech', 16)} 去互动辨假</a>
       <a class="btn btn-ghost btn-lg" href="#/tech">看技术原理</a>
     </div>
   </section>`;
   bindGuide();
+}
+
+/* ==========================================================================
+   互动辨假（v1.20 新增）：通过现场互动一层一层识别假唱
+   ========================================================================== */
+const INTERACT_LAYERS = [
+  {
+    id: 'l0', num: '00', tag: '先立基线', icon: 'file', title: '先存档、再看 30 秒：不互动先排除链路干扰',
+    lead: '任何互动之前，先把原始素材、平台链路和平时状态记下来。这一步不计异常，但决定后面的观察有没有意义。',
+    strength: '基础 · 不计异常',
+    tests: [
+      {
+        id: 't01', name: '保存原文件，记录平台链路', brief: '先保存原始录屏/回放，记下平台、开播时间、延迟、美颜和麦的位置。',
+        script: '（不用对主播说话）从开口前 10 秒开始录屏，保留到互动结束后 30 秒；优先平台原始回放或本机录屏，不要用二次转发、变速、消音版。',
+        watch: '画面清晰度/帧率、整段是否有固定音画延迟、是否频繁切镜头、麦克风挡不挡嘴、有没有明显美颜/磨皮或补帧。',
+        human: '真唱也会受蓝牙、投屏、直播推流延迟、声卡压限影响；先记下这些，避免把链路问题当破绽。',
+        ai: '预录对口型、实时驱动、换声都可能受同一链路影响；一次口型不齐不能定罪。',
+        caution: '不要只截一张图或只保存 5 秒短视频；不要上传无授权隐私内容。',
+        next: '确认原文件可回放后，再开始第 1 层轻互动。',
+      },
+      {
+        id: 't02', name: '认清它可能属于哪条技术链', brief: '先分清是预录对口型、实时 AI 驱动、实时换声/修音，还是真唱；不同链破绽不同。',
+        script: '（观察即可）记下：有没有现场说话？伴奏从哪来？耳返、调音台、声卡、导播切画面是否可见？画面是否只有固定机位？',
+        watch: '话声与歌声是否同源、动作是否总慢半拍、是否反复同一段、是否一旦离开镜头就出问题。',
+        human: '真实现场通常有环境声、换气、衣服/手部/脚步噪声和随动作变化的音量。',
+        ai: '预录/对口型强在“唱得完美”，弱在“改不了内容、接不住突发”；实时 AI 强在“能跟随一点”，弱在生理细节与长时稳定性。',
+        caution: '不要凭价格或界面猜架构；同一产品可能叠加预录、换脸、实时变声。',
+        next: '带着最可能的 2 条假设进入下一层，一次只验证一个。',
+      },
+      {
+        id: 't03', name: '不互动先看 30 秒基线', brief: '观察呼吸、口型、表情、麦距、重复段落；把“平时就这样”与互动后的变化分开。',
+        script: '（先不说话）安静看 30 秒：挑一句长音、一句快字、一次换气、一次抬手或调整麦克风。',
+        watch: '换气时肩颈/胸口是否起伏；口型开合是否有连续过渡；表情是否随歌词变化；拿麦/转头的瞬间音量是否改变；同一段是否逐帧复制。',
+        human: '真唱基线也会有习惯动作、口头禅和固定台风；重点是这些现象是否与声音形成同一条因果链。',
+        ai: '对口型常见口型和表情分离、长音前不吸气、手离麦音量不变；但美颜滤镜和低码率会让口型看起来更假。',
+        caution: '不要边看脸边听歌——大脑会自动替口型“补声音”；先静音看，再闭眼听。',
+        next: '记下 2–3 个基线时间点，进入第 1 层轻互动。',
+      },
+    ],
+  },
+  {
+    id: 'l1', num: '01', tag: '轻互动', icon: 'speech', title: '先看“说话—唱歌”是不是同一个人、同一套声音链',
+    lead: '从不需要对方改变唱法的互动开始：点歌、说一句非歌词的话、清唱、招手。难度最低，也最不容易让对方不舒服。',
+    strength: '弱线索 · 低风险',
+    tests: [
+      {
+        id: 't04', name: '请他说一句不在歌词里的话', brief: '点歌、打招呼、介绍下一句歌词，看“说话—唱歌”是否同一套声音与呼吸。',
+        script: '可以点歌或问一句：“接下来这首歌叫什么？可以先用说话的声音介绍一下，再唱一句吗？”',
+        watch: '说话声与歌声的音色、空间混响、音量是否连续；说话时有没有吸气、停顿、自然语气；切回唱歌是否要重新起拍/找音。',
+        human: '真人从说话切到唱歌通常会调整呼吸和发声位置，可能清嗓、笑一下或想一下；音色不完全一样很正常。',
+        ai: '只对口型常只有唱歌轨，说话时没有声或改播另一段；部分实时驱动在说话—唱歌切换时明显卡顿、延迟、音色断层。',
+        caution: '主播可能不想说话、在唱歌间隙不互动或有平台延迟；拒绝说话不是罪证。',
+        next: '记录切换处的时间点，再进入清唱测试。',
+      },
+      {
+        id: 't05', name: '请他不带伴奏清唱一句', brief: '去掉伴奏和混音掩护，听最原始的气息、音准、尾音与环境声。',
+        script: '“能把副歌最后一句不加伴奏清唱一下吗？就一句，我想听听现场的声音。”',
+        watch: '清唱时是否真的有呼吸、换气、轻微音高波动、尾音收束和环境混响；伴奏是否真的停掉；是否还敢拖长音。',
+        human: '真人清唱可能音准不如伴奏时稳、会找音、会笑场、会要求给个起音；这些“不完美”反而符合现场。',
+        ai: '预录/固定轨若只静音伴奏，人声仍是精修成品；实时换声/修音在无伴奏时也可能暴露机械音高或缺少气口。',
+        caution: '专业歌手清唱也可以很稳；声卡混响、耳返和修音仍然存在；“清唱完美”不能直接判 AI。',
+        next: '如果对方愿意，再试改词或改调。',
+      },
+      {
+        id: 't06', name: '打断一下：招手、看镜头、喝口水', brief: '在唱的同时请他做一个不需要中断声音的小动作，看身体—呼吸—声音是否耦合。',
+        script: '“可以边唱边看一下镜头挥个手吗？”或“唱完这句喝口水，再接着唱下一句。”',
+        watch: '挥手/转身/低头时呼吸和声音是否变化；喝水时声音是否真的停、有没有吞咽/呼吸/笑声；动作是否自然连续。',
+        human: '真人在喝水、弯腰、大笑时很难保持完全不变的唱歌声；动作会带出衣服摩擦、呼吸变急、音量变化。',
+        ai: '预录+对口型或循环画面可能手在动、嘴还在完美唱；喝水时声音不断或突然切歌；动作模板循环明显。',
+        caution: '直播只拍上半身、画面有延迟、切镜头会遮掉动作；不要要求危险或大幅度动作。',
+        next: '把观察到的“动作—声音”时间点记下来，进入第 2 层。',
+      },
+    ],
+  },
+  {
+    id: 'l2', num: '02', tag: '改内容', icon: 'sliders', title: '改词、改调、突然停：让预录轨跟不上的最简单办法',
+    lead: '固定音轨最怕“临时改变”。这一层开始真正增加难度，但只要求改一个字、变一点调或停两秒，不刁难、不连续轰炸。',
+    strength: '中线索 · 最常用',
+    tests: [
+      {
+        id: 't07', name: '改词：把下一句换两个字', brief: '让固定歌词/预录轨跟不上的最小改动；看声、画、字幕哪一轨先露馅。',
+        script: '“下一句能把‘月亮’换成‘路灯’再唱一遍吗？只改这两个字。”或“把最后两个字换成我的名字/‘今天’，可以吗？”',
+        watch: '是否真的唱出新词；口型、字幕、声音是否一起变；对方是思考、询问、试唱、笑场、重来，还是原词原调毫无影响地继续。',
+        human: '真人可能没听清、忘词、想几秒、改得别扭或笑场，但声音通常会跟着内容变；给一次重复或更简单的单字替换。',
+        ai: '固定音轨改不了词：可能只改屏幕字幕、口型对不上；需要重新合成的系统会有明显延迟、断句或发音怪异；预录对口型可能直接切回原唱。',
+        caution: '不会即兴/不熟歌词/直播禁改词都很常见；“没改成”只能记作待复核，不能单独定罪。',
+        next: '改词异常时重复一次并换更简单字；同时做改调或停顿交叉验证。',
+      },
+      {
+        id: 't08', name: '改调：升/降一点，或换个起音', brief: '让固定音高网格和预录伴奏对不上；重点听人声有没有真的跟着变。',
+        script: '“把这一句唱低一点/高一点再唱一遍，可以吗？”或“不用伴奏，从低一点的音起这一句。”如果对方懂乐理，可问“降一个半音/升一个调试试”。',
+        watch: '伴奏变调时，人声是否仍在原调；人声整体变调是否出现共振峰失真（变尖/变闷、像加速或降速）；清唱起音是否自然找音；换调后换气、表情、口型是否跟着变。',
+        human: '真人会找音、可能试两次、会清嗓或调整发声；专业歌手可顺畅移调，但仍有呼吸和音色变化。',
+        ai: '固定音轨改调常出现“伴奏走了、人声没走”或整条轨一起变调后的机械感；实时换声可跟随但共振峰和细节容易不自然，且反应有延迟。',
+        caution: '“高一点/低一点”对方可能理解成音量或情绪；不会乐理不是破绽；高音失败也不是罪证。',
+        next: '若改调跟随正常，别急下结论，进入第 3 层看生理与嘴型门控。',
+      },
+      {
+        id: 't09', name: '战术性停顿：突然停两秒再进', brief: '看“停”的瞬间是哪几层一起停：嘴、声带、呼吸、伴奏、混响尾音，还是全部同毫秒消失。',
+        script: '“我数三下，到‘三’的时候你突然停两秒不出声，然后从下一句接上，可以吗？”或“唱到这句最后一个字停住两秒，再继续。”',
+        watch: '停的瞬间：嘴、表情、身体谁先停；吸气/呼气是否还在；伴奏是否继续；混响有没有自然衰减尾音；是否有半个字没收住、笑场、重新找拍。',
+        human: '真人突然停时通常还有呼吸惯性、表情反应、身体动作和房间混响尾音；伴奏不会因为人停就瞬间消失。',
+        ai: '对口型/预录常停不住，或画面停、声音继续；若由按键/导播/嘴型检测统一控制，可能嘴、人声、伴奏甚至尾音在同一瞬间全断，干净得不符合声学。',
+        caution: '导播手动静音、声卡一键停播、平台延迟也会造成整轨同步停；必须看伴奏是否也停、重复两次、结合尾音与动作。',
+        next: '记录停顿时各层的时间差；再用闭口哼鸣/遮挡测试验证是否嘴型门控。',
+      },
+    ],
+  },
+  {
+    id: 'l3', num: '03', tag: '破生理', icon: 'wave', title: '破音、笑咳、闭口哼鸣、遮挡：看声音是否被身体和嘴型“管着”',
+    lead: '这一层专门打破“完美输出”：真实的破音、呼吸事件和物理遮挡会改变声音；靠视觉开关或固定轨的声音，往往会在这里露馅。注意保护对方嗓子与尊严。',
+    strength: '中强线索 · 需控尺度',
+    tests: [
+      {
+        id: 't10', name: '破音、喊唱、真假声切换', brief: '让声音离开精修舒适区：听破音是否带真实声带失控和身体反应，还是像贴上去的效果。',
+        script: '“这句高音可以用真声顶一下吗，破音也没关系，不用修得那么完美。”或“先轻轻唱，再用喊唱的感觉唱同一句。”',
+        watch: '破音瞬间音高是否掉、有没有气声/嘶哑、颈部与下颌是否用力、有没有吸气或笑场；之后恢复是否自然；真声/假声切换时音色和共鸣是否变化。',
+        human: '真人顶高音可能出现音高失守、破音、换气变急、脸和脖子用力，之后笑着重来；专业歌手也可能稳稳唱住。',
+        ai: 'AI/修音可能始终光滑无失控，或“破音”像单独贴上去的音效：音色与前后不连续、身体没反应；换声区可能全程同一音色。',
+        caution: '一次破音不证明真人，完美高音也不证明 AI；故意逼唱高音/破音可能伤嗓，只试一次，对方不舒服立刻停止。',
+        next: '记录破音/换声时身体与声音是否同步；继续做笑咳或遮挡测试。',
+      },
+      {
+        id: 't11', name: '笑、咳、叹气、喝水打断', brief: '突发非歌曲声音最难提前对齐：听声音是否被真实呼吸事件打断。',
+        script: '“唱到一半突然笑一下/叹口气，再接着唱，可以吗？”或“先喝口水、清一下嗓，再唱下一句。”',
+        watch: '笑声、咳嗽、叹气是否带真实气息并打断歌声；恢复时有没有换气、沙哑或笑音残留；喝水时声音是否停；这些声音与画面是否同一空间。',
+        human: '真人笑起来会漏气、音高抖、句子断掉；咳嗽/叹气会改变喉位和呼吸，恢复时需要重新起音。',
+        ai: '预录/对口型常出现画面在笑、声音还在平稳唱；或笑声/咳声像外挂素材，音色、混响、音量与歌声不一致。',
+        caution: '主播可以忍住不笑、不喝水、清嗓不发声；预录笑声也可能很自然，必须看连续动作与声学衔接。',
+        next: '把“非歌曲声音”的时间点记下来，与基线对比。',
+      },
+      {
+        id: 't12', name: '闭口哼鸣、遮嘴、侧脸：测试是否“看嘴放声”', brief: '专门识别靠嘴型/人脸关键点触发的 AI 假唱：嘴闭或看不见嘴时，声音是否异常消失或异常不断。',
+        script: '“把嘴闭紧，用鼻子哼一句‘嗯——’，不要张嘴。”→“用手挡住嘴继续唱一句。”→“侧过脸或低头唱下一句，让我还能听到声音。”',
+        watch: '闭口哼鸣是否变成闷闷的鼻音、音量变小、字听不清；遮嘴/侧脸后歌声是否继续但变闷；还是嘴唇一合/一遮/一转开，人声立刻断掉、卡顿或直接只剩伴奏；反过来，嘴闭紧仍有清晰歌词和完美齿音也要注意。',
+        human: '真人闭口能哼鸣但不是清晰歌词；手挡嘴会变闷、拿远会变小声；侧脸声音基本不变。',
+        ai: '视觉嘴型检测常把“嘴张开/可见”当成播放开关，嘴闭/遮挡/侧脸就断声；固定音轨则可能嘴闭了还在唱清晰歌词。',
+        caution: '手真的挡住麦克风或离麦太远会让声音变小/变闷，不等于断声；正常歌手被要求“闭嘴唱歌”也会停，所以一定要求“哼鸣”并给明确示范。',
+        next: '如果每次遮挡/闭口都精确断声，记录时间点并重复 2 次；不要当众嘲讽，继续取证。',
+      },
+      {
+        id: 't13', name: '麦距、转身、走动：声音是否跟着物理动作变', brief: '真实拾音有近讲效应、距离衰减和环境变化；完美不变的声音可能不在现场拾音。',
+        script: '“把麦克风慢慢拉远一点再拉近，继续唱同一句。”或“一边唱一边慢慢转身/走两步/稍微蹲一下。”',
+        watch: '音量、低频厚度、呼吸声、衣服摩擦、脚步、房间混响是否随距离和位置变化；动作与节拍是否互相影响。',
+        human: '真唱拿远麦会变小声、低频变薄、空间变远；走动会带来脚步/衣服声和呼吸变化。',
+        ai: '预录/对口型常见无论麦离多远、手怎么动，音量音色像录音棚成品；实时驱动偶尔会加“空间效果”但细节难完全一致。',
+        caution: '声卡压缩/自动增益、头戴麦/领夹麦、调音师会减小变化；不要要求奔跑、跳跃等危险动作。',
+        next: '用录屏保留动作与声音，送检测台做声画与物理一致性复核。',
+      },
+    ],
+  },
+  {
+    id: 'l4', num: '04', tag: '加负荷', icon: 'layers', title: '即兴、变拍、边唱边动：让提前编排赶不上实时思考',
+    lead: '这一层调动语言、记忆、节奏和身体协调。真人可以失败，关键看“失败与修复是否像人”；高配 AI 可能通过部分项目，所以更要注意个体差异。',
+    strength: '强线索 · 个体差异大',
+    tests: [
+      {
+        id: 't14', name: '即兴填词、接龙、反义词', brief: '即兴要同时调动语言、记忆、旋律和发声，提前生成的轨道很难实时配合。',
+        script: '“用‘路灯’这个词即兴加一句歌词，旋律随便。”或“我说上句，你接下一句，不能唱原词。”',
+        watch: '反应时间、眼神与思考、试唱/笑场/停顿、改词后的节奏和音高是否自然；有没有答非所问、重复原词、长时间卡住后突然切回原轨。',
+        human: '不会即兴、想很久、唱得别扭都很正常；真人即兴常会重复一个安全句型、笑场或要求换简单词。',
+        ai: '固定轨完全接不住；实时文本生成/歌声克隆可能有数秒延迟、断句生硬、发音或语义不对；对话模型也可能绕过唱歌直接说话。',
+        caution: '即兴能力个体差异极大，不会即兴绝不能当 AI 证据；给简单的词、允许想几秒、允许拒绝。',
+        next: '若接不住，记录“卡住—恢复”的方式；继续变拍/和声测试。',
+      },
+      {
+        id: 't15', name: '变拍、变风格、现场和声', brief: '让节奏、风格和声部关系临时改变，看系统能否跟着人走而不是照着预设播。',
+        script: '“把这一句放慢一半再唱。”或“用说话的方式把这句念出来，再马上唱回旋律。”或“我哼一个长音，你能分一个和声吗？”',
+        watch: '节奏是否真的变慢但不断裂；念白转唱是否自然找拍；和声是否独立不跑回主旋律、能否听到两个声部；换气是否重新安排。',
+        human: '真人可能做不到、笑场、需要试；能做到时会重新找拍、换气、调整音色。',
+        ai: '预录/固定轨无法变拍或直接切回原速；实时模型可能延迟、节奏机械、和声又跑回原唱；多声源 AI 偶发同时叠两个声线。',
+        caution: '不是每个歌手都会即兴和声；不能要求非专业主播完成高难度任务；看“尝试方式”而不是只看成功与否。',
+        next: '记录是否出现节拍/速度突然跳回原轨；进入体力负荷测试。',
+      },
+      {
+        id: 't16', name: '边唱边动：踏步、蹲起、转一圈', brief: '真实唱歌靠呼吸和核心控制；身体负荷会立刻改变气息、音高和声音稳定度。',
+        script: '“一边唱这句一边原地踏两步。”或“慢慢蹲一下再起来，尽量别停，唱完这一句就好。”',
+        watch: '呼吸是否变急、声音是否抖、脚步/衣服声是否进入麦克风、动作是否与节拍耦合、停下来后是否喘。',
+        human: '运动会改变呼吸和声音；即使专业歌手也会在动作后有换气、衣服声、轻微不稳。',
+        ai: '对口型/预录可能声音仍稳如 CD，画面动作和呼吸/声音互不牵连；循环动作可能重复。',
+        caution: '专业歌手体能好、直播可能只拍上半身、麦克风可能离得远；不要要求危险动作或勉强身体不适的人。',
+        next: '用录屏记录动作前后 5 秒，做声画一致性复核。',
+      },
+      {
+        id: 't17', name: '同一句反复唱、隔一会儿再点', brief: '看每遍的自然差异、疲劳和记忆：真人的每一遍都不一样，固定轨会逐字复制。',
+        script: '“同一句连着唱三遍，每遍换一点情绪或音量。”过 2–3 分钟后再点：“刚才那句还能再唱一遍吗？”',
+        watch: '每遍的换气位置、尾音、颤音、装饰音、音高是否自然变化；是否越唱越累、沙哑、改动处理；隔一会儿再唱是否记得刚才改过的词。',
+        human: '真人每遍都有微差，情绪/音量变化会带来音色和气息变化；唱多了会累、会调整。',
+        ai: '预录/固定轨可能逐字逐帧完全相同；实时模型也可能每遍几乎一模一样或突然复读原轨；记忆改词可能丢失。',
+        caution: '专业歌手可以很稳定，后期修音/叠和声也会制造“复制感”；不要只凭“太稳”定罪；注意平台循环切片。',
+        next: '把重复段落与原文件送同曲鉴定/检测台复核。',
+      },
+    ],
+  },
+  {
+    id: 'l5', num: '05', tag: '留证据', icon: 'target', title: '录屏、原文件、同曲鉴定：把互动线索变成可复核证据',
+    lead: '互动只是发现疑点；最后一步是把疑点固定成原始文件、时间点和可追溯的证据切片。原文件越完整、视频越长，能复核的窗口越多。',
+    strength: '取证 · 不是互动本身',
+    tests: [
+      {
+        id: 't18', name: '多机位/平台原回放/时间戳', brief: '互动线索要能回看：固定单机位和二次录制会让证据变弱。',
+        script: '（不用对主播说）用另一台设备拍下全过程，或保存平台原始回放；记下你提出请求的时间、对方回应的时间、平台显示的延迟。',
+        watch: '只录到主播还是能录到伴奏/环境；画面是否循环、观众/时钟/手部是否连续；请求与反应差几秒；是否切镜头/美颜强度变化。',
+        human: '网络延迟、切镜头、平台压缩、蓝牙耳返会让真唱看起来“慢半拍”；固定机位不等于假。',
+        ai: '预录/循环画面常只有固定机位、背景/手部重复、互动请求前后毫无变化；多机位能暴露口型循环或换脸边缘。',
+        caution: '录制公开内容用于个人核实也要遵守平台规则和当地法律；不要传播他人隐私或未核实指控。',
+        next: '保存原文件后，进入检测台上传原始音视频。',
+      },
+      {
+        id: 't19', name: '原文件送检测台：看证据而不是只看总分', brief: '把互动发现的时间点交给 VoiceTrace 做切片追溯、声画/口腔/预备动作/多声源/修音与画面 AI 复核。',
+        script: '打开检测台，上传原始、无损伤、无二次转码的音频或录屏；视频越长、证据窗越多。若用远程算力，只选你信任的节点。',
+        watch: '重点看异常时间点对应的证据切片：口型/元音、呼吸链、神态—歌声情绪、口腔状态、预备动作、多声源、修音痕迹、画面 AI；注意模型分数与证据链是否互相支持。',
+        human: '真人也会因镜头遮挡、美颜滤镜、压缩、紧张或修音出现个别异常分；看完整证据链，不靠单一分数。',
+        ai: 'AI 假唱可能在某维度高分或模型分数高，也可能被新生成器骗过；检测结果只是可复核参考，不是司法鉴定。',
+        caution: '不要只看总分；不要因“检测 98%”就去网暴他人；上传前确认你有权处理该文件。',
+        next: '导出报告、保留原文件与互动时间点，需要时寻求人工听审或平台正式举报。',
+      },
+      {
+        id: 't20', name: '同曲鉴定：两段不同时间唱同一首', brief: '真人每次唱同一首都会受情绪、疲惫、嗓子、环境、设备影响而不同；固定轨/克隆轨可能异常一致。',
+        script: '找到同一首歌、同一人不同时间的两次现场（不同日期/不同场次），进「同曲鉴定」上传两段原文件对比。',
+        watch: '两段的换气、尾音、装饰音、节奏、音高、音色是否自然不同；有没有一段是原唱/预录复制的；差异是否能用状态、设备、环境解释。',
+        human: '同一个人在不同日期唱同一首，呼吸、力度、装饰音、瑕疵都会变，这是真实演唱的自然差异。',
+        ai: 'AI 可以生成很多遍，但可能重复同一套唱法、同一尾音/换气；若两段逐字逐音几乎完全相同，先怀疑同一预录轨或复制，不一定是 AI 生成。',
+        caution: '专业歌手+修音/同套伴奏也可能很接近；同曲鉴定是辅助证据，不单独定罪；不要把他人未公开私人录音拿来对比。',
+        next: '把同曲报告与单文件检测、互动记录放在一起，再决定是否公开或举报。',
+      },
+    ],
+  },
+];
+
+const INTERACT_TIERS = [
+  {
+    tier: '低价位 / 入门', tone: 'amber', arch: '预录或虚拟歌姬对口型',
+    can: '固定音轨播放；人工或模板化嘴型/表情驱动；改词、改调基本靠重新做一条轨。',
+    leak: '内容改不动；物理动作和声音脱节；遮挡嘴、说话、喝水时容易露馅。',
+    test: '先做第 1–2 层：点歌说话、改词、改调、突然停；再用闭口哼鸣/遮挡复核。',
+    caution: '低价不等于一定假；真主播也可能只放伴奏，不用互动法硬套。',
+  },
+  {
+    tier: '中价位 · 直播对口型/换脸', tone: 'blue', arch: '预生成歌声 + 人脸/嘴型实时驱动',
+    can: '嘴型对得更准，可能支持实时换脸、表情驱动、歌词字幕同步；声音仍是预生成或半固定轨。',
+    leak: '突发指令接不住；嘴闭/遮嘴/侧脸可能断声；“嘴一停声也停”过于同步；呼吸/破音/麦距不耦合。',
+    test: '第 2–3 层交叉：改词看声画字三轨；突然停看各层时间差；闭口哼鸣、遮嘴、拉远麦看声音是否消失或纹丝不动。',
+    caution: '视觉嘴型检测在遮挡/侧脸下也可能只是识别失败；声卡压限会掩盖麦距变化。',
+  },
+  {
+    tier: '中高价位 · 实时克隆/换声', tone: 'cyan', arch: '实时 AI 歌声克隆、换声或强修音 + 驱动',
+    can: '能跟随部分现场说话/唱歌输入，改词或改调可能有延迟地跟随；音高、音色较稳。',
+    leak: '陌生词/绕口令/即兴容易卡；换气、破音、真假声转换和长时疲劳不自然；说话—唱歌切换可能有断层或延迟。',
+    test: '第 3–4 层：要它顶高音/破音、笑咳打断、陌生词即兴、变拍、边唱边动、连续唱三遍；看恢复与疲劳是否像人。',
+    caution: '专业歌手和强修音也会很稳；实时克隆可能只延迟半秒到几秒，不要把“慢半拍”都当网络卡。',
+  },
+  {
+    tier: '高价位 · 端到端实时生成', tone: 'purple', arch: '实时生成歌声、语音、口型甚至表情',
+    can: '常规点歌、简单改词、短句互动可能都能过；表情/口型比前几档更自然，迭代很快。',
+    leak: '真正即兴与复杂认知运动任务、细微生理耦合、长时稳定性和“原文件取证”仍可能露出问题；常规测试可能全过。',
+    test: '不要只靠一个互动：拉长到 5–10 分钟，观察疲劳/记忆/细微不一致；保留原文件，交给检测台与同曲鉴定做多证据收敛。',
+    caution: '不能因为“互动全过”就判真人；技术更新很快，本表只按典型架构给思路，不点名、不评价任何品牌。',
+  },
+];
+
+const INTERACT_DEEP = [
+  {
+    id: 'lyric', tag: '高频 01 · 改词', title: '“把下一句换两个字”：为什么预录轨最怕改词',
+    mechanism: '预录/对口型播放的是固定音频和固定歌词对齐；实时文本生成歌声要先经过语音识别、文本改写、重新合成，链路长、延迟高。',
+    how: '只改一个字或一个词（“月亮”→“路灯”），不要整段重写；先给一次重复，再换更简单的词，给对方 2–3 秒反应。',
+    human: '真人可能没听清、笑场、想一下、改得别扭，但嘴、声、字幕大体一起变，之后会自我修正或要求重来。',
+    ai: '固定轨常见“字幕变了声没变”“口型继续对原词”“人声延迟后突然切回原唱”；实时系统可能有明显延迟、发音怪异或只改字幕。',
+    caution: '不会即兴、版权限制、直播不允许改词或对方听不清都会导致“没改成”，只能记待复核。',
+    record: '对应记录项：T07 改词',
+  },
+  {
+    id: 'key', tag: '高频 02 · 改调', title: '升一点、降一点：人声有没有跟着伴奏走？',
+    mechanism: '固定音高和伴奏调性是预先做好的；实时变调如果只改音高不改共振峰，会像变声器；预录轨则可能出现人声不跟伴奏走。',
+    how: '先要求“唱低一点/高一点”，对方懂乐理再问“降一个半音”；再做一次无伴奏起音。观察伴奏与人声是否一起变、音色是否自然。',
+    human: '真人会找音、试唱、可能失败或清嗓；移调后换气、口型、表情、共鸣依然跟着身体走。',
+    ai: '固定轨常见伴奏变调而人声仍在原调；整轨变速变调会出现花栗鼠/低沉机械感；实时修音可能音高完美但缺少换气与共振峰变化。',
+    caution: '专业歌手能轻松移调；声卡变调、耳返、调音师也可能帮忙；别把“唱得稳”直接当 AI。',
+    record: '对应记录项：T08 改调',
+  },
+  {
+    id: 'crack', tag: '高频 03 · 破音', title: '“破音也没关系”：听破音前后的身体反应',
+    mechanism: '真实破音是声带闭合与气息控制瞬间失守，会牵动颈部、下颌、呼吸和后续恢复；AI/修音通常保留完美输出，或把破音作为采样贴在音轨上。',
+    how: '在对方愿意且嗓子舒服的前提下，只试一次“用真声顶一下，破音没关系”；观察破音前后 3 秒，而不是只听破音本身。',
+    human: '真破音带音高掉落、气声/嘶哑、颈肩用力、吸气、笑场和重来；恢复后声音会有一小段不稳。',
+    ai: 'AI/修音常见一直完美、破音像贴片（音色/空间与前后不一致）、身体没有用力反应；也可能高音全程同一音色。',
+    caution: '专业歌手可以稳稳唱住；故意破音可能伤嗓，绝不催促、不反复逼唱、不嘲笑；完美高音或一次破音都不是单独证据。',
+    record: '对应记录项：T10 破音/喊唱/真假声',
+  },
+  {
+    id: 'pause', tag: '高频 04 · 战术停顿', title: '突然停两秒：看哪几层在同一毫秒消失',
+    mechanism: '停顿最能暴露控制层：真人各生理层和声学尾音有惯性；若音频由按键、导播或嘴型检测控制，可能整条轨零延迟静音。',
+    how: '约好口令突然停两秒再进；观察嘴、呼吸、表情、身体、伴奏、混响尾音、音量衰减谁先停；重复两次，看是否每次毫秒级一致。',
+    human: '真停时可能多唱半个字、漏气、笑场、身体还在律动；伴奏继续、混响自然衰减、呼吸没立刻停。',
+    ai: '预录/对口型可能完全停不住；或嘴、人声、伴奏、尾音在同一毫秒全断，像拉掉总音量；也可能是人工静音/导播切轨。',
+    caution: '声卡一键静音、导播、平台延迟也会造成“全停”，不能只凭一次同步停顿判 AI；要看伴奏轨、尾音、重复性与现场动作。',
+    record: '对应记录项：T09 战术性停顿',
+  },
+  {
+    id: 'mouth', tag: '高频 05 · 嘴型门控', title: '闭嘴哼鸣、遮嘴、侧脸：它是不是“看嘴放声”？',
+    mechanism: '有些实时驱动靠人脸/嘴部关键点决定什么时候播放或静音；看不见嘴、闭嘴或侧脸时，可能误触发“停声”。固定音轨则相反：嘴闭上、声音还在完美唱。',
+    how: '先让主播“闭紧嘴用鼻子哼‘嗯——’”；再用手挡嘴、侧脸或低头继续唱同一句。观察声音是变闷、继续，还是立刻断掉/卡顿/只剩伴奏。',
+    human: '闭口只能哼出鼻音，不可能唱清晰歌词；手挡嘴/侧脸会变闷但不会瞬间断声（除非挡住麦克风）。',
+    ai: '每次一闭嘴/一遮挡/一侧脸就断声，像被视觉开关控制；或者嘴闭紧仍有清晰歌词和完美齿音，说明声音不来自当前嘴部动作。',
+    caution: '手挡麦、离麦太远、切镜头也会改变声音；正常歌手“闭嘴唱歌”会停止，必须明确让对方做“哼鸣”。',
+    record: '对应记录项：T12 闭口哼鸣/遮嘴/侧脸',
+  },
+  {
+    id: 'occlude', tag: '高频 06 · 遮挡与换麦', title: '拉远麦克风、转身走两步：声音有没有经过现场拾音？',
+    mechanism: '真实唱歌是一条物理链：嘴→空气→麦克风→房间→摄像头；动作和距离任何一环变化都会改变声音；预录轨不经过这条链，所以可能纹丝不动。',
+    how: '拿远再拿近麦、原地转身、走两步、低头或侧脸，观察音量、低频、呼吸、衣服摩擦、脚步和混响是否一起变化。',
+    human: '麦拉远变小声、低频变薄、空间变远；走动有脚步/衣服声和呼吸变化，动作会影响气息。',
+    ai: '预录/对口型常见离麦多远、怎么转身，声音都像棚录成品；实时驱动偶有模拟空间感但细节难全对。',
+    caution: '声卡自动增益/压缩、领夹麦、调音师会掩盖变化；不要要求危险动作，安全第一。',
+    record: '对应记录项：T13 麦距/转身/走动（另看 T03 基线）',
+  },
+];
+
+const INTERACT_BRANCHES = [
+  ['对方直接拒绝或说“不方便”', '可能害羞、疲惫、不会、平台不允许；不构成任何证据。', '不追问，尊重拒绝；保留原文件，回到不打扰观察与检测台。'],
+  ['“我不会即兴/记不住词”', '真人即兴能力差异极大，非常常见。', '改成单个字替换，或只做改调/停顿；允许想几秒，不强迫。'],
+  ['改词后笑场、唱错、要求重来', '真人会试错、自修正；也可能是演出来的。', '看声、画、字幕是否一起变，记录“错误如何修复”，不要只笑场就判真。'],
+  ['要清嗓、调耳返、找起音、调整麦', '符合现场生理与设备调整，是弱真人线索。', '给时间并记录动作与声音衔接；不要催。'],
+  ['改词后长时间卡住、答非所问', '固定轨或实时生成可能接不住；也可能是没听清。', '重复一次并换更简单的词；若仍卡，记为异常，用改调/停顿交叉验证。'],
+  ['字幕变了，声音和口型都没变', '预录/固定音轨，或平台字幕不同步。', '保存原回放；核对口型是否仍对原词；继续做停顿/遮挡测试。'],
+  ['改调后伴奏变了，人声仍在原调', '人声与伴奏分离或人声是固定轨。', '再试无伴奏起音；重复一次，看是否一直如此，并记录时间点。'],
+  ['突然停时嘴、声、伴奏、尾音全同毫秒消失', '控制层统一静音（导播/按键/嘴型门控）可能；人工静音也会。', '看伴奏与尾音是否也停；重复两次；区分人工按键；把原文件交检测台。'],
+  ['一闭嘴哼鸣/遮嘴/侧脸就断声', '视觉嘴型门控，或播放在看“嘴是否可见”。', '先确认没挡麦；重复两次并换侧脸/低头；记录每次触发的时间点。'],
+  ['手拿远麦、转身，声音完全不变', '声音可能不经过现场拾音链；预录/固定轨尤其常见。', '检查是否头戴麦/压限器；录屏并送检测台做物理一致性与声画复核。'],
+  ['破音/高音时身体和声音完全脱节', 'AI/修音或预制效果可能；真人也可能紧张。', '只试一次，不逼唱；看颈肩、吸气、恢复与音色衔接，结合生理证据链。'],
+  ['所有互动都完成得完美', '高配实时 AI 可能通过；也可能是很强、状态很好的真人。', '不能判真人；看长时疲劳、即兴微差、原文件与检测台，保留不确定性。'],
+];
+
+const INTERACT_STORE_KEY = 'vt_interact_record_v1';
+const interactTid = (id) => String(id || '').replace(/^t/i, 'T');
+
+function interactTestDetails(t) {
+  return `<details class="interact-test" data-test-detail="${t.id}">
+    <summary><span class="it-id">${interactTid(t.id)}</span><span class="it-name">${t.name}</span><span class="it-brief">${t.brief}</span></summary>
+    <div class="interact-test-body">
+      <div class="interact-row script"><span class="k">照着说</span><p>${t.script}</p></div>
+      <div class="interact-row"><span class="k">看什么</span><p>${t.watch}</p></div>
+      <div class="interact-row human"><span class="k">真人常见</span><p>${t.human}</p></div>
+      <div class="interact-row ai"><span class="k">常见破绽</span><p>${t.ai}</p></div>
+      <div class="interact-row caution"><span class="k">别误判</span><p>${t.caution}</p></div>
+      <div class="interact-row next"><span class="k">下一步</span><p>${t.next}</p></div>
+    </div>
+  </details>`;
+}
+
+function interactLayerCard(l) {
+  return `<article class="panel interact-layer reveal" id="interact-${l.id}">
+    <div class="interact-layer-head">
+      <div class="interact-layer-num">${l.num}</div>
+      <div class="interact-layer-title">
+        <div class="interact-layer-tags"><span class="guide-tag">${icon(l.icon, 12)} ${l.tag}</span><span class="interact-strength">${l.strength}</span></div>
+        <h3>${l.title}</h3>
+        <p>${l.lead}</p>
+      </div>
+    </div>
+    <div class="interact-tests">${l.tests.map(interactTestDetails).join('')}</div>
+  </article>`;
+}
+
+function interactDeepCard(d) {
+  return `<article class="panel interact-deep reveal">
+    <div class="interact-deep-top"><span class="guide-tag">${d.tag}</span><span class="interact-deep-rec">${icon('target', 11)} ${d.record}</span></div>
+    <h3>${d.title}</h3>
+    <div class="interact-deep-rows">
+      <div class="interact-row"><span class="k">背后机制</span><p>${d.mechanism}</p></div>
+      <div class="interact-row script"><span class="k">具体怎么做</span><p>${d.how}</p></div>
+      <div class="interact-row human"><span class="k">真实现场</span><p>${d.human}</p></div>
+      <div class="interact-row ai"><span class="k">常见破绽</span><p>${d.ai}</p></div>
+      <div class="interact-row caution"><span class="k">不要误判</span><p>${d.caution}</p></div>
+    </div>
+  </article>`;
+}
+
+function readInteractRecord() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INTERACT_STORE_KEY) || '{}');
+    return {
+      states: raw && typeof raw.states === 'object' && raw.states ? raw.states : {},
+      note: raw && typeof raw.note === 'string' ? raw.note : '',
+    };
+  } catch (e) { return { states: {}, note: '' }; }
+}
+
+function getInteractDomRecord() {
+  const states = {};
+  $$('[data-interact-state]').forEach((el) => { if (el.value) states[el.dataset.interactState] = el.value; });
+  const noteEl = $('#interactNote');
+  return { states, note: noteEl ? noteEl.value : '' };
+}
+
+function writeInteractRecord(rec) {
+  try { localStorage.setItem(INTERACT_STORE_KEY, JSON.stringify(rec)); } catch (e) {}
+}
+
+function syncInteractSummary(save = true) {
+  const states = {};
+  let tested = 0, abnormal = 0, unknown = 0, completed = 0;
+  const layerStats = [];
+  INTERACT_LAYERS.forEach((l) => {
+    let done = 0, ab = 0;
+    l.tests.forEach((t) => {
+      const el = document.querySelector(`[data-interact-state="${t.id}"]`);
+      const v = el ? el.value : '';
+      if (v) { states[t.id] = v; done++; tested++; }
+      if (v === 'abnormal') { ab++; abnormal++; }
+      if (v === 'unknown') unknown++;
+    });
+    if (done === l.tests.length) completed++;
+    const prog = document.querySelector(`[data-rec-progress="${l.id}"]`);
+    if (prog) { prog.textContent = `${done}/${l.tests.length}`; prog.classList.toggle('done', done === l.tests.length); }
+    layerStats.push({ id: l.id, num: l.num, tag: l.tag, done, total: l.tests.length, abnormal: ab });
+  });
+  const total = INTERACT_LAYERS.reduce((n, l) => n + l.tests.length, 0);
+  const testedEl = $('#interactTested');
+  const abEl = $('#interactAbnormal');
+  if (testedEl) testedEl.textContent = String(tested);
+  if (abEl) abEl.textContent = String(abnormal);
+  const meter = $('#interactMeter');
+  if (meter) meter.style.width = `${Math.round(tested / total * 100)}%`;
+  const split = $('#interactSplit');
+  if (split) split.textContent = `已测 ${tested}/${total} 项 · 异常 ${abnormal} 项 · 待复核 ${unknown} 项 · 完成 ${completed}/6 层`;
+  const panel = $('#interactRecorderPanel');
+  const verdict = $('#interactVerdict');
+  const abLayers = layerStats.filter((s) => s.id !== 'l0' && s.abnormal > 0);
+  const abNames = abLayers.map((s) => `第 ${Number(s.num)} 层「${s.tag}」`).join('、');
+  if (panel && verdict) {
+    let tone = 'low', text = '';
+    if (tested === 0) {
+      tone = 'low';
+      text = '还没有记录。先做第 0 层（保存原文件、观察基线），再做第 1 层轻互动——不要一上来就逼改词改调。';
+    } else if (abnormal === 0) {
+      tone = 'low';
+      text = tested < 10
+        ? `已记录 ${tested}/${total} 项，暂未发现异常。样本还少，先按顺序补齐第 1–3 层；不要用“没异常”直接判真人。`
+        : `已记录 ${tested}/${total} 项，暂未发现异常。互动全过不代表一定是真人——高配实时生成也可能通过常规测试；请结合原文件与检测台，保留不确定性。`;
+    } else if (abLayers.length >= 3 && abLayers.some((s) => ['l2', 'l3', 'l4'].includes(s.id))) {
+      tone = 'high';
+      text = `在 ${abLayers.length} 个不同层级发现异常（${abNames}）。跨 3 个独立层异常值得保存原文件、记下时间点并送检测台与同曲鉴定复核；仍不要仅凭互动记录公开指控。`;
+    } else if (abLayers.length >= 2) {
+      tone = 'mid';
+      text = `在 ${abLayers.length} 个层级发现异常（${abNames}）。已有跨层线索，但还差一层独立验证：请补齐第 2–4 层的对照测试，再决定是否升级取证。`;
+    } else {
+      tone = 'mid';
+      text = `目前异常集中在 ${abNames || '当前层'}。单层异常可能是链路延迟、听错、紧张、设备或遮挡；按提示重复一次，并进入下一层交叉验证。`;
+    }
+    panel.dataset.tone = tone;
+    verdict.textContent = text;
+  }
+  if (save) writeInteractRecord({ states, note: ($('#interactNote') || {}).value || '' });
+}
+
+async function copyInteractRecordText() {
+  const rec = getInteractDomRecord();
+  const lines = ['声鉴 VoiceTrace · 互动辨假记录', `时间：${new Date().toLocaleString()}`, ''];
+  INTERACT_LAYERS.forEach((l) => {
+    const items = l.tests.map((t) => {
+      const v = rec.states[t.id] || '';
+      const label = v === 'abnormal' ? '发现异常' : v === 'unknown' ? '待复核' : v === 'normal' ? '正常/像真人' : v === 'done' ? '已记录' : '未测';
+      return `  ${interactTid(t.id)} ${t.name}：${label}`;
+    });
+    lines.push(`【${l.num} · ${l.tag}】`, ...items);
+  });
+  const abItems = [];
+  INTERACT_LAYERS.forEach((l) => l.tests.forEach((t) => { if (rec.states[t.id] === 'abnormal') abItems.push(`${interactTid(t.id)} ${t.name}`); }));
+  lines.push('', `异常项（${abItems.length}）：${abItems.length ? abItems.join('；') : '无'}`);
+  lines.push(`备注：${rec.note.trim() || '（无）'}`);
+  lines.push('', '声明：互动记录只是疑点线索，不是判决；需结合原始音视频与 VoiceTrace 检测报告复核，不能作为公开指控、网暴或骚扰他人的依据。');
+  const text = lines.join('\n');
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+  }
+  toast(ok ? '互动记录已复制，可粘贴到笔记或报告' : '复制失败，请手动选择备注框复制', ok ? 'ok' : 'err');
+}
+
+function bindInteract() {
+  const rec = readInteractRecord();
+  $$('[data-interact-state]').forEach((sel) => {
+    sel.value = rec.states[sel.dataset.interactState] || '';
+    sel.addEventListener('change', () => syncInteractSummary(true));
+  });
+  const note = $('#interactNote');
+  if (note) {
+    note.value = rec.note || '';
+    note.addEventListener('input', () => syncInteractSummary(true));
+  }
+  const reset = $('#interactReset');
+  if (reset) reset.addEventListener('click', () => {
+    $$('[data-interact-state]').forEach((sel) => { sel.value = ''; });
+    if (note) note.value = '';
+    syncInteractSummary(true);
+    toast('互动记录已清空');
+  });
+  const copy = $('#interactCopy');
+  if (copy) copy.addEventListener('click', copyInteractRecordText);
+  const openAll = $('#interactOpenAll');
+  if (openAll) openAll.addEventListener('click', () => { $$('.interact-test').forEach((d) => { d.open = true; }); });
+  const closeAll = $('#interactCloseAll');
+  if (closeAll) closeAll.addEventListener('click', () => { $$('.interact-test').forEach((d) => { d.open = false; }); });
+  $$('[data-interact-target]').forEach((btn) => btn.addEventListener('click', () => {
+    const el = document.getElementById(btn.dataset.interactTarget);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  syncInteractSummary(false);
+}
+
+function renderInteract() {
+  cleanupResultCharts();
+  const methodCards = [
+    ['01', '先问再做', '“方便做个现场小测试吗？不方便没关系。”尊重拒绝；不刷屏、不逼唱、不羞辱。', 'shield'],
+    ['02', '一次只改一个变量', '这一轮只改词，或只改调，或只停顿；做完等 20–30 秒，确认结果再进下一项。', 'target'],
+    ['03', '看机制，不看单点', '一次口型不齐、一次破音、一次卡顿都不能定罪；至少 2–3 个独立层指向同一机制才升级。', 'layers'],
+    ['04', '留原文件再送检', '保存原始、无损伤录屏；视频越长证据窗越多；互动记录要交给检测台一起复核。', 'file'],
+  ];
+  const funnelSteps = INTERACT_LAYERS.map((l, i) => `<div class="ifm-step">
+    <div class="ifm-step-top"><span class="ifm-num">${l.num}</span><b>${l.tag}</b><span>${l.tests.length} 项</span></div>
+    <div class="ifm-bar"><i style="width:${100 - i * 7}%"></i></div>
+  </div>`).join('');
+  const tierRows = INTERACT_TIERS.map((t) => `<tr>
+    <td><span class="interact-tier-pill ${t.tone}">${t.tier}</span></td>
+    <td><b>${t.arch}</b></td>
+    <td>${t.can}</td>
+    <td>${t.leak}</td>
+    <td>${t.test}</td>
+    <td class="interact-tier-caution">${t.caution}</td>
+  </tr>`).join('');
+  const recGroups = INTERACT_LAYERS.map((l) => {
+    const opts = l.id === 'l0'
+      ? '<option value="">未做</option><option value="done">已记录</option>'
+      : '<option value="">未测</option><option value="normal">正常 / 像真人</option><option value="abnormal">发现异常</option><option value="unknown">待复核</option>';
+    return `<div class="interact-rec-group">
+      <h4><span>${l.num} · ${l.tag}</span><span class="interact-rec-progress" data-rec-progress="${l.id}">0/${l.tests.length}</span></h4>
+      ${l.tests.map((t) => `<label class="interact-rec-item"><span><b>${interactTid(t.id)}</b> ${t.name}<i>${t.brief}</i></span><select class="interact-select" data-interact-state="${t.id}" aria-label="${interactTid(t.id)} ${t.name}">${opts}</select></label>`).join('')}
+    </div>`;
+  }).join('');
+  const branchRows = INTERACT_BRANCHES.map(([seen, meaning, next]) => `<tr><td><b>${seen}</b></td><td>${meaning}</td><td>${next}</td></tr>`).join('');
+  const rules = [
+    ['01', '单次异常 = 观察点', '记下时间点与触发条件，不急着下结论；先排除链路、紧张、听错、遮挡与设备问题。'],
+    ['02', '同机制重复 2 次 = 稳定线索', '把同一动作换一种说法再做一次，并在原文件里回看；仍出现才值得升级。'],
+    ['03', '跨 3 个独立层异常 = 强线索', '例如改词接不住 + 闭口/遮挡断声 + 边唱边动声音纹丝不动：保存原文件，送检测台与同曲鉴定。'],
+    ['04', '多层正常 / 全部完美 = 不证明真人', '高配实时生成可能通过常规互动，真人也可能拒绝或失误；保留不确定性，交给检测台。'],
+  ];
+  const mythItems = [
+    ['“改词改不动，就一定是 AI”', '也可能是预录真唱、没听清、不会即兴或平台限制。记录声、画、字幕哪一轨没变，交检测台判断是不是 AI 合成。'],
+    ['“闭口没声，就一定是 AI”', '正常歌手被要求闭嘴唱歌也会停；必须明确测试“闭口哼鸣”，还要排除手挡住麦克风、离麦太远。'],
+    ['“一停全停，就一定是 AI”', '导播、声卡一键静音、平台延迟也会让整轨同时停；要看伴奏是否也停、有无混响尾音，并重复两次。'],
+    ['“破音、笑场，就一定是真人”', '真人和高配 AI 都可能出现或模拟这些现象；一次破音只说明那一刻像人，不能单独证明整套声音是真人。'],
+    ['“画质糊、口型慢半拍，就是 AI”', '美颜滤镜、低码率、蓝牙耳返、投屏、切镜头、平台延迟都会造成错位；看连续多句是否系统性脱节。'],
+    ['“所有互动都过了，就是真人”', '高配端到端实时生成可能通过常规互动；反过来真人也可能拒绝配合或状态不好。互动只是漏斗的一层。'],
+  ];
+  $('#app').innerHTML = `
+  <section class="panel guide-hero interact-hero reveal">
+    <div class="guide-hero-copy">
+      <div class="eyebrow">INTERACTIVE FIELD TEST · 互动辨假</div>
+      <h1>别只盯着分数：<br><span>用互动，一层一层问出真假</span></h1>
+      <p>AI 假唱不是同一种东西：预录对口型、实时 AI 驱动、实时换声/修音……不同价位、不同技术路线，破绽出在不同的层。互动不是刁难，而是<b>制造一个提前编排不出来的真实瞬间</b>：一次只加一个变量，先轻后重，先观察后取证。互动记录只是线索，最终要回到原文件与检测台。</p>
+      <div class="guide-hero-actions">
+        <button class="btn btn-primary btn-lg" type="button" data-interact-target="interact-layers">${icon('arrow', 16)} 从第 0 层开始</button>
+        <button class="btn btn-ghost btn-lg" type="button" data-interact-target="interact-recorder">${icon('check', 16)} 打开逐层记录器</button>
+        <a class="btn btn-ghost btn-lg" href="#/guide">${icon('headphone', 16)} 先学听看辨别</a>
+      </div>
+      <div class="guide-hero-meta">
+        <span>${icon('layers', 13)} 6 层漏斗 · 20 项测试</span>
+        <span>${icon('clock', 13)} 边看边用 · 约 15 分钟</span>
+        <span>${icon('shield', 13)} 礼貌互动 · 不作公开指控依据</span>
+      </div>
+    </div>
+    <div class="interact-hero-art" aria-hidden="true">
+      <div class="interact-funnel-mini">
+        <div class="ifm-head"><span>${icon('target', 14)} 六层互动漏斗</span><em>一层 · 一个变量</em></div>
+        ${funnelSteps}
+        <div class="ifm-foot">${icon('shield', 12)} 先观察 → 再互动 → 留原文件 → 送检测台</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="guide-note guide-note--amber reveal">${icon('shield', 15)}<span><b>先约定三条底线：</b>① 互动前先礼貌询问：“方便做个现场小测试吗？不方便没关系。”对方拒绝就停止。② 一次只改一个变量（改词、改调或停顿），不连珠炮式逼问，不逼高音/破音、不要求危险动作。③ 互动记录只是“疑点线索”，不是判决；不能仅凭它公开指控、网暴或骚扰任何人，尤其不要把“不会即兴、拒绝配合、一次破音”当证据。</span></div>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 01 · KNOW THE LAYERS</div><h2>先看懂对手：不同价位/架构，破绽出在不同层</h2><p>下面是按典型技术路线分的四档，不是品牌名单；价格不等于架构，同一产品可能叠加预录、换脸、实时变声。看它“倒在哪一层”，比猜它“是什么牌子”有用。</p></div>
+  </div>
+  <section class="panel guide-method interact-method reveal">
+    <div class="guide-method-title">${icon('shield', 15)} 互动前的四条原则</div>
+    <div class="guide-method-grid interact-method-grid">
+      ${methodCards.map(([n, t, d, ic]) => `<div class="guide-method-item"><span class="n">${n}</span><b>${icon(ic, 13)} ${t}</b><p>${d}</p></div>`).join('')}
+    </div>
+  </section>
+  <div class="panel guide-log-panel reveal" style="padding:14px 16px">
+    <div class="guide-table-scroll"><table class="tech-table interact-tier-table">
+      <thead><tr><th>档位（粗略）</th><th>典型架构</th><th>大致能做到</th><th>最先露出的破绽</th><th>对应测试</th><th>不要误判</th></tr></thead>
+      <tbody>${tierRows}</tbody>
+    </table></div>
+  </div>
+
+  <div class="section-head guide-anchor interact-layers-head" id="interact-layers">
+    <div><div class="eyebrow">PART 02 · THE SIX-LAYER LADDER</div><h2>六层漏斗：从“先看”到“取证”，一层一层来</h2><p>每层只做 2–4 项，做完记录结果，再决定是否进入下一层。展开每一项，可以看到“照着说 / 看什么 / 真人常见 / 常见破绽 / 别误判 / 下一步”。</p></div>
+    <div class="sh-side interact-section-actions"><button class="btn btn-ghost btn-sm" type="button" id="interactOpenAll">展开全部</button><button class="btn btn-ghost btn-sm" type="button" id="interactCloseAll">收起全部</button></div>
+  </div>
+  <div class="interact-layers">${INTERACT_LAYERS.map(interactLayerCard).join('')}</div>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 03 · HIGH-FREQUENCY BREAKPOINTS</div><h2>六个高频破绽，单独拆开讲清楚</h2><p>改词、改调、破音、战术停顿、嘴型门控、遮挡换麦——这六类最容易在直播里观察到，也最容易被误读。每一张卡都把原理、做法、真实现场、常见破绽和误判边界放在一起。</p></div>
+  </div>
+  <div class="interact-deep-grid">${INTERACT_DEEP.map(interactDeepCard).join('')}</div>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 04 · RESPONSE PLAYBOOK</div><h2>对方这样反应，下一步怎么做？</h2><p>互动不是背台词，而是根据对方反应调整。把“观察到什么”翻译成“更可能是什么、还可能是什么、下一步怎么做”，不要只抓一个动作下结论。</p></div>
+  </div>
+  <div class="panel guide-log-panel reveal" style="padding:14px 16px">
+    <div class="guide-table-scroll"><table class="tech-table interact-branch-table">
+      <thead><tr><th>你看到的反应</th><th>更可能 / 也可能是什么</th><th>下一步怎么做</th></tr></thead>
+      <tbody>${branchRows}</tbody>
+    </table></div>
+  </div>
+
+  <div class="section-head guide-anchor" id="interact-recorder">
+    <div><div class="eyebrow">PART 05 · LAYER RECORDER</div><h2>逐层记录器：把观察到的事，变成一张可复核的清单</h2><p>每项选择“未测 / 正常 / 发现异常 / 待复核”；基线层选“已记录”。记录只保存在这台浏览器本地，不上传；填写备注时记得写具体时间点。</p></div>
+  </div>
+  <section class="panel interact-recorder" id="interactRecorderPanel" data-tone="low">
+    <div class="guide-check-head interact-rec-head">
+      <div><h3>${icon('check', 17)} 我的互动记录</h3><p>只记录你确实看到、听到并能指出时间点的现象；不确定的选“待复核”，不要硬判。</p></div>
+      <div class="guide-tally"><b id="interactAbnormal">0</b><span>项异常</span></div>
+    </div>
+    <div class="interact-rec-grid">${recGroups}</div>
+    <label class="interact-note-label" for="interactNote">时间点 / 对方原话 / 画面备注（只保存在本机浏览器）</label>
+    <textarea id="interactNote" class="interact-note" placeholder="例：02:14 请求把“月亮”换成“路灯”，字幕变了但口型和声音仍是原词；02:21 突然停两秒时人声与伴奏同时断、无尾音；平台延迟约 1 秒……"></textarea>
+    <div class="guide-check-result">
+      <div class="guide-meter"><i id="interactMeter"></i></div>
+      <div class="guide-check-status"><span id="interactSplit">已测 0/20 项 · 异常 0 项 · 待复核 0 项</span><p id="interactVerdict">还没有记录。先做第 0 层（保存原文件、观察基线），再做第 1 层轻互动。</p></div>
+    </div>
+    <div class="guide-check-actions">
+      <button class="btn btn-ghost" id="interactCopy" type="button">${icon('copy', 14)} 复制记录</button>
+      <button class="btn btn-ghost" id="interactReset" type="button">${icon('refresh', 14)} 清空重记</button>
+      <a class="btn btn-primary" href="#/">带着原文件去检测 ${icon('arrow', 15)}</a>
+    </div>
+    <p class="extra-note">互动记录只是“疑点线索”，不是分数也不是判决；它不能替代原文件、检测报告与人工复核，更不能作为公开指控、网暴或骚扰他人的依据。</p>
+  </section>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 06 · CONVERGENCE &amp; LIMITS</div><h2>怎么把线索收敛成判断：四层证据规则</h2><p>不要用“单点异常”做结论，而要看它是否跨层、可重复、能被原文件复核。反过来，互动全部正常也不等于真人。</p></div>
+  </div>
+  <div class="interact-rules">${rules.map(([n, t, d]) => `<article class="panel interact-rule reveal"><span class="n">${n}</span><h3>${t}</h3><p>${d}</p></article>`).join('')}</div>
+  <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>一个必须说清楚的边界：</b>互动法更擅长识别“假唱 / 对口型 / 实时驱动”的声画—生理脱节，但它不能单独证明声音一定是 AI 合成——预录真人原唱对口型也是假唱，真唱也可能用实时修音/变声。反过来，高配 AI 也可能通过很多互动。要回答“是不是 AI 生成”，请把原文件交给 VoiceTrace 的声音模型、证据链与同曲鉴定，互动记录只负责帮你找到该查哪一段。</span></div>
+
+  <div class="section-head">
+    <div><div class="eyebrow">PART 07 · COMMON MISREADINGS</div><h2>六个常见误读：不要冤枉真人，也不要放过拼贴</h2><p>互动中最容易犯的错，是把“和我想的不一样”直接当成“AI”。每一条异常都先找一个非 AI 的解释。</p></div>
+  </div>
+  <div class="guide-myth-grid">${mythItems.map(([t, p], i) => `<article class="panel guide-myth reveal"><span class="guide-myth-x">误读 ${String(i + 1).padStart(2, '0')}</span><h3>${t}</h3><p><b>更合理的解释：</b>${p}</p></article>`).join('')}</div>
+
+  <section class="panel guide-cta reveal">
+    <div>
+      <div class="eyebrow">FROM OBSERVATION TO EVIDENCE</div>
+      <h2>互动是提问，原文件才是答案</h2>
+      <p>把互动中记下的 2–3 个时间点，连同原始、无损伤的音视频带进检测台；如果手上有同一人不同时期的同曲现场，再做一次同曲鉴定。</p>
+    </div>
+    <div class="guide-cta-actions">
+      <a class="btn btn-primary btn-lg" href="#/">上传原文件检测 ${icon('arrow', 16)}</a>
+      <a class="btn btn-ghost btn-lg" href="#/same">同曲鉴定</a>
+      <a class="btn btn-ghost btn-lg" href="#/guide">听看辨别</a>
+    </div>
+  </section>`;
+  bindInteract();
 }
 
 /* ==========================================================================

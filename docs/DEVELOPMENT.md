@@ -59,7 +59,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/environment.py` | 录音环境/现场痕迹旁证 |
 | `core/prosody.py` | 语气与共鸣动力学旁证 |
 | `core/audio_io.py` | FFmpeg 解码、重采样、音频信息探测、人声轨读取 |
-| `static/app.js` / `index.html` / `styles.css` | 单页前端：检测台、结果页、科普页、技术原理页、历史记录；无构建步骤，直接由 FastAPI 托管 |
+| `static/app.js` / `index.html` / `styles.css` | 单页前端：检测台、结果页、同曲鉴定、听看辨别、互动辨假（`#/interact`，v1.20）、技术原理、算力设置、历史记录；无构建步骤，直接由 FastAPI 托管 |
 | `scripts/` | 安装、模型下载、便携版打包、smoke test、评测脚本 |
 | `deploy/` | Dockerfile / docker-compose / Caddyfile / 一键服务器部署脚本与文档 |
 | `tests/` | 不依赖 GPU 与模型权重的纯逻辑单元测试（CI 运行） |
@@ -180,14 +180,32 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - **主软件集成点**：`app.py` 的 `/api/compute/settings`、`/api/compute/test` 在 `PUBLIC_MODE` 下返回 403；`/api/compute/test` 只在测试 URL 与已保存 URL 完全一致且未填新 Key 时复用已保存 Key，且只返回脱敏摘要；`/api/health` 远程态返回 `device="remote_api"`、`compute_mode="remote"` 与 `compute.remote`（带 TTL 4.5 s 缓存，`_remote_probe_summary`），不阻塞健康检查；`_job_thread` 远程调用 `run_remote_file_job` 后仍需 `_ensure_playback`（本地生成 MP3）；`_same_song_thread` 远程取回结果后**必须**在本地 `_ensure_same_playback` A/B 并用本地 `probe_media` 覆盖 `result.files`，否则本地播放/媒体端点会失效；远程证据切片不需要节点传文件——主软件 `/api/jobs/{id}/evidence-clip` 本来就按需从本地原文件用 FFmpeg 生成，URL 由 `rewrite_remote_result` 改写成本地 job_id 即可。
 - **实时麦克风**：远程模式 `WS /ws/mic` 接受后立即发送 `{"type":"error","message":"当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。"}` 并 `close(4009)`；前端 `openMic` 也会拦截。不要声称远程模式支持麦克风。
 - **前端 `#/compute`**：`state.computeModeDraft` 保存当前选择的本机/远程草稿；`renderComputeSettings` 在 fetch 设置后 `await refreshHealth()` 再渲染（避免直接打开页面时误显示「尚未连接」）；`refreshHealth` 远程分支更新胶囊（远程算力 · 显卡 / 远程节点模型未就绪 / 远程算力未连接）后直接 return，不读本机 `h.models`；`procMeta` 初始文案与结果页耗时 KPI 均需有远程分支；`computeNodeStatusHtml` 远程读 `computeInfo().remote`。改 UI 后 `node --check static/app.js`，并实际打开 `#/compute` 验证远程/本机两种态。
-- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出目录与 zip 名读取 `core/config.py` 的 `APP_VERSION`（当前 `dist/VoiceTrace-v1.19.0-compute-kit/`、`.zip` 与 `.sha256`，约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
+- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出目录与 zip 名读取 `core/config.py` 的 `APP_VERSION`（当前 `dist/VoiceTrace-v1.20.0-compute-kit/`、`.zip` 与 `.sha256`，约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
 - **CI 依赖**：`tests/test_compute_node.py` 会 `import requests`、`fastapi` 并在后台线程启动 `uvicorn.Server`（本地无 `httpx`，不要改用 FastAPI `TestClient`）；`ci.yml` 与 `release.yml` 已补 `fastapi requests uvicorn python-multipart`，且 `compileall` 包含 `voice_trace_compute.py`；`release.yml` 额外执行 `scripts/build_compute_kit.py` 并把 compute-kit zip 与 `.sha256` 一并附加到 GitHub Release。
-- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **87 项通过**（v1.19 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`；v1.18 时为 86 项）。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
+- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **87 项通过**（v1.19 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`；v1.20 为纯前端页面，仍为 87 项；v1.18 时为 86 项）。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
+
+### v1.20 互动辨假页面维护提醒
+
+纯前端页面，不涉及后端接口、模型权重与综合概率；所有内容在 `static/app.js` 的「互动辨假（v1.20 新增）」区块（位于技术原理页之前），样式在 `static/styles.css` 的「互动辨假（v1.20）」区块，入口为 `static/index.html` 主导航 `data-nav="interact"`：
+
+- **路由**：`parseHash()` 把 `/interact` 解析为 `{name:'interact'}`；`route()` 调用 `setActiveNav('interact')` 与 `renderInteract()`；科普页底部 CTA 的 `去互动辨假` 链接到 `#/interact`。新增/改名页面时同步 `static/index.html`、注释与导航测试。
+- **数据常量**（都在 `static/app.js`，改文案直接改常量，不要散落到字符串模板）：
+  - `INTERACT_TIERS`：四档技术路线对照表（预录/虚拟歌姬、预生成+驱动、实时克隆/换声+驱动、端到端实时生成），每档含 `arch/can/tell/tests/misread`；**价格不等于架构，不点名品牌**。
+  - `INTERACT_LAYERS`：6 层 × 共 20 项测试（`l0` 3 项、`l1` 3 项、`l2` 3 项、`l3` 4 项、`l4` 4 项、`l5` 3 项），每项含 `id/name/summary/say/watch/human/tell/misread/next`；`interactTid()` 把 `t01…` 显示为 `T01…`。
+  - `INTERACT_DEEP`：6 个高频破绽专题（改词、改调、破音、战术性停顿、嘴型门控、遮挡/换麦）；`INTERACT_BRANCHES`：12 行「你看到的反应 / 更可能也可能是什么 / 下一步怎么做」。
+  - **定位红线**：只把互动定位为「疑点线索 / 哪里值得取证」，不输出真人或假唱判决；必须保留「不能单独证明声音是 AI 合成」「预录真人原唱对口型也是假唱」「高配 AI 也可能通过互动」「不能作为公开指控、网暴或骚扰依据」等边界文案。不得写成「一项异常=AI」「全部通过=真人」。
+- **记录器逻辑**（`bindInteract()` / `syncInteractSummary()` / `copyInteractRecordText()`）：
+  - 20 个 `select[data-interact-state]` + `#interactNote` 备注，key 为 `localStorage` 的 `vt_interact_record_v1`（结构 `{states:{t01:'done'|'normal'|'unknown'|'abnormal',…}, note}`）；`readInteractRecord()` 读取时必须容错损坏 JSON 并过滤非法值，`writeInteractRecord()` 写入失败（隐私模式/配额）应静默降级不阻断页面。
+  - l0 选项为 `未记录/已记录`，l1–l5 为 `未测/正常·像真人/待复核/发现异常`。
+  - 收敛提示：`tested=0` → 未记录；`abnormal=0` → 未发现异常（<10 项提示补齐，≥10 项提示全部通过不证明真人）；仅 1 个非 l0 层异常 → 单层可能是链路/听错/紧张/设备/遮挡；跨 2 个独立层 → `mid`，提示补齐第 2–4 层对照；跨 ≥3 个独立层且涉及 `l2/l3/l4` → `high`（值得取证复核）；其他（如跨层但未涉及核心层）不升级。**tone 只有 low/mid/high 三档，不是分数或概率**。
+  - 复制文本含逐层 20 项、异常项、备注与免责声明；`navigator.clipboard.writeText` 失败时降级到隐藏 textarea + `execCommand('copy')`；清空按钮同时清 DOM、localStorage 并重置提示。`#interactOpenAll` / `#interactCloseAll` 直接切换所有 `.interact-test` 的 `open`。
+- **响应式与验收**：窄屏下 `#interact-layers` 的 `.section-head` 使用 `.interact-layers-head`（允许换行），按钮组 `.interact-section-actions` 不得固定 100% 宽度，否则窄屏会横向溢出；宽表放在 `.guide-table-scroll` 内横向滚动。改动后至少运行 `node --check static/app.js`，并用真实浏览器（至少一个 509×585 窄视口）检查：6 层/20 项/6 专题/12 行/4 规则/6 误读数量、`<details>` 单开/全部展开/收起、记录器 0/1/2/3 层状态切换、刷新后 localStorage 恢复、复制反馈、清空、`#/guide → #/interact → #/` 路由回归、`documentElement.scrollWidth === clientWidth`。
+- **不新增 Python 测试**：本页为纯前端；全套仍为 87 项。若未来把互动记录接入后端任务/导出文件格式，再在 `tests/` 增加对应纯逻辑测试并同步 `TECHNICAL_REPORT.md` §5.23。
 
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.19.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.20.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
