@@ -2,6 +2,40 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.18.0] — 2026-12-26
+
+### 新增
+
+- **独立算力套件（不启动主软件本体即可下载模型 / 离线检测 / 提供算力）**：新增 `voice_trace_compute.py`（根目录 CLI，子命令 `download` / `check` / `info` / `serve` / `analyze`）、`scripts/build_compute_kit.py`（纯标准库打包 `dist/VoiceTrace-v1.18.0-compute-kit/`、`.zip` 与 `.sha256`，不含 `models/`、`app.py`、`static/`）与 `compute_kit/` 模板（`仅下载模型.bat`、`一键部署算力节点.bat`、`启动算力节点.bat`、`README.md`、`使用说明.txt`）。`download` 只建轻量下载环境（仅 `requests`）把权重断点续传到 `models/`；`analyze` 不启 Web 服务直接跑完整流水线并打印结论/综合概率/耗时；`serve` 启动无界面算力节点。`scripts/setup_windows.ps1` 新增 `-LauncherName` 参数供套件生成 `启动算力节点.bat`（不建桌面主软件快捷方式）。
+- **无界面算力节点 API（`core/compute_node.py`）**：`create_node_app` FastAPI 应用，`/healthz` 免鉴权，其余全部 `Authorization: Bearer`（Key 解析优先级：显式 `--api-key` > `VOICETRACE_COMPUTE_KEY` > `data/compute_node_key.txt` 持久化 > 自动生成 `vtc_` 前缀，文件权限收紧）；不暴露 `/docs`、`/openapi.json`；健康接口不泄露节点本机路径。单卡串行（`BoundedSemaphore(1)`）+ 排队上限（默认 8，满返回 503）+ 上传上限（默认 600 MB，超限 413）+ 保留清理（默认 24 h，`VOICETRACE_COMPUTE_RETENTION_HOURS=0` 关闭）。路由：`GET /api/v1/compute/health`；`POST /api/v1/compute/jobs`（`file`、`mode=auto|speech|song`）、`GET /api/v1/compute/jobs/{id}`（状态/事件/`artifact_names`）、`GET .../result`、`GET .../artifacts/{name}`（白名单 `spectrogram.png`、`visual_contact.png`、`av_sync.png`）、`DELETE .../jobs/{id}`（运行/排队中 409）；同曲 `POST /api/v1/compute/same-song`（`file_a`、`file_b`、`conditions` JSON）、`GET/DELETE /api/v1/compute/same-song/{id}`、`GET .../result`。重启后可从磁盘 `result.json` 恢复状态、结果与产物；支持 `DELETE` 主动清理。
+- **无界面同曲鉴定执行器（`core/same_song_runner.py`）**：与主软件同算法——前 4 分钟（`SAME_TRIM_SECONDS=245.0`）输入、最多比较 240 s、相同 SHA-256 短路 `duplicate_file`、Demucs 人声分离失败或人声过弱回退混音并追加弱旁证说明、`compare_takes` 输出完整同曲结果；不生成主软件本地试听 MP3（由主软件取回后本地生成）。
+- **主软件算力设置与远程客户端（`core/compute_config.py`、`core/compute_client.py`）**：
+  - 设置保存于 `data/compute_settings.json`（`mode/api_url/api_key/version/updated_at`，原子写、权限收紧）；`public_settings()` 只返回掩码 `has_key/key_hint` 不返回明文；环境变量 `VOICETRACE_COMPUTE_MODE` / `VOICETRACE_COMPUTE_API_URL` / `VOICETRACE_COMPUTE_API_KEY` 优先级更高并锁定对应字段；`normalize_api_url` 仅允许 `http/https`，拒绝内嵌账号密码、query、fragment 与非法端口，允许路径前缀；`remote` 模式要求可达地址与 Key；`clear_key` 清 Key。
+  - `RemoteComputeClient`（`requests.Session`、Bearer、禁止重定向、401/403/404/413/429/503 中文错误、可选 `VOICETRACE_COMPUTE_JOB_TIMEOUT` 默认 7200 s）封装健康检查、文件任务提交/轮询/结果/产物下载/删除、同曲任务提交/轮询/结果/删除；`rewrite_remote_result` / `rewrite_remote_same_result` 递归把远程 ID 与 `/api/jobs/...`、`/api/same-song/...` URL 改写成本地任务；`run_remote_file_job` 上传 → 中继进度 → 按 `artifact_names` 下载图像 → 改写结果 → 本地存在才设置 `spectrogram_url`/`audio_url` → 写 `engine.compute_backend="remote"`、`engine.compute_node` 与顶层 `compute`（`backend/api_url/node_name/remote_job_id/artifact_names/remote_elapsed_seconds/outputs_deleted_on_node`）。
+  - 主软件 `app.py` 接入：lifespan 远程模式跳过本机预热；`/api/public-config` 增 `compute_mode` 与远程隐私文案；`/api/health` 远程态返回 `device="remote_api"`、`compute_mode="remote"` 与带 4.5 s 缓存的 `compute.remote` 摘要；`/api/warmup` 远程不加载本机模型；新增 `GET/POST /api/compute/settings` 与 `POST /api/compute/test`（公开模式 403；测试复用已保存 Key 仅当 URL 完全一致且未填新 Key；失败也 HTTP 200 `{ok:false, detail}`；成功返回脱敏节点摘要）；`_job_thread` 远程模式委派远程文件检测，`_same_song_thread` 远程模式委派同曲鉴定并在本地生成 A/B 试听与覆盖 `files` 媒体信息；`ws_mic` 远程模式明确拒绝并提示切回本机或上传文件。远程文件任务仍由主软件本地按需生成证据切片（`/api/jobs/{id}/evidence-clip`），历史、回放、归纳去重与打印报告保持可用。
+- **前端算力设置页（`static/app.js` / `styles.css` / `index.html`）**：导航新增「算力设置」（`#/compute`）；模式切换（本机 / 远程算力 API）、地址与 Key 表单、环境变量锁定只读提示、清除 Key、测试连接、保存设置、刷新、节点状态卡（节点名/显卡/版本/模型加载/排队/延迟/保留时间）、套件下载与 4 步接入指南、公开模式只读提示；顶部状态胶囊与首页隐私/处理中/结果耗时 KPI 随远程态切换（远程显示节点名与显卡）；远程模式点击麦克风直接提示不可用；直接打开 `#/compute` 先等待一次健康检查再渲染，避免误显示「尚未连接」。
+- **文档**：新增 `docs/COMPUTE_NODE.md`（完整 API 表、字段、curl 与 Python 示例、环境变量、Windows/Linux 部署、HTTPS 反向代理、安全隐私、限制、实测与 FAQ）；同步更新 `README.md` / `README_EN.md` / `RELEASE_NOTES.md` / `ROADMAP.md` / `TECHNICAL_REPORT.md` §5.21 与局限 / `docs/DEVELOPMENT.md` / `配置清单.md` / `开源与发布指南.md` / `快速上手.txt` / `.env.example` / `deploy/README.md` / `compute_kit/README.md` / `compute_kit/使用说明.txt`；`CITATION.cff`、`docker-compose.yml`、`MODELS.md`、`core/config.py`、`static/index.html` 静态资源 query 升至 `1.18.0`。
+- **CI / 发版**：`.github/workflows/ci.yml` 与 `release.yml` 补装 `fastapi requests uvicorn python-multipart`（供算力节点单测与导入），`compileall` 包含 `voice_trace_compute.py`；`release.yml` 增加 `scripts/build_compute_kit.py` 并在 GitHub Release 上传 `VoiceTrace-v1.18.0-compute-kit.zip` 与 `.sha256`。
+
+### 测试与工程实测（仅工程验证，不是准确率声明）
+
+- 新增 `tests/test_compute_node.py` 11 项（配置 URL 校验/远程必填/掩码/清 Key/环境变量锁定、结果与同曲 ID 改写、真实 uvicorn 节点 HTTP：鉴权、文件任务生命周期与产物白名单、空文件与失败任务、排队上限 503 与运行中删除 409、同曲 API 与非法 conditions、`RemoteComputeClient` 端到端交互），全套 **86 项**通过（无需 GPU/权重）；`compileall app.py core scripts tests voice_trace_compute.py` 与 `node --check static/app.js` 通过。
+- 真实节点（RTX 5060 Ti 16 GB，`voice_trace_compute.py serve --host 127.0.0.1 --port 8766` 独立进程）+ 主软件（8765，临时切到远程设置）：
+  - 节点健康：预热后 `ready=true`、`models.loaded=[aasist4, ast_music, audioset, spectra, wavlm_sv]`、显存约 5.2 GB、`vision` 已脱敏；主软件 `/api/health` 显示 `device=remote_api`、`compute_mode=remote`、`compute.remote.ok=true`、延迟约 5–30 ms；`POST /api/compute/test` 返回节点名/显卡/版本，设置接口只返回掩码。
+  - 远程文件检测：`42e8930fc1b0/source.mp4`（737,920 B）在主软件提交，远程耗时 20.45 s，最终 `P(AI)=75.42%` 与历史本机一致；`spectrogram.png` 200（533,658 B）、`audio` MP3 200、证据切片 MP4 200（385,176 B）与 MP3 200（48,584 B）；4 组切片 URL 改写为本机任务路径；`compute.backend=remote`、`outputs_deleted_on_node=true`，节点任务目录已清空。
+  - 远程同曲鉴定：原视频 A 与截取变速 WAV B（SHA 不同）远程 1.72 s 返回 `natural_variation_context`（复现一致度 44.7），A/B 媒体端点均 200；同文件重复上传短路 `duplicate_file`；节点临时任务已清理。
+  - 独立 CLI：`info`、`check`（全部就绪）正常；`analyze` 不启 Web 完成同一 0.74 MB 样本（35.64 s，`P(AI)=75.42%`），工作目录生成 `result.json`、`spectrogram.png`、`visual_contact.png`、`av_sync.png` 与 `frames/`。
+  - 前端：内置浏览器打开 `#/compute` 验证远程状态卡、节点指标、指南与服务胶囊；测后删除临时 `data/compute_settings.json`、测试任务目录并停止 8765/8766 进程。
+  - 套件：`scripts/build_compute_kit.py` 生成 41 个文件，`VoiceTrace-v1.18.0-compute-kit.zip` 324,567 字节（SHA-256 见发行说明/`.sha256`）；压缩包不含模型、`app.py`、`static/`。
+
+### 边界
+
+- **远程模式不支持实时麦克风**（`WS /ws/mic` 返回明确错误并关闭）；远程节点只做离线文件检测与同曲鉴定。
+- **节点无 TLS、只有 Bearer Key 鉴权**：仅适用于可信局域网/工作室；公网必须套 HTTPS 反向代理或隧道并保持 Key 保密；节点管理员技术上可见上传原文件；主软件远程模式隐私文案明确写「原文件会发送到你配置的节点」，不再声称「不上传云端」。
+- 远程文件任务的证据切片在**主软件本地**按需从原文件生成（节点只返回结果与三类图像），首次回放需要本机 FFmpeg；远程同曲试听 MP3 在主软件本地生成。远程节点故障/Key 错误/超限/繁忙时任务失败并给出中文提示，已有历史不受影响；切回本机模式需重新预热本机模型。
+- 单文件检测的模型权重、综合概率融合公式与其他维度阈值与 v1.17 相同；**在线网页版仍暂不提供**（`deploy/` 仅为未来社区共建储备，欢迎朋友加入完善在线版）；独立算力套件不是在线服务。
+- 节点部署同样受模型许可约束（AASIST4 / Spectra 为 CC BY-NC 4.0、SOFIA 研究用途等，不能未授权商用）；仅可上传你有权处理的文件。
+
 ## [1.17.0] — 2026-12-26
 
 ### 新增

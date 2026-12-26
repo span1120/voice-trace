@@ -2,7 +2,7 @@
 
 <img src="static/assets/voicetrace-icon-192.png" width="112" align="right" alt="声鉴 VoiceTrace 应用图标">
 
-本地运行的「AI 假唱 / 合成语音」检测与可解释取证工具。把任意**带声音的文件**（音频、视频容器都行）拖进来，或直接对着麦克风说话，引擎会在本机 NVIDIA GPU 上用两套 2026 年 12 月的最新语音伪造检测旗舰模型 + 歌声专项模型 + **整曲 AI 音乐生成检测模型（AST-Music-60s）**独立打分，再叠加六维声学取证，给出 0–100% 的 AI 倾向概率、置信度，以及「为什么判 AI」的逐条证据、科学原理与局限。另集成多路独立取证：**人声修音（Auto-Tune / 音高校正）检测**（F0 轨迹 / 半音量化 / 平台 / 阶梯瞬跳 / 颤音缺失）、**视频画面逐帧 AI 生成检测**（Smaug + CommunityForensics + 人脸区域复核）、**声画跨模态一致性**（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，并检查音高—表情/口型耦合）、**人声生理约束筛查**（跨音区音色统一度、大动态跨度下音色是否仍高度统一、音高—力量/明亮度耦合、换气/气口）、**v1.7 发音/咬字动力学**（音节节奏、元音空间/共振峰过渡、辅音对比度）、**v1.7 录音环境/现场痕迹**（房间尾音、近讲爆破音、动态范围/底噪）、**v1.7 表情微动态**（眨眼规律性、上半脸参与度、上下半脸协同）、**v1.8 语气与共鸣动力学**（短时语气反差、短时共鸣位置跳变候选、高低音换声区音色/亮度锁定）与**v1.8 语气—表情匹配**（复合语气强度 vs 眉眼响应、语气反差 vs 表情幅度匹配）、**v1.10 神态—歌声情绪一致性**（持续笑意/紧绷与歌声低沉/明亮是否失配、控制张口度后的笑意—歌声动态同步）、**v1.12–v1.13 口腔状态—发声开口一致性**（用内唇轮廓面积 iaper、内唇间距/眼距与 jawOpen 近似可见开口度，检查洪亮/高亮/高音时内口腔是否打开，间接提示舌体拱起遮挡内口腔或口型与音轨不同源；v1.13 进一步在内唇 18 点轮廓内做逐帧像素统计，识别嘴唇已明显张开、但暗色空腔 <15% 而被舌体/牙齿等亮色组织（≥55%）填满的帧，累计 ≥0.50 s 才计疑点；MediaPipe 478 点不含舌头关键点，只是前侧可见区域近似，只作旁证）与**每条证据的视频/音频切片追溯及归纳去重**（结果页与报告里每条证据都可回放/下载 5–15 s 原切片：视频任务为带原画面与原声的 MP4 + 独立音频 + 关键帧 JPG，纯音频任务为 MP3；v1.13 将时间相同/相近的切片聚合为 G1/G2… 共享组，每组只保留一份播放器）。**v1.14 美颜/磨皮滤镜干扰评估**（对 Haar 人脸框做肤色掩膜，计算皮肤梯度比与平坦皮肤占比，得到 0–100 美颜疑似指数；≥60 且有效人脸帧 ≥3 时不把「人脸区域复核偏高」当作局部 AI 人脸线索，避免把直播美颜误判成 AI 人脸；仅干扰旁证，不参与画面 AI 概率）。**v1.15 同曲鉴定**（新增独立「同曲鉴定」页：上传两段不同时期的同一首歌，分离人声、对齐旋律，逐帧比较音高/节奏起音/音色共鸣/语气动态/波形，给出 0–100「复现一致度」；支持填写情绪、疲惫/嗓子、环境、设备、修音/混音、相隔时间等 6 项条件差异，跨情境仍高度一致更值得复核，条件变化导致的低一致度不能反推真人；输出 5 秒局部窗口并可点击同步定位播放；不是 AI 概率、不单独定性，详见下文）。**v1.16 预备动作—协同发音**（针对「动作神态或发音状态会为后面的音高做准备」：在快速音高跃迁和 F1/F2 元音转换前 40–380 ms，检查可见口颌开合/唇宽是否提前朝目标方向起势；若声学目标明确、口型却只在目标之后才跟上，提示口型只是跟着当前声音/节拍反应；MediaPipe 478 点不含舌头关键点，不能识别翘舌/平舌或直接追踪舌尖，不会唱歌的真人初学也可能缺少预备，只作旁证、不改概率）。**v1.17 多声源旁证**（同时双声重叠：扣除主基频前 12 次整数泛音后仍检出持续 ≥0.30 s、非 2–8 倍整数泛音关系的第二基频；无气口极速双音色交替：连续浊音内非浊音间隙 ≤50 ms、0.12–0.60 s 短段、2.2 s 内 ≥3 次 MFCC 双簇切换；只作旁证、不改概率，逐可疑片段绑定可回放切片；真实合唱/和声、约德尔、口技等可触发或误报）。当前可执行版本号：**1.17.0**（v1.17.0 在 v1.16 预备动作—协同发音基础上新增多声源旁证；单文件检测的模型权重、综合概率融合公式与评分阈值同 v1.10.0，保留 v1.14 美颜干扰门控、v1.13 口腔空腔像素检测与切片归纳、v1.12 切片追溯、v1.10 神态—歌声情绪与 v1.9 歌曲跨源强一致证据下限）。
+本地运行的「AI 假唱 / 合成语音」检测与可解释取证工具。把任意**带声音的文件**（音频、视频容器都行）拖进来，或直接对着麦克风说话，引擎会在本机 NVIDIA GPU 上用两套 2026 年 12 月的最新语音伪造检测旗舰模型 + 歌声专项模型 + **整曲 AI 音乐生成检测模型（AST-Music-60s）**独立打分，再叠加六维声学取证，给出 0–100% 的 AI 倾向概率、置信度，以及「为什么判 AI」的逐条证据、科学原理与局限。另集成多路独立取证：**人声修音（Auto-Tune / 音高校正）检测**（F0 轨迹 / 半音量化 / 平台 / 阶梯瞬跳 / 颤音缺失）、**视频画面逐帧 AI 生成检测**（Smaug + CommunityForensics + 人脸区域复核）、**声画跨模态一致性**（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，并检查音高—表情/口型耦合）、**人声生理约束筛查**（跨音区音色统一度、大动态跨度下音色是否仍高度统一、音高—力量/明亮度耦合、换气/气口）、**v1.7 发音/咬字动力学**（音节节奏、元音空间/共振峰过渡、辅音对比度）、**v1.7 录音环境/现场痕迹**（房间尾音、近讲爆破音、动态范围/底噪）、**v1.7 表情微动态**（眨眼规律性、上半脸参与度、上下半脸协同）、**v1.8 语气与共鸣动力学**（短时语气反差、短时共鸣位置跳变候选、高低音换声区音色/亮度锁定）与**v1.8 语气—表情匹配**（复合语气强度 vs 眉眼响应、语气反差 vs 表情幅度匹配）、**v1.10 神态—歌声情绪一致性**（持续笑意/紧绷与歌声低沉/明亮是否失配、控制张口度后的笑意—歌声动态同步）、**v1.12–v1.13 口腔状态—发声开口一致性**（用内唇轮廓面积 iaper、内唇间距/眼距与 jawOpen 近似可见开口度，检查洪亮/高亮/高音时内口腔是否打开，间接提示舌体拱起遮挡内口腔或口型与音轨不同源；v1.13 进一步在内唇 18 点轮廓内做逐帧像素统计，识别嘴唇已明显张开、但暗色空腔 <15% 而被舌体/牙齿等亮色组织（≥55%）填满的帧，累计 ≥0.50 s 才计疑点；MediaPipe 478 点不含舌头关键点，只是前侧可见区域近似，只作旁证）与**每条证据的视频/音频切片追溯及归纳去重**（结果页与报告里每条证据都可回放/下载 5–15 s 原切片：视频任务为带原画面与原声的 MP4 + 独立音频 + 关键帧 JPG，纯音频任务为 MP3；v1.13 将时间相同/相近的切片聚合为 G1/G2… 共享组，每组只保留一份播放器）。**v1.14 美颜/磨皮滤镜干扰评估**（对 Haar 人脸框做肤色掩膜，计算皮肤梯度比与平坦皮肤占比，得到 0–100 美颜疑似指数；≥60 且有效人脸帧 ≥3 时不把「人脸区域复核偏高」当作局部 AI 人脸线索，避免把直播美颜误判成 AI 人脸；仅干扰旁证，不参与画面 AI 概率）。**v1.15 同曲鉴定**（新增独立「同曲鉴定」页：上传两段不同时期的同一首歌，分离人声、对齐旋律，逐帧比较音高/节奏起音/音色共鸣/语气动态/波形，给出 0–100「复现一致度」；支持填写情绪、疲惫/嗓子、环境、设备、修音/混音、相隔时间等 6 项条件差异，跨情境仍高度一致更值得复核，条件变化导致的低一致度不能反推真人；输出 5 秒局部窗口并可点击同步定位播放；不是 AI 概率、不单独定性，详见下文）。**v1.16 预备动作—协同发音**（针对「动作神态或发音状态会为后面的音高做准备」：在快速音高跃迁和 F1/F2 元音转换前 40–380 ms，检查可见口颌开合/唇宽是否提前朝目标方向起势；若声学目标明确、口型却只在目标之后才跟上，提示口型只是跟着当前声音/节拍反应；MediaPipe 478 点不含舌头关键点，不能识别翘舌/平舌或直接追踪舌尖，不会唱歌的真人初学也可能缺少预备，只作旁证、不改概率）。**v1.17 多声源旁证**（同时双声重叠：扣除主基频前 12 次整数泛音后仍检出持续 ≥0.30 s、非 2–8 倍整数泛音关系的第二基频；无气口极速双音色交替：连续浊音内非浊音间隙 ≤50 ms、0.12–0.60 s 短段、2.2 s 内 ≥3 次 MFCC 双簇切换；只作旁证、不改概率，逐可疑片段绑定可回放切片；真实合唱/和声、约德尔、口技等可触发或误报）。**v1.18 算力分离**（无需启动主界面也能只下载模型、命令行离线检测 `voice_trace_compute.py analyze`，或把一台带 NVIDIA 显卡的电脑变成无界面「算力节点」REST API 出借算力；主软件新增「算力设置」页 `#/compute`，可以把离线文件检测与同曲鉴定切换到远程算力节点，自动取回结果、频谱/声画图并在本地从原文件生成可回放证据切片；支持 Bearer Key、排队上限、上传上限、自动清理；**实时麦克风仍需本机算力**；详见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md)）。当前可执行版本号：**1.18.0**（v1.18.0 在 v1.17.0 多声源旁证基础上新增独立算力套件、算力节点 API 与主软件远程算力模式；单文件检测的模型权重、综合概率融合公式与评分阈值同 v1.10.0，保留 v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定、v1.14 美颜干扰门控、v1.13 口腔空腔像素检测与切片归纳、v1.12 切片追溯、v1.10 神态—歌声情绪与 v1.9 歌曲跨源强一致证据下限）。
 
 > 视频文件会同时分析**音轨**、**逐帧画面**与**声画一致性**：音轨回答「声音是否 AI 合成 / 是否修音 / 是否符合人声生理约束」，画面回答「画面是否 AI 生成」，声画一致性在检出稳定人脸时回答「是声音牵动表情与口型，还是表情只跟着音量表演」。v1.6 把声画评分扩充为五项（新增 15% 权重的「音高—表情/口型耦合」：高音时口型/眉眼是否协同，还是只跟随响度），并新增歌曲路径的**人声生理约束筛查**（MFCC 跨音区音色距离、音高—响度/质心相关、乐句间隙气口率）；生理约束只进入证据栏、不直接改分。顶层证据栏 8 条，保留「多模型同窗一致」「整曲 AI 音乐生成视角」等证据；**v1.12 起每条证据（含各辅助模块内部证据）都带关联时间范围与证据切片**：结果页显示时间范围及「播放视频切片 / 只听音频切片 / 下载切片」入口，点击内联播放；切片按需从原文件截取并缓存，旧任务打开时自动补齐，支持 Range 拖动。**v1.13 起相同/近似时间窗（起止各差 ≤0.35 s）的切片归纳为 G1/G2… 共享组**：结果页顶部「证据切片归纳」每组只保留一份播放/下载入口，下方每条证据用“切片 Gx · 时间 · N 条证据共用 + ▶ 播放本组切片”跳转到对应组并展开播放器；无独立时间范围的成员会明示“统一回放时间轴高疑窗”（新样本 29 条证据 → 3 组、合并 26 个重复播放器）。声画一致性只在能稳定检出人脸时生效（歌词录屏/纯音频标「不适用」且不加减分），高置信时对综合分做上限 ±0.40 logit 的保守调整；不是唇语识别，也不构成换脸认定。所有结论都是统计性取证，不构成司法鉴定或行政处分的唯一依据。
 
@@ -10,7 +10,7 @@
 
 > **开源与社区入口**：[`LICENSE`](LICENSE)（MIT）· [`MODELS.md`](MODELS.md)（模型许可/商用边界）· [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`GOVERNANCE.md`](GOVERNANCE.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md) · [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · [`README_EN.md`](README_EN.md) · [`开源与发布指南.md`](开源与发布指南.md)。**任何人都可以 fork、修改、再分发与升级（MIT），无需 CLA；模型权重按上游许可单独下载，不在仓库中。**
 
-> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.17.0>，附源码 zip 与 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（`v1.17.0` 标签源码 <https://gitee.com/span98/voice-trace/tree/v1.17.0>）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.17.0 https://github.com/span1120/voice-trace.git`。
+> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.18.0>，附源码 zip、独立算力套件 `VoiceTrace-v1.18.0-compute-kit.zip` 与 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（`v1.18.0` 标签源码 <https://gitee.com/span98/voice-trace/tree/v1.18.0>）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.18.0 https://github.com/span1120/voice-trace.git`。
 
 ---
 
@@ -33,6 +33,7 @@
 | Windows 10/11 + NVIDIA 显卡（想本地跑，数据不出电脑） | **一键安装版**：解压源码后双击 `一键安装并启动.bat`，自动装 Python / 依赖 / FFmpeg / 模型并创建桌面图标 | [见「一键安装并使用」](#一一键安装并使用普通用户先看这里) |
 | 不想装 Python / 依赖，想拷贝即用 | **绿色便携版**：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（约 12 GB，需要 NVIDIA 显卡） | [见「绿色便携版」](#绿色便携版拿到-声鉴voicetrace-v141-便携版-文件夹时用这个) |
 | 只想自己从源码跑 / 二次开发 | 克隆仓库后按 `scripts/setup_windows.ps1` 或手动安装步骤执行 | [见「从零安装」](#从零安装新电脑--公开仓库) |
+| **没显卡 / 低配电脑**，或想借用别人显卡 | **算力分离（v1.18）**：在带 NVIDIA 显卡的电脑下载 `VoiceTrace-v1.18.0-compute-kit.zip` 部署无界面算力节点；自己的主软件在「算力设置」填地址与 Key 切到远程算力（离线文件检测 + 同曲鉴定） | [见「独立算力套件与远程算力」](#独立算力套件与远程算力v118不装主界面也能用显卡) · [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
 
 > **关于在线网页版**：目前**不提供官方在线网页版**——作者没有云服务器、域名备案和长期运维的条件，因此暂不把在线版列为可用方式。`deploy/` 等部署代码保留给未来愿意加入的社区朋友共建；有朋友能一起完善并承担部署运维后，再另行公布入口。
 
@@ -54,11 +55,11 @@
 
 它会全自动完成：检查显卡与磁盘 → 没装 Python 3.12 就自动安装 → 创建虚拟环境并装依赖 → 下载 FFmpeg → 下载约 6 GB 模型 → 在桌面创建「声鉴 VoiceTrace」快捷方式 → 启动服务并自动打开浏览器。首次约 10–40 分钟（取决于网速，中途关闭后重新双击会续传，不会重复下载已完成的部分），**不需要你装 Python、敲命令或手动下模型**。以后每次使用：双击桌面「声鉴 VoiceTrace」图标即可。
 
-前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑目前无法运行本机完整版**；官方在线网页版暂不提供（作者暂无部署运营条件），未来有待社区朋友加入共建后再开放。
+前提：Windows 10/11 64 位 + NVIDIA 显卡（仅音频检测 8 GB 显存起；**视频全功能 12 GB 起、推荐 16 GB**）+ 16 GB 内存 + 约 25–30 GB 可用磁盘（完整配置与 RTX 2060 专项结论见 `配置清单.md`）。**没有 NVIDIA 显卡的电脑跑不动本机完整版**；官方在线网页版暂不提供（作者暂无部署运营条件）。**v1.18 起可借用可信的远程算力节点**：在「算力设置」里填另一台带 NVIDIA 显卡电脑的节点地址与 API Key，即可完成离线文件检测与同曲鉴定（实时麦克风仍需本机算力）；也可以把本机变成无界面算力节点分享给他人（见下文「独立算力套件与远程算力」）。
 
 ### 绿色便携版（拿到 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹时用这个）
 
-`dist\声鉴VoiceTrace-v1.4.1-便携版\` 是**双击 exe 即用的绿色便携版**（当前内置引擎 **1.17.0**；目录名沿用旧的 v1.4.1 以便原桌面快捷方式继续可用；约 **11.95 GB**，约 3.68 万个文件）：已内置独立 Python 3.12、PyTorch + CUDA 运行库、全部检测模型（AASIST4 / Spectra / AudioSet / WavLM / SOFIA / AST-Music-60s / Demucs / Smaug / CommunityForensics / MediaPipe）、FFmpeg 与 MediaPipe 库。**目标电脑不需要安装 Python、pip，也不需要联网下模型。**
+`dist\声鉴VoiceTrace-v1.4.1-便携版\` 是**双击 exe 即用的绿色便携版**（当前内置引擎 **1.18.0**；目录名沿用旧的 v1.4.1 以便原桌面快捷方式继续可用；约 **11.95 GB**，约 3.68 万个文件）：已内置独立 Python 3.12、PyTorch + CUDA 运行库、全部检测模型（AASIST4 / Spectra / AudioSet / WavLM / SOFIA / AST-Music-60s / Demucs / Smaug / CommunityForensics / MediaPipe）、FFmpeg 与 MediaPipe 库。**目标电脑不需要安装 Python、pip，也不需要联网下模型。**
 
 1. 把**整个文件夹**解压/复制到本地固定目录（建议 `D:\VoiceTrace-Portable`；不要放 `C:\Program Files`，也不要放网盘同步目录；不要只复制 exe）。
 2. 双击 **`声鉴VoiceTrace.exe`**：出现深色启动窗口 → 自动在后台启动本机引擎 → 显示「引擎已就绪 · 你的显卡型号」后自动打开 `http://127.0.0.1:8765/`。冷启动约 5–40 秒。
@@ -119,7 +120,41 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\setup_models.py
 ```
 
-> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑目前跑不动。**在线网页版暂不提供**——作者目前没有云服务器、域名备案与持续运维的条件，因此不把在线版作为当前可用方式；仓库里的 `deploy/` 仅作为未来社区共建的技术储备，欢迎有条件的社区朋友加入一起完善在线版后再开放。
+> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑目前跑不动。**v1.18 起可在「算力设置」连接可信的远程算力节点**（由另一台带 NVIDIA 显卡的电脑运行 `VoiceTrace-v1.18.0-compute-kit.zip` 内的算力节点）来完成离线文件检测与同曲鉴定，实时麦克风仍需本机算力。**在线网页版暂不提供**——作者目前没有云服务器、域名备案与持续运维的条件，因此不把在线版作为当前可用方式；仓库里的 `deploy/` 仅作为未来社区共建的技术储备，欢迎有条件的社区朋友加入一起完善在线版后再开放。
+
+### 独立算力套件与远程算力（v1.18：不装主界面也能用显卡）
+
+v1.18.0 把「检测界面」和「显卡算力」拆开：**不想装主界面，也可以只下载模型、命令行离线检测，或把带 NVIDIA 显卡的电脑变成无界面算力节点，通过 REST API 把算力借给主软件或其他程序。**
+
+| 你想做的事 | 怎么做 | 入口 |
+| --- | --- | --- |
+| 只下载模型到本地（不启界面、不装完整依赖） | 下载独立算力套件 `VoiceTrace-v1.18.0-compute-kit.zip` 解压后双击 `仅下载模型.bat`；或源码目录运行 `python voice_trace_compute.py download`（模型下到同目录 `models/`，断点续传） | 发行版附件或源码；[`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
+| 不开 Web 服务、命令行直接检测一个文件 | `python voice_trace_compute.py analyze "原文件.mp4"`，输出结论、综合概率、耗时与 `result.json`/频谱图/帧图/声画图 | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §4 |
+| 把一台带 NVIDIA 显卡的电脑变成算力节点 | 套件解压后双击 `一键部署算力节点.bat` → 再双击 `启动算力节点.bat`；或 `python voice_trace_compute.py serve --host 0.0.0.0 --port 8766`；窗口显示局域网地址与 `vtc_...` API Key | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §3/§6 |
+| 让主软件用另一台电脑的显卡（离线文件检测 + 同曲鉴定） | 主软件顶部 **「算力设置」**（`#/compute`）→ 选「远程算力 API」→ 填节点地址与 API Key → **测试连接** → **保存设置**；结果、图谱自动取回本地，证据切片仍可在本机回放/下载 | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §7 |
+| 在自己的程序里调用节点 | REST API：`GET /healthz`、`GET /api/v1/compute/health`、`POST /api/v1/compute/jobs`、`GET .../jobs/{id}`、`GET .../jobs/{id}/result`、`GET .../jobs/{id}/artifacts/{name}`、`DELETE .../jobs/{id}`、`POST/GET/DELETE /api/v1/compute/same-song...`；除 `/healthz` 外均需 `Authorization: Bearer <Key>` | 完整字段、curl 与 Python 示例见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §6 |
+
+部署方式一句话版：
+
+```powershell
+# Windows 源码版 — 算力节点（局域网共享）
+python voice_trace_compute.py info
+python voice_trace_compute.py serve --host 0.0.0.0 --port 8766 --node-name "书房-5060Ti"
+# 不指定 --api-key 时会自动生成 vtc_ 密钥到 data\compute_node_key.txt 并在窗口打印；也可先设 $env:VOICETRACE_COMPUTE_KEY="vtc_..."
+```
+
+```bash
+# Linux / macOS — 算力节点
+python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+python voice_trace_compute.py download          # 只下模型
+VOICETRACE_COMPUTE_KEY="vtc_换成长随机密钥" python voice_trace_compute.py serve --host 0.0.0.0 --port 8766
+```
+
+- 节点默认 **单卡串行**（GPU 信号量 1），排队上限默认 8，上传上限默认 600 MB，任务临时目录默认保留 24 小时后自动清理；主软件取回成功后会自动 `DELETE` 节点临时文件。界面/接口/环境变量详见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md)。
+- **远程模式支持**：离线文件检测（Demucs 人声分离、多模型、画面、声画、多声源等完整流水线）与**同曲鉴定**；**不支持实时麦克风**（会提示切回本机或上传文件）。
+- **安全与隐私**：节点 API 只有 Bearer Key 鉴权、无 TLS；同网段设备能看到上传的原文件，节点管理员技术上可见上传文件——请只连接你信任的节点（家庭/工作室局域网），公网使用必须套 HTTPS 反向代理/隧道并保持 Key 保密。远程模式下主软件会明确提示「原文件会发送到你配置的节点」。
+- **算力设置环境变量**（优先级高于界面设置并锁定字段）：`VOICETRACE_COMPUTE_MODE=local|remote`、`VOICETRACE_COMPUTE_API_URL`、`VOICETRACE_COMPUTE_API_KEY`；节点侧：`VOICETRACE_COMPUTE_KEY`、`VOICETRACE_COMPUTE_HOST/PORT`、`VOICETRACE_COMPUTE_DATA_DIR`、`VOICETRACE_COMPUTE_MAX_QUEUE`、`VOICETRACE_COMPUTE_RETENTION_HOURS`、`VOICETRACE_COMPUTE_MAX_UPLOAD_MB`。
+- **许可**：算力节点与套件同样受代码 MIT + 模型上游许可约束（AASIST4 / Spectra 为 CC BY-NC 4.0 等，不能商用），见 `MODELS.md`。
 
 ### 许可与开源（任何人都可以优化升级）
 
@@ -136,6 +171,8 @@ py -3.12 -m venv .venv
 | --- | --- | --- | --- |
 | Windows 本机版（自己一键部署） | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 25–30 GB 磁盘 | 免费、数据不出本机；**双击 `一键安装并启动.bat`** 自动装好 Python/依赖/FFmpeg/模型、创建桌面快捷方式并打开浏览器；之后双击桌面图标即可；详见 `配置清单.md` |
 | Windows 绿色便携版（解压双击 exe 即用） | 不想装 Python/不想等下载、要拷给别人的用户 | 同上显卡/内存要求；**约 12 GB 磁盘**存放便携文件夹，无需联网安装 | `dist\声鉴VoiceTrace-v1.4.1-便携版\`：内置独立 Python 3.12 + CUDA 依赖 + 模型 + FFmpeg，**双击 `声鉴VoiceTrace.exe`** 自动启动引擎并打开浏览器；启动窗口可「打开检测台 / 停止并退出 / 查看日志」；完整解压后使用，分享时压缩整个文件夹 |
+| 借用远程算力（v1.18） | 没显卡/低配电脑，或想在多台设备间共享一块 GPU | 主软件可启动（不要求本机 NVIDIA 显卡；模型预热可跳过）+ 局域网/HTTPS 可达的算力节点 | 主软件「算力设置」或环境变量 `VOICETRACE_COMPUTE_MODE=remote` + `VOICETRACE_COMPUTE_API_URL` + `VOICETRACE_COMPUTE_API_KEY`；离线文件检测与同曲鉴定交给节点，结果与图谱取回本地，证据切片本地按需生成；**实时麦克风不支持**；详见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
+| 独立算力套件 / 算力节点（v1.18） | 不想装主界面、只想下模型；或愿意出借显卡 | 带 NVIDIA 显卡的 Windows/Linux 电脑（只下载模型则不需要显卡）；约 6 GB 模型磁盘 | 下载 `VoiceTrace-v1.18.0-compute-kit.zip`；双击 `仅下载模型.bat` / `一键部署算力节点.bat` / `启动算力节点.bat`；或 `python voice_trace_compute.py download\|analyze\|serve` |
 | 轻量/商用版 | 需要大规模开放或商业运营 | 替换非商用模型或取得授权 + 正式运维 | 当前权重为 CC BY-NC 4.0 / 研究许可，不能直接商用 |
 
 **关于在线网页版（暂不提供）**：作者目前没有云 GPU、域名备案与长期运维的条件，因此项目**暂不提供官方在线网页版**，也不把它列为当前可用的安装方式。仓库中的 `Dockerfile`、`docker-compose.yml`、`.env.example` 与 `deploy/` 仅作为未来社区共建的技术储备保留；如果你有云服务资源或后端/运维经验，愿意一起完善面向大众的在线版，欢迎通过 Issue 联系，待条件成熟后再正式开放。公开部署同样受模型非商业许可约束。
@@ -462,7 +499,9 @@ new-chat/
 ├─ 开源与发布指南.md             # 无账号如何发布到 GitHub/Gitee（含未来在线版共建说明）
 ├─ TECHNICAL_REPORT.md          # 技术白皮书（方法、公式、阈值、实测、局限）
 ├─ requirements.txt             # Python 依赖版本
-├─ app.py                       # FastAPI：任务队列、上传/进度/结果/报告/麦克风 WebSocket
+├─ app.py                       # FastAPI：任务队列、上传/进度/结果/报告/麦克风 WebSocket、远程算力设置与委派
+├─ voice_trace_compute.py       # v1.18 独立算力 CLI：download / check / info / serve（算力节点）/ analyze（无界面检测）
+├─ compute_kit/                 # v1.18 算力套件模板：仅下载模型.bat / 一键部署算力节点.bat / 启动算力节点.bat / README.md
 ├─ core/
 │  ├─ config.py                 # 路径、阈值、融合权重、模型卡
 │  ├─ audio_io.py               # FFmpeg 解码、元数据、频谱三联图
@@ -480,6 +519,10 @@ new-chat/
 │  ├─ same_song.py              # v1.15 同曲鉴定（F0/chroma + DTW + 五维复现一致度 + 条件差异 + 5s 窗口；纯 numpy/scipy）
 │  ├─ preparation.py            # v1.16 预备动作—协同发音（音高跃迁前口颌准备 / 元音转换前唇形预动；纯 numpy）
 │  ├─ multivoice.py             # v1.17 多声源旁证（同时双声重叠 / 无气口极速双音色交替；纯 numpy/scipy/librosa）
+│  ├─ compute_config.py         # v1.18 主软件算力设置（data/compute_settings.json、URL 校验、环境变量锁定、掩码视图）
+│  ├─ compute_client.py         # v1.18 远程算力客户端（Bearer 鉴权、上传/轮询/产物下载/结果 URL 与 ID 改写/清理）
+│  ├─ compute_node.py           # v1.18 无界面算力节点（FastAPI：文件/同曲任务、排队、保留清理、健康检查）
+│  ├─ same_song_runner.py       # v1.18 无界面同曲鉴定执行器（截取前 4 分钟、Demucs、compare_takes）
 │  ├─ scoring.py                # 校准、融合、置信度、判决、解释生成
 │  └─ pipeline.py               # 完整检测流水线（语音 / 歌曲 / 纯音乐 + 修音 + 画面 + 声画）
 ├─ static/                      # 单页前端（深色法证实验室风格，无外部 CDN）
@@ -502,7 +545,8 @@ new-chat/
 | `scripts\build_portable.ps1` | 构建绿色便携版文件夹（复制独立 Python/CUDA 依赖/模型/FFmpeg/Demucs 缓存 + 编译 `声鉴VoiceTrace.exe` 启动器）；`-Force` 重建，输出 `dist\声鉴VoiceTrace-v1.4.1-便携版\` |
 | `scripts\portable_launcher.cs` | 便携版启动器源码（C# WinForms：启动内置 Uvicorn、轮询 `/api/health`、自动开浏览器、停止并退出、查看日志） |
 | `scripts\make_portable_icon.py` | 生成便携版 `portable_icon.ico` 图标 |
-| `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut` |
+| `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut`；v1.18 新增 `-LauncherName "启动算力节点.bat"` 供算力套件复用（不建主软件快捷方式） |
+| `scripts\build_compute_kit.py` | v1.18 纯标准库打包脚本：生成 `dist\VoiceTrace-v1.18.0-compute-kit\`、`.zip` 与 `.sha256`（不含 `models/`、`app.py`、`static/`） |
 | `deploy\start_server.sh` | 未来在线版共建用：Linux 云 GPU 服务器部署脚本（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS）；**当前不提供官方在线服务** |
 | `scripts\setup_models.py` | 幂等下载全部模型（支持 `--check` 只检查；`fast_download.py` 负责 HF 镜像分段下载） |
 | `scripts\smoke_models.py` | 各模型加载 / 前向冒烟 |
@@ -533,7 +577,12 @@ new-chat/
 | `GET /api/same-song/{id}/media/{a\|b}` | A/B 对照试听：视频且封装/编码浏览器兼容（mp4/mov/m4v/webm + H.264/VP8/VP9/AV1）时直接返回原视频；否则/纯音频返回 MP3 试听 |
 | `GET /api/same-song/{id}/audio/{a\|b}` | A/B 始终返回 MP3 试听（前 4 分钟） |
 | `DELETE /api/jobs/{id}` | 删除一条记录 |
-| `WS /ws/mic` | 麦克风实时流：发送 16 kHz 单声道 float32 小端 PCM；接收 `mic_ready` / `mic_window` / `mic_result`；发送 `{"type":"stop"}` 结束并出报告 |
+| `GET /api/compute/settings` | **v1.18 算力设置**：返回当前模式（`local/remote`）、远程地址、Key 是否已保存与掩码、环境变量锁定情况；不返回 Key 明文 |
+| `POST /api/compute/settings` | 保存算力设置（`mode`/`api_url`/`api_key`/`clear_key`）；远程模式要求可达地址与 Key；公开体验版（公开模式）返回 403 |
+| `POST /api/compute/test` | 测试节点连接：`{api_url, api_key?}`，返回节点名/显卡/版本/延迟/模型状态摘要（失败也 200 `{ok:false, detail}`）；复用已保存 Key 仅当 URL 完全一致且未填新 Key |
+| `GET /api/health`（远程态） | 新增 `compute_mode:"remote"`、`device:"remote_api"` 与 `compute.remote` 节点摘要（`ok/error/node_name/gpu/models_loaded/queue/limits/capabilities/latency_ms/...`）；本机态 `compute_mode:"local"` |
+| `WS /ws/mic` | 麦克风实时流：发送 16 kHz 单声道 float32 小端 PCM；接收 `mic_ready` / `mic_window` / `mic_result`；发送 `{"type":"stop"}` 结束并出报告；**远程算力模式下会被拒绝并提示切回本机** |
+| **（独立节点 API）** | 以下接口由 `voice_trace_compute.py serve` 或套件 `.bat` 启动的**算力节点**提供，**不是主软件端口 8765**：`GET /healthz`（免鉴权）、`GET /api/v1/compute/health`、`POST /api/v1/compute/jobs`、`GET /api/v1/compute/jobs/{id}`、`GET /api/v1/compute/jobs/{id}/result`、`GET /api/v1/compute/jobs/{id}/artifacts/{name}`、`DELETE /api/v1/compute/jobs/{id}`、`POST /api/v1/compute/same-song`、`GET/DELETE /api/v1/compute/same-song/{id}`、`GET /api/v1/compute/same-song/{id}/result`；除 `/healthz` 外均需 `Authorization: Bearer <Key>`；完整说明见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
 
 ---
 

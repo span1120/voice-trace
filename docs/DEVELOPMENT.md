@@ -168,10 +168,25 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - **v1.16 预备动作—协同发音**：`core/preparation.py` 纯 numpy，从 `av_sync.py` 的 15 fps 网格读取 F1/F2/MIDI/db/gap/iaper/jawOpen/lipw；不要声称能识别翘舌/平舌或追踪舌尖，478 点不含舌头。改阈值同步 `tests/test_preparation.py`（9 项）。
 - **v1.17 多声源旁证**：`core/multivoice.py`（纯 numpy/scipy/librosa，`analyze_multivoice` / `multivoice_unavailable`）。① 同时双声重叠必须用**最低显著谱峰**作主基频（不要换回 YIN/自相关，否则五度/八度和声会锁到共同次谐波）；残差谐波网格必须是四分之一半音 `2**(k/48)`（误用 1/4 半音 `2**(k/4)` 会漏检五度/二度）；排除 2–8 倍整数泛音（向上 0.65 / 向下 1.25 半音），累计双声 <`dual_strong_min_seconds`（0.85 s）封顶 63，防短碎片判强；事件统计中位数只对 `is_dual` 帧计算（不要把桥接的零值帧算进去）。② 极速换声仅检出时整体封顶 63，不单独判强；MFCC 聚类不是说话人识别。③ `scoring.py` 顶层多声源 `for_ai` 在事件数 >1 时逐可疑片段立案（每条只带一个 `time_ranges`），这样 `evidence_clips.py` 才能给每个片段生成独立切片；`evidence_clips.py` 的 `_SCOPE_LABELS` 与 `_iter_evidence_lists` 已注册 `multivoice`。④ 改公式/阈值须同步 `tests/test_multivoice.py`（9 项）并重跑 12 个历史样本（11 个应保持 38 natural；`fa2c2f47281e` 为 63 weak 两段局部双声，累计 0.66 s）；**不得把双人合唱、和声、约德尔、口技等正常演唱写成 AI 实锤**，前端与报告必须保留边界说明，且本模块不改综合概率。
 
+### v1.18 算力分离维护提醒
+
+新增模块：`voice_trace_compute.py`（独立 CLI：`download/check/info/analyze/serve`）、`core/compute_config.py`（设置与掩码）、`core/compute_client.py`（远程客户端/结果改写）、`core/compute_node.py`（无界面节点 FastAPI）、`core/same_song_runner.py`（无界面同曲执行器）、`scripts/build_compute_kit.py`（套件打包）、`compute_kit/`（三个 `.bat` 与套件说明）、`tests/test_compute_node.py`（11 项）；完整 API 文档在 [`COMPUTE_NODE.md`](COMPUTE_NODE.md)。维护时注意：
+
+- **不要改变本机模式的检测算法与阈值**：远程文件任务节点侧调用 `process_file`，同曲节点侧调用 `run_same_song_compare`（复制主软件 `_same_song_thread` 的截 245 s、Demucs 回退混音标弱旁证、`compare_takes` 逻辑）；若以后改主软件同曲流程，必须同步 `core/same_song_runner.py` 与 `tests/test_compute_node.py`/`tests/test_same_song.py`。
+- **设置优先级**：环境变量 `VOICETRACE_COMPUTE_MODE/API_URL/API_KEY` > `data/compute_settings.json` > `local`；环境变量设置某字段即锁定该字段，界面/接口不可改；`public_settings()` 绝不返回 Key 明文；`update_settings` 远程模式必须 URL+Key；`normalize_api_url` 只允许 http/https，拒绝账号密码、query、fragment、非法端口，允许路径前缀。改校验时同步 `ComputeConfigTests`。
+- **节点安全**：除 `/healthz` 外所有接口 `Depends(auth)`（Bearer）；不要开启 `/docs`、`/openapi.json` 或 CORS `*`；健康里的 `vision` 等状态不要泄露节点本机路径；任务 ID 正则 `[a-f0-9]{6,20}`；产物下载只允许 `SUPPORTED_ARTIFACTS` 三类；文件名经 `_safe_name/_safe_ext` 处理；上传超限 413、排队满 503、运行中删除 409、空文件/非法 conditions 400。`_vision_status` 已脱敏为 available/loaded/errors/device/models 布尔，勿改回直接返回 manager.status()。
+- **单卡串行与清理**：GPU 执行由 `BoundedSemaphore(1)` 串行（默认排队上限 8，`VOICETRACE_COMPUTE_MAX_QUEUE=0` 不限）；数据目录 `VOICETRACE_COMPUTE_DATA_DIR` 默认 `data/compute_node`，`jobs/<id>/source.*` 保存上传、`result.json` 支持重启恢复；`VOICETRACE_COMPUTE_RETENTION_HOURS` 默认 24（0 关闭）。`DELETE` 运行/排队中返回 409。主软件取回成功后调用 `DELETE` 并写 `compute.outputs_deleted_on_node`（真实结果）。
+- **主软件集成点**：`app.py` 的 `/api/compute/settings`、`/api/compute/test` 在 `PUBLIC_MODE` 下返回 403；`/api/compute/test` 只在测试 URL 与已保存 URL 完全一致且未填新 Key 时复用已保存 Key，且只返回脱敏摘要；`/api/health` 远程态返回 `device="remote_api"`、`compute_mode="remote"` 与 `compute.remote`（带 TTL 4.5 s 缓存，`_remote_probe_summary`），不阻塞健康检查；`_job_thread` 远程调用 `run_remote_file_job` 后仍需 `_ensure_playback`（本地生成 MP3）；`_same_song_thread` 远程取回结果后**必须**在本地 `_ensure_same_playback` A/B 并用本地 `probe_media` 覆盖 `result.files`，否则本地播放/媒体端点会失效；远程证据切片不需要节点传文件——主软件 `/api/jobs/{id}/evidence-clip` 本来就按需从本地原文件用 FFmpeg 生成，URL 由 `rewrite_remote_result` 改写成本地 job_id 即可。
+- **实时麦克风**：远程模式 `WS /ws/mic` 接受后立即发送 `{"type":"error","message":"当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。"}` 并 `close(4009)`；前端 `openMic` 也会拦截。不要声称远程模式支持麦克风。
+- **前端 `#/compute`**：`state.computeModeDraft` 保存当前选择的本机/远程草稿；`renderComputeSettings` 在 fetch 设置后 `await refreshHealth()` 再渲染（避免直接打开页面时误显示「尚未连接」）；`refreshHealth` 远程分支更新胶囊（远程算力 · 显卡 / 远程节点模型未就绪 / 远程算力未连接）后直接 return，不读本机 `h.models`；`procMeta` 初始文案与结果页耗时 KPI 均需有远程分支；`computeNodeStatusHtml` 远程读 `computeInfo().remote`。改 UI 后 `node --check static/app.js`，并实际打开 `#/compute` 验证远程/本机两种态。
+- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出 `dist/VoiceTrace-v1.18.0-compute-kit/`、`.zip` 与 `.sha256`（约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
+- **CI 依赖**：`tests/test_compute_node.py` 会 `import requests`、`fastapi` 并在后台线程启动 `uvicorn.Server`（本地无 `httpx`，不要改用 FastAPI `TestClient`）；`ci.yml` 与 `release.yml` 已补 `fastapi requests uvicorn python-multipart`，且 `compileall` 包含 `voice_trace_compute.py`；`release.yml` 额外执行 `scripts/build_compute_kit.py` 并把 compute-kit zip 与 `.sha256` 一并附加到 GitHub Release。
+- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **86 项通过**。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.17.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.18.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -179,10 +194,10 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 
 ```powershell
 # 1) 静态与语法
-.\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
+.\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests voice_trace_compute.py
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 75 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12，需 numpy/scipy/librosa）
+# 2) 无模型单元测试（CI 运行；当前 86 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12 + test_compute_node.py 11，需 numpy/scipy/librosa/fastapi/requests/uvicorn/python-multipart）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke
@@ -200,7 +215,7 @@ node --check static\app.js
 ## 7. 版本与发布流程
 
 1. 更新 `core/config.py::APP_VERSION`（语义化版本，例如 `1.9.1`）。
-2. 更新 `CHANGELOG.md`（新增 `[x.y.z] - 日期`）、`CITATION.cff` 的 `version` / `date-released`、`README.md` 中的当前版本与相关实测、`static/index.html` 的静态资源 `?v=`、`docker-compose.yml` 镜像 tag、`deploy/README.md` 中的 zip 文件名。
+2. 更新 `CHANGELOG.md`（新增 `[x.y.z] - 日期`）、`RELEASE_NOTES.md`、`CITATION.cff` 的 `version` / `date-released`、`README.md`/`README_EN.md` 中的当前版本与链接、`ROADMAP.md`、`TECHNICAL_REPORT.md`、`MODELS.md` 标题版本、`static/index.html` 的静态资源 `?v=`、`docker-compose.yml` 镜像 tag、`deploy/README.md` 中的 zip 文件名、`配置清单.md`、`开源与发布指南.md`、`快速上手.txt`。
 3. 同步 `static/app.js` 技术页与 `TECHNICAL_REPORT.md` 公式/回归；若改模型或许可，更新 `MODELS.md`、`THIRD_PARTY_NOTICES.md`。
 4. 跑通 CI（`ci.yml`）、本地单测与至少一真一假回归；如需便携版，运行 `scripts/build_portable.ps1 -Force`（会读取 `APP_VERSION`）。
 5. 提交并打标签：

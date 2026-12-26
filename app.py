@@ -65,6 +65,20 @@ from core.same_song import (
     MAX_COMPARE_SECONDS as SAME_SONG_MAX_SECONDS,
 )
 from core.config import AASIST4_THRESHOLD, AASIST4_T, SPECTRA_THRESHOLD, SPECTRA_T
+from core.compute_config import (
+    ComputeSettingsError,
+    load_settings as load_compute_settings,
+    normalize_api_url,
+    public_settings as public_compute_settings,
+    update_settings as update_compute_settings,
+)
+from core.compute_client import (
+    ComputeClientError,
+    RemoteComputeClient,
+    probe_health as probe_remote_health,
+    rewrite_remote_same_result,
+    run_remote_file_job,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("voicetrace.app")
@@ -212,27 +226,35 @@ async def lifespan(app: FastAPI):
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     SAME_SONG_DIR.mkdir(parents=True, exist_ok=True)
     DEMOS_DIR.mkdir(parents=True, exist_ok=True)
-    # 后台加载权重，缩短首个任务等待时间
-    def _warm():
-        try:
-            manager.warmup(["aasist4", "spectra", "audioset", "wavlm_sv"])
+    # 后台加载权重，缩短首个任务等待时间；远程算力模式不加载本机模型（低配电脑无需占用显存）
+    try:
+        _boot_settings = load_compute_settings()
+    except Exception as e:  # noqa: BLE001
+        log.warning("读取算力设置失败，按本机算力启动：%s", e)
+        _boot_settings = {"mode": "local", "api_url": "", "api_key": ""}
+    if _boot_settings["mode"] == "remote":
+        log.info("compute mode=remote (%s)：跳过本机模型预热，离线任务将交给远程算力节点", _boot_settings.get("api_url") or "未配置地址")
+    else:
+        def _warm():
             try:
-                from core.singing import sofia_ready, _load_sofia
-                if sofia_ready():
-                    _load_sofia(manager)
-                    log.info("SOFIA-RawNet2 已预热")
+                manager.warmup(["aasist4", "spectra", "audioset", "wavlm_sv"])
+                try:
+                    from core.singing import sofia_ready, _load_sofia
+                    if sofia_ready():
+                        _load_sofia(manager)
+                        log.info("SOFIA-RawNet2 已预热")
+                except Exception as e:  # noqa: BLE001
+                    log.warning("SOFIA warmup failed: %s", e)
+                try:
+                    from core.vision import VISION_MANAGER
+                    VISION_MANAGER.warmup()
+                    log.info("vision warmup: %s", VISION_MANAGER.status())
+                except Exception as e:  # noqa: BLE001
+                    log.warning("vision warmup failed: %s", e)
+                log.info("warmup status: %s", manager.status())
             except Exception as e:  # noqa: BLE001
-                log.warning("SOFIA warmup failed: %s", e)
-            try:
-                from core.vision import VISION_MANAGER
-                VISION_MANAGER.warmup()
-                log.info("vision warmup: %s", VISION_MANAGER.status())
-            except Exception as e:  # noqa: BLE001
-                log.warning("vision warmup failed: %s", e)
-            log.info("warmup status: %s", manager.status())
-        except Exception as e:  # noqa: BLE001
-            log.warning("warmup failed: %s", e)
-    threading.Thread(target=_warm, daemon=True, name="vt-warmup").start()
+                log.warning("warmup failed: %s", e)
+        threading.Thread(target=_warm, daemon=True, name="vt-warmup").start()
     cleanup_stop = threading.Event()
     if RETENTION_HOURS > 0:
         try:
@@ -395,11 +417,18 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
         with _JOB_SLOT:
             state["status"] = "running"
             state["started_at"] = time.time()
-            result = process_file(
-                source, workdir, filename, mode, manager,
-                emit=lambda ev: _emit_threadsafe(job_id, ev),
-                job_id=job_id, file_size=file_size,
-            )
+            settings = load_compute_settings()
+            if settings.get("mode") == "remote":
+                result = run_remote_file_job(
+                    job_id=job_id, workdir=workdir, source=source, filename=filename, mode=mode,
+                    settings=settings, emit=lambda ev: _emit_threadsafe(job_id, ev),
+                )
+            else:
+                result = process_file(
+                    source, workdir, filename, mode, manager,
+                    emit=lambda ev: _emit_threadsafe(job_id, ev),
+                    job_id=job_id, file_size=file_size,
+                )
             _ensure_playback(workdir, source)
         state["status"] = "done"
         state["result"] = result
@@ -527,6 +556,69 @@ def _same_song_thread(same_id: str) -> None:
             conditions = state.get("conditions") or {}
             src_a = Path(state["source_a"])
             src_b = Path(state["source_b"])
+            settings = load_compute_settings()
+            if settings.get("mode") == "remote":
+                api_url = str(settings.get("api_url") or "")
+                _same_event(same_id, {"type": "progress", "stage": "remote", "pct": 1,
+                                      "label": f"远程算力 API：正在把 A/B 两段原文件上传到 {api_url} …"})
+                client = RemoteComputeClient(api_url, str(settings.get("api_key") or ""))
+                sub = client.submit_same_song(src_a, src_b, state["filename_a"], state["filename_b"], conditions)
+                remote_sid = str(sub["same_id"])
+                _same_event(same_id, {"type": "progress", "stage": "remote", "pct": 3,
+                                      "label": f"远程算力：已提交同曲鉴定 {remote_sid}，等待节点分离人声与比较…"})
+                status_payload, remote_res = client.wait_same_song(
+                    remote_sid, on_event=lambda ev: _same_event(same_id, ev))
+                _same_event(same_id, {"type": "progress", "stage": "playback", "pct": 88,
+                                      "label": "远程结果已取回，正在本机生成本地试听音频…"})
+                info_a = probe_media(src_a)
+                info_b = probe_media(src_b)
+                if not info_a.get("audio_codec") and not info_a.get("duration"):
+                    raise RuntimeError("A 段文件没有检测到可解码的音轨")
+                if not info_b.get("audio_codec") and not info_b.get("duration"):
+                    raise RuntimeError("B 段文件没有检测到可解码的音轨")
+                files = {
+                    "a": _same_media_entry(info_a, state["filename_a"], state["file_size_a"], state["sha256_a"], state["ext_a"]),
+                    "b": _same_media_entry(info_b, state["filename_b"], state["file_size_b"], state["sha256_b"], state["ext_b"]),
+                }
+                result = rewrite_remote_same_result(remote_res, remote_sid, same_id)
+                result["files"] = files
+                result["created_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+                result["created_ts"] = state["created_at"]
+                result["compare_seconds_limit"] = float(SAME_SONG_MAX_SECONDS)
+                result["compute"] = {
+                    "backend": "remote",
+                    "api_url": api_url,
+                    "node_name": status_payload.get("node_name") or "",
+                    "remote_same_id": remote_sid,
+                    "remote_elapsed_seconds": status_payload.get("elapsed_seconds"),
+                    "outputs_deleted_on_node": None,
+                }
+                try:
+                    _ensure_same_playback(workdir / "a", src_a, SAME_TRIM_SECONDS)
+                    _ensure_same_playback(workdir / "b", src_b, SAME_TRIM_SECONDS)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("same-song playback failed: %s", e)
+                tmp = workdir / "result.json.tmp"
+                tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, workdir / "result.json")
+                state["status"] = "done"
+                state["result"] = result
+                state["finished_at"] = time.time()
+                _same_event(same_id, {"type": "result", "pct": 100, "label": "同曲鉴定完成", "result": result})
+                deleted_on_node = False
+                try:
+                    client.delete_same_job(remote_sid)
+                    deleted_on_node = True
+                except Exception as e:  # noqa: BLE001
+                    log.info("远程同曲鉴定清理请求失败（节点会按保留时间自动清理）：%s", e)
+                state["result"] = result
+                result["compute"]["outputs_deleted_on_node"] = deleted_on_node
+                try:
+                    tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+                    os.replace(tmp, workdir / "result.json")
+                except Exception:  # noqa: BLE001
+                    pass
+                return
             _same_event(same_id, {"type": "progress", "stage": "prepare", "pct": 4, "label": "读取两段文件信息，确认音轨与时长…"})
             info_a = probe_media(src_a)
             info_b = probe_media(src_b)
@@ -761,13 +853,89 @@ def _av_status() -> dict[str, Any]:
         return {"available": False, "error": f"{type(e).__name__}: {e}"}
 
 
+_REMOTE_HEALTH_CACHE: dict[str, Any] = {"key": None, "ts": 0.0, "value": None}
+_REMOTE_HEALTH_LOCK = threading.Lock()
+
+
+def _remote_probe_summary(settings: dict[str, Any], ttl: float = 4.5, timeout: float = 2.2) -> dict[str, Any]:
+    """探测远程算力节点并做短缓存；任何异常都转为 ok=False，绝不影响本机健康接口。"""
+    api_url = str(settings.get("api_url") or "")
+    api_key = str(settings.get("api_key") or "")
+    ckey = (api_url, api_key)
+    now = time.time()
+    with _REMOTE_HEALTH_LOCK:
+        if _REMOTE_HEALTH_CACHE.get("key") == ckey and (now - float(_REMOTE_HEALTH_CACHE.get("ts") or 0)) < ttl:
+            return dict(_REMOTE_HEALTH_CACHE["value"])
+    summary: dict[str, Any]
+    try:
+        h = probe_remote_health(api_url, api_key, timeout=timeout)
+        models = h.get("models") if isinstance(h.get("models"), dict) else {}
+        summary = {
+            "ok": True,
+            "error": None,
+            "api_url": api_url,
+            "node_name": h.get("node_name") or "远程算力节点",
+            "gpu": h.get("gpu") or "未知显卡",
+            "device": h.get("device") or "",
+            "version": h.get("version") or "",
+            "ready": bool(h.get("ready")),
+            "ffmpeg": bool(h.get("ffmpeg")),
+            "models_loaded": models.get("loaded") or [],
+            "models_errors": models.get("errors") or {},
+            "queue": h.get("queue") or {},
+            "limits": h.get("limits") or {},
+            "capabilities": h.get("capabilities") or {},
+            "vram": h.get("vram") or {},
+            "latency_ms": h.get("__latency_ms"),
+            "retention_hours": h.get("retention_hours"),
+            "checked_at": now,
+        }
+    except Exception as e:  # noqa: BLE001
+        summary = {
+            "ok": False,
+            "error": str(e),
+            "api_url": api_url,
+            "node_name": "",
+            "gpu": "",
+            "device": "",
+            "version": "",
+            "ready": False,
+            "ffmpeg": False,
+            "models_loaded": [],
+            "models_errors": {},
+            "queue": {},
+            "limits": {},
+            "capabilities": {},
+            "vram": {},
+            "latency_ms": None,
+            "retention_hours": None,
+            "checked_at": now,
+        }
+    with _REMOTE_HEALTH_LOCK:
+        _REMOTE_HEALTH_CACHE["key"] = ckey
+        _REMOTE_HEALTH_CACHE["ts"] = now
+        _REMOTE_HEALTH_CACHE["value"] = dict(summary)
+    return summary
+
+
 @app.get("/api/public-config")
 def public_config(request: Request):
     if RETENTION_HOURS > 0:
         privacy = (f"公开体验版：文件仅用于本次 AI 检测，上传内容与检测记录将在 {RETENTION_HOURS} 小时后自动删除；"
                    "请勿上传非本人所有或含敏感信息的材料。检测结果仅供辅助参考，不构成法律或事实认定的唯一依据。")
     else:
-        privacy = "本机版：文件只保存在这台电脑上，不会上传到云端。检测结果仅供辅助参考。"
+        try:
+            _cmode = load_compute_settings()["mode"]
+        except Exception:  # noqa: BLE001
+            _cmode = "local"
+        if _cmode == "remote":
+            privacy = "远程算力模式：文件会发送到你自行配置的远程算力节点分析；本机只保存结果与日志，不会上传到官方服务器。"
+        else:
+            privacy = "本机版：文件只保存在这台电脑上，不会上传到云端。检测结果仅供辅助参考。"
+    try:
+        _cmode = load_compute_settings()["mode"]
+    except Exception:  # noqa: BLE001
+        _cmode = "local"
     return {
         "public": PUBLIC_MODE,
         "access_required": bool(ACCESS_CODE),
@@ -779,6 +947,7 @@ def public_config(request: Request):
         "retention_hours": RETENTION_HOURS,
         "privacy_text": privacy,
         "version": APP_VERSION,
+        "compute_mode": _cmode,
     }
 
 
@@ -801,6 +970,39 @@ async def auth_access(request: Request):
 
 @app.get("/api/health")
 def health():
+    try:
+        settings = load_compute_settings()
+    except Exception as e:  # noqa: BLE001
+        log.warning("读取算力设置失败：%s", e)
+        settings = {"mode": "local", "api_url": "", "api_key": ""}
+    if settings["mode"] == "remote":
+        remote = _remote_probe_summary(settings)
+        models_stub = {
+            "device": "remote_api",
+            "gpu": remote.get("gpu") or "远程算力",
+            "loaded": remote.get("models_loaded") or [],
+            "files_ready": {},
+            "errors": remote.get("models_errors") or {},
+            "load_seconds": {},
+        }
+        return {
+            "ok": True,
+            "name": APP_NAME,
+            "version": APP_VERSION,
+            "device": "remote_api",
+            "gpu": remote.get("gpu") or "远程算力",
+            "vram": {},
+            "ffmpeg": True,
+            "models": models_stub,
+            "ready": bool(remote.get("ok") and remote.get("ready")),
+            "vision": {"available": False, "loaded": [], "errors": {}, "remote": True},
+            "av_sync": {"available": False, "remote": True},
+            "same_song": {"available": True, "version": SAME_SONG_VERSION, "max_seconds": float(SAME_SONG_MAX_SECONDS), "remote": True},
+            "model_cards": MODEL_CARDS,
+            "server_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "compute_mode": "remote",
+            "compute": {"mode": "remote", "api_url": settings.get("api_url") or "", "remote": remote},
+        }
     st = manager.status()
     vram = manager.vram_info()
     ff_ok = any(Path(p).exists() for p in FFMPEG_CANDIDATES)
@@ -819,11 +1021,21 @@ def health():
         "same_song": {"available": True, "version": SAME_SONG_VERSION, "max_seconds": float(SAME_SONG_MAX_SECONDS)},
         "model_cards": MODEL_CARDS,
         "server_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "compute_mode": "local",
+        "compute": {"mode": "local"},
     }
 
 
 @app.post("/api/warmup")
 def warmup():
+    try:
+        settings = load_compute_settings()
+    except Exception:  # noqa: BLE001
+        settings = {"mode": "local"}
+    if settings["mode"] == "remote":
+        remote = _remote_probe_summary(settings)
+        return {"ok": True, "remote": True, "status": {"device": "remote_api", "gpu": remote.get("gpu") or "远程算力"},
+                "detail": "当前为远程算力模式，无需本机预热；任务由远程算力节点执行"}
     st = manager.warmup(["aasist4", "spectra", "audioset", "wavlm_sv"])
     try:
         from core.singing import sofia_ready, _load_sofia
@@ -837,6 +1049,94 @@ def warmup():
     except Exception as e:  # noqa: BLE001
         log.warning("vision warmup failed: %s", e)
     return {"ok": True, "status": st}
+
+
+# --------------------------------------------------------------------------- #
+# 算力设置：本机算力 / 远程算力 API（把低配电脑的离线检测交给独立算力节点）
+# --------------------------------------------------------------------------- #
+@app.get("/api/compute/settings")
+def get_compute_settings():
+    return public_compute_settings()
+
+
+@app.post("/api/compute/settings")
+async def set_compute_settings(request: Request):
+    if PUBLIC_MODE:
+        raise HTTPException(403, "公开体验版请通过环境变量 VOICETRACE_COMPUTE_* 配置算力，界面不保存设置")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(400, "请求体必须是 JSON 对象")
+    try:
+        update_compute_settings(body)
+    except ComputeSettingsError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "settings": public_compute_settings()}
+
+
+@app.post("/api/compute/test")
+async def test_compute_settings(request: Request):
+    if PUBLIC_MODE:
+        raise HTTPException(403, "公开体验版请通过环境变量配置算力，界面不测试连接")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(400, "请求体必须是 JSON 对象")
+    saved = load_compute_settings()
+    try:
+        url = normalize_api_url(body.get("api_url") if body.get("api_url") is not None else saved.get("api_url"))
+    except ComputeSettingsError as e:
+        return {"ok": False, "detail": str(e)}
+    if not url:
+        return {"ok": False, "detail": "请先填写远程算力节点的 API 地址"}
+    key = str(body.get("api_key") or "").strip()
+    if not key:
+        # 只有测试地址与已保存地址完全一致时才复用本机保存的 Key，绝不把 Key 发给新地址
+        if url == saved.get("api_url"):
+            key = str(saved.get("api_key") or "")
+    if not key:
+        return {"ok": False, "detail": "请填写远程算力节点的 API Key（可在节点启动窗口或节点 data/compute_node_key.txt 查看）"}
+    try:
+        h = probe_remote_health(url, key, timeout=6.0)
+    except ComputeClientError as e:
+        return {"ok": False, "detail": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"测试连接失败：{type(e).__name__}: {e}"}
+    models = h.get("models") if isinstance(h.get("models"), dict) else {}
+    ready = bool(h.get("ready"))
+    detail = f"已连接节点「{h.get('node_name') or '未命名'}」 · {h.get('gpu') or '未知显卡'} · v{h.get('version') or '?'}"
+    if not ready:
+        detail += " · 注意：节点模型文件不完整，请先在节点运行 download / 一键部署"
+    elif not h.get("ffmpeg"):
+        detail += " · 注意：节点未检测到 FFmpeg，部分媒体可能无法解码"
+    queue = h.get("queue") or {}
+    if isinstance(queue, dict) and (queue.get("active") or queue.get("queued")):
+        detail += f" · 当前队列 {queue.get('active', 0)} 运行 / {queue.get('queued', 0)} 等待"
+    return {
+        "ok": True,
+        "detail": detail,
+        "health": {
+            "ok": True,
+            "api_version": h.get("api_version"),
+            "node_name": h.get("node_name"),
+            "version": h.get("version"),
+            "gpu": h.get("gpu"),
+            "device": h.get("device"),
+            "vram": h.get("vram") or {},
+            "ready": ready,
+            "ffmpeg": bool(h.get("ffmpeg")),
+            "models_loaded": models.get("loaded") or [],
+            "queue": queue,
+            "limits": h.get("limits") or {},
+            "capabilities": h.get("capabilities") or {},
+            "retention_hours": h.get("retention_hours"),
+            "latency_ms": h.get("__latency_ms"),
+        },
+    }
 
 
 @app.get("/api/demos")
@@ -1364,6 +1664,14 @@ async def ws_mic(ws: WebSocket):
         await ws.close(code=4401)
         return
     await ws.accept()
+    try:
+        _mic_mode = load_compute_settings().get("mode")
+    except Exception:  # noqa: BLE001
+        _mic_mode = "local"
+    if _mic_mode == "remote":
+        await ws.send_json({"type": "error", "message": "当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。"})
+        await ws.close(code=4009)
+        return
     MIC_CONNS.add(ws)
     rolling = np.zeros(0, dtype=np.float32)
     chunks: list[np.ndarray] = []

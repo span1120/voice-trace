@@ -5,7 +5,8 @@
     [switch]$CreateShortcut,
     [switch]$ForceDeps,
     [string]$PipIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple",
-    [string]$FfmpegZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+    [string]$FfmpegZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    [string]$LauncherName = "启动声鉴.bat"
 )
 # 声鉴 VoiceTrace — Windows 从零安装脚本（自动安装 Python 3.12 + 依赖 + FFmpeg + 全部模型）
 # 用法：
@@ -187,11 +188,11 @@ if (-not $CheckOnly -and $CreateShortcut) {
 
 Write-Host ""
 if ($CheckOnly) {
-    if ($ok) { Write-Host "[VoiceTrace] 环境检查通过，可以运行 启动声鉴.bat" -ForegroundColor Green; exit 0 }
+    if ($ok) { Write-Host "[VoiceTrace] 环境检查通过，可以运行 $LauncherName" -ForegroundColor Green; exit 0 }
     Write-Host "[VoiceTrace] 环境检查发现缺失项，请按上面提示补齐" -ForegroundColor Red; exit 1
 }
 if ($ok) {
-    Write-Host "[VoiceTrace] 安装完成。双击 启动声鉴.bat 或桌面「声鉴 VoiceTrace」图标即可使用（http://127.0.0.1:8765）。" -ForegroundColor Green
+    Write-Host "[VoiceTrace] 安装完成。双击 $LauncherName 即可使用。" -ForegroundColor Green
     exit 0
 }
 Write-Warn "依赖检查完成但模型下载有失败项；重新运行本脚本即可续传缺失文件。"

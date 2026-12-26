@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.17.0（2026-12-26；v1.17.0 新增音频旁证「多声源—同时双声重叠 / 无气口极速双音色交替」——扣除主基频整数泛音后仍持续存在非整数倍第二基频，或无换气间隙时两套音色 0.12–0.60 s 短段反复切换；真实合唱/和声、约德尔、口技可触发或误报，仅旁证不改分。保留 v1.16 预备动作—协同发音、v1.15 独立「同曲鉴定」与 6 轴条件、v1.14 美颜干扰门控、v1.13 口腔空腔与切片归纳；单文件检测的模型权重、综合概率融合与评分阈值同 v1.10.0）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
+**版本**：1.18.0（2026-12-26；v1.18.0 新增「算力分离」：独立算力套件（只下载模型 / CLI 离线分析 `analyze` / 无界面算力节点 REST API `serve`）与主软件「算力设置」（远程模式把离线文件检测与同曲鉴定交给远程节点、取回结果与图谱并在本地生成证据切片；实时麦克风仍只在本机执行）。v1.18 不改单文件检测模型权重、综合概率融合公式与评分阈值，保留 v1.17 多声源旁证、v1.16 预备动作—协同发音、v1.15 同曲鉴定、v1.14 美颜干扰门控、v1.13 口腔空腔与切片归纳。详见 §5.21）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -865,6 +865,33 @@ $$
 
 **边界与局限**：① 真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声效果器、合唱团与背景人声会正常触发同时双声重叠，**不能区分“AI 生成双声”与“真实两个人同时唱”**；② 同度齐唱、八度叠唱（第二声线恰为主基频 2 倍/4 倍）会被主动排除而漏检；第二声线过弱、混响、伴奏/Demucs 分离伪影、失真与低码率也会影响读数；③ 约德尔（真假声快速交替）、口技/Beatbox、花腔、角色音模仿、哭腔/笑腔颤音、强烈颤音与快速咬字可能误报极速换声；有 >50 ms 换气/清音间隙的切换不视为“无气口”；④ MFCC 聚类不是说话人识别或声纹鉴定，不能证明是两个人；同一人前后音色本就多变时也可能分成两簇；⑤ 阈值（0.28、0.30 s、0.85 s、d≥1.25、≤0.72、0.12–0.60 s、≤50 ms）是小样本工程设定，仅用合成信号与 12 个历史样本初步校准，尚未用真实双人合唱、约德尔、口技与更多 AI 双声样本系统评估；⑥ 只分析前 60 s；只作旁证，不改综合概率，分数高不能单独定性，必须回放逐事件切片核对画面人数、真实气口、现场与原始分轨。
 
+### 5.21 v1.18 算力分离：独立算力套件、无界面节点 API 与主软件远程模式（`voice_trace_compute.py`、`core/compute_*.py`、`core/same_song_runner.py`）
+
+**动机**：主软件完整版需要带 NVIDIA 显卡的电脑并加载本机模型；但一部分用户只想拿模型、或在命令行离线检测，或愿意把一块显卡借给另一个房间/另一台低配电脑使用。v1.18 把「界面」与「推理算力」拆开：同一套检测流水线既可由主软件本机执行，也可由独立进程中的无界面节点执行，再通过 REST API 把结果、进度与图像交回主软件；**单文件检测与同曲鉴定的算法、权重、公式与阈值均不变**。
+
+**组件与职责**：
+
+| 模块 | 职责 |
+| --- | --- |
+| `voice_trace_compute.py` | 独立 CLI：`download`（只建轻量 `requests` 环境或直接调用下载脚本，权重断点续传到 `models/`）、`check`、`info`（版本/GPU/依赖/模型就绪）、`analyze`（不启 Web 直接 `process_file`，打印结论/综合概率/耗时并写出 `result.json` 与图像）、`serve`（启动节点） |
+| `core/compute_node.py` | 无界面 FastAPI 节点：Bearer Key 鉴权、单卡串行信号量、排队上限、上传上限、任务目录保留清理、健康检查、文件任务与同曲任务路由、产物白名单、重启后从磁盘 `result.json` 恢复状态/结果 |
+| `core/same_song_runner.py` | 无界面同曲执行器：两段各截取前 4 分钟（`SAME_TRIM_SECONDS=245.0`）→ Demucs 分离（失败或人声过弱回退混音并标记弱旁证）→ `compare_takes` → 写 `result.json`；与主软件 `_same_song_thread` 同一套判定；不在节点生成试听 MP3 |
+| `core/compute_config.py` | 主软件算力设置：`data/compute_settings.json`（`mode/api_url/api_key/version/updated_at`，原子写、权限收紧）；环境变量 `VOICETRACE_COMPUTE_MODE/API_URL/API_KEY` 优先并锁定字段；URL 仅允许 http/https、拒绝内嵌账号密码/query/fragment/非法端口、允许路径前缀；公开视图只给 `has_key/key_hint` 掩码 |
+| `core/compute_client.py` | 客户端：`requests.Session` + Bearer、禁止重定向；`health/submit_job/get_job/get_result/download_artifact/delete_job/submit_same_song/get_same_job/get_same_result/delete_same_job/wait_*`；错误码含 401/403/404/413/429/503 中文消息；`rewrite_remote_result`/`rewrite_remote_same_result` 递归改写远程任务 ID 与结果/媒体/证据切片 URL；`run_remote_file_job` 上传→中继进度→按 `artifact_names` 下载三类 PNG→改写结果→本地存在才给 `spectrogram_url`/`audio_url`→写 `engine.compute_backend="remote"`、`engine.compute_node` 与顶层 `compute`→写 `result.json`→best-effort `DELETE` 节点任务 |
+| `app.py` | 算力设置 API：`GET/POST /api/compute/settings`、`POST /api/compute/test`（公开模式 403；测试 Key 只在 URL 完全一致且未填新 Key 时复用；失败 HTTP 200 `{ok:false,detail}`；成功返回节点名/显卡/版本/延迟/模型摘要，不含节点路径）；`/api/public-config` 与 `/api/health` 远程态（`device="remote_api"`、`compute_mode="remote"`、`compute.remote` 带 4.5 s 缓存）；启动时远程模式跳过本机预热；`_job_thread` 远程分支调用 `run_remote_file_job`；`_same_song_thread` 远程分支提交/轮询/改写结果/本地生成 A/B 试听并覆盖 `files`；`ws_mic` 远程模式明确拒绝并 close(4009) |
+| `static/app.js` / `styles.css` / `index.html` | 导航「算力设置」`#/compute`：模式切换、URL/Key 表单、环境变量锁定只读、清 Key、测试连接、保存、刷新、节点状态卡（节点/显卡/版本/模型加载/排队/延迟/保留时间）、4 步指南与发行版链接、公开模式只读；顶部状态胶囊、首页隐私提示、处理中提示、结果耗时 KPI 随远程态切换；远程点击麦克风拦截；直接打开 `#/compute` 先等待一次健康检查再渲染 |
+| `scripts/build_compute_kit.py` + `compute_kit/` | 纯标准库打包：`voice_trace_compute.py`、`core/*.py`、下载脚本、依赖清单、许可、`docs/COMPUTE_NODE.md`、`README_算力节点.md`、`使用说明.txt`、三个 `.bat` → `dist/VoiceTrace-v1.18.0-compute-kit/`、`.zip` 与 `.sha256`；不含模型、`app.py`、`static/`。`scripts/setup_windows.ps1` 新增 `-LauncherName` 供节点部署生成 `启动算力节点.bat` 且不建主桌面快捷方式 |
+
+**节点 API 与状态机**：除 `GET /healthz` 外全部 `Authorization: Bearer <Key>`；Key 解析：`--api-key` > `VOICETRACE_COMPUTE_KEY` > 数据目录 `compute_node_key.txt` > 自动生成 `vtc_` 前缀（权限收紧）。不暴露 `/docs`、`/openapi.json`；`_vision_status` 与健康响应只返回就绪状态，不泄露节点本机路径。任务状态 `queued → running → done / error`；`GET /api/v1/compute/health` 返回 `ok/api_version/version/node_name/device/gpu/vram/ffmpeg/models/ready/vision/av_sync/same_song/queue/limits/capabilities/retention_hours/server_time`；文件任务：`POST /api/v1/compute/jobs`（`file`、`mode=auto|speech|song`）→ `GET /api/v1/compute/jobs/{id}`（`status/error/events/elapsed_seconds/artifact_names`）→ `GET .../result` → `GET .../artifacts/{name}`（白名单 `spectrogram.png`、`visual_contact.png`、`av_sync.png`）→ `DELETE .../jobs/{id}`；同曲：`POST /api/v1/compute/same-song`（`file_a`、`file_b`、`conditions` JSON）→ `GET .../same-song/{id}` → `GET .../result` → `DELETE .../{id}`。错误映射：未授权 401；空文件/非法条件/非法 ID 400；超上传上限 413；排队满 503；同曲与文件接口不交叉（404）；结果未生成/任务失败或运行中删除 409。单卡串行由 `BoundedSemaphore(1)` 实现，GPU 执行互斥与主软件共用同一串行设计思路；队列上限 `VOICETRACE_COMPUTE_MAX_QUEUE`（默认 8，0 不限）；上传上限 `VOICETRACE_COMPUTE_MAX_UPLOAD_MB`（默认 600）；数据目录 `VOICETRACE_COMPUTE_DATA_DIR`（默认 `data/compute_node`）；保留清理 `VOICETRACE_COMPUTE_RETENTION_HOURS`（默认 24，0 关闭），后台周期清理过期目录；节点名 `VOICETRACE_COMPUTE_NODE_NAME`；CLI 默认监听 `127.0.0.1:8766`，套件批处理用 `0.0.0.0:8766`。
+
+**结果与切片**：节点返回的完整结果 JSON 与主软件本地结构一致，但其中的 `evidence_clips` URL 仍为主软件路径格式（`/api/jobs/{remote_id}/evidence-clip?...`）；主软件远程模式下由 `rewrite_remote_result` 改写为本地任务 ID 的 URL，浏览器/报告请求该 URL 时由主软件按需从**本地原文件**用 FFmpeg 生成并缓存切片（因此远程文件检测完成后本地仍有可回放、可下载、可归纳去重与打印的证据切片）；节点只保留并返回三类分析图像（频谱图、画面联系表、声画对齐图），主软件下载到本地任务目录。远程同曲鉴定结果改写 `/api/same-song/{remote_id}/...` 为本地同曲 ID，主软件本地用原文件生成前 4 分钟 MP3 试听（`_ensure_same_playback`）并覆盖 `files` 媒体信息；节点不生成/不传输试听 MP3。远程文件任务成功后主软件 best-effort `DELETE` 节点任务并把结果写入 `compute.outputs_deleted_on_node`（真实删除结果，失败则由节点保留策略兜底）；本地 `result.json` 与切片缓存保留。
+
+**配置优先级与安全**：环境变量 > `data/compute_settings.json` > 默认 `local`。环境变量设置某字段即锁定该字段，界面只读且保存接口拒绝修改；若环境变量中的 URL 不合法，按未配置地址处理并记录告警（远程模式会明确报错，不会静默回退本机）。`update_settings` 在远程模式要求合法 URL 与非空 Key（或已保存 Key）；`clear_key` 拒绝在仍为远程且无替代 Key 时清除；Key 仅保存在本机文件且接口不返回明文。`/api/compute/settings` 与 `/api/compute/test` 在公开体验版模式下返回 403，由运营者用环境变量统一配置。节点无 TLS、无 CORS 开放、无用户体系，只适用于可信局域网；公网必须套 HTTPS 反向代理或隧道（Nginx 需 `client_max_body_size` 与长超时，见 `docs/COMPUTE_NODE.md`），上传原文件与结果对节点管理员可见——主软件远程模式隐私提示明确写「原文件会发送到你配置的节点」，不会声称「不上传云端」。实时麦克风逐窗流式推理仍只在主软件本机算力中提供，远程模式会拦截并提示切回本机或上传文件。
+
+**测试与工程实测（不是准确率声明）**：新增 `tests/test_compute_node.py` 11 项（配置/URL/环境变量锁定、结果与同曲改写、真实 uvicorn 节点 HTTP 鉴权/文件生命周期/产物白名单/空文件/失败任务/排队 503/运行中删除 409/同曲 API/非法 conditions、`RemoteComputeClient` 端到端），全套 **86 项**通过且不依赖 GPU/权重；`compileall app.py core scripts tests voice_trace_compute.py`、`node --check static/app.js` 通过。真实 RTX 5060 Ti 16 GB：独立进程 `voice_trace_compute.py serve --host 127.0.0.1 --port 8766` 预热后 `models.loaded=[aasist4, ast_music, audioset, spectra, wavlm_sv]`、显存约 5.2 GB；主软件 8765 临时切远程后 `/api/health` 返回 `compute_mode=remote`、`device=remote_api`、`compute.remote.ok=true`；测试连接与设置接口正常（Key 只显示掩码）。远程文件检测 `42e8930fc1b0/source.mp4` 耗时 20.45 s、`P(AI)=75.42%`（与历史本机一致），`spectrogram.png` 533,658 B、`audio` MP3 140,244 B、证据切片 MP4 385,176 B / MP3 48,584 B 全部 200，4 组切片 URL 改写为本机任务，`outputs_deleted_on_node=true` 且节点任务目录清空。远程同曲鉴定：原视频 A vs 截取变速 WAV B 远程 1.72 s 得 `natural_variation_context`（复现一致度 44.7），A/B 媒体均 200；同文件重复上传短路 `duplicate_file`。独立 CLI `analyze` 不启 Web 完成同一样本（35.64 s，`P(AI)=75.42%`），生成 `result.json`、`spectrogram.png`、`visual_contact.png`、`av_sync.png` 与 `frames/`；`info/check` 正常。套件打包 41 个文件，`VoiceTrace-v1.18.0-compute-kit.zip` 324,567 B（SHA-256 见发行附件）。测后已删除临时 `data/compute_settings.json`、临时任务与节点数据，并停止测试服务。
+
+**边界与局限**：① 远程模式仅支持离线文件检测与同曲鉴定，**不支持实时麦克风**；② 节点无 TLS、单 Key 无租户隔离，公网裸露等于泄露上传文件与算力，必须套 HTTPS 反代/隧道并限制来源；③ 节点管理员可见上传原文件，需信任节点运营者；上传上限、单卡串行与队列上限决定大文件/多人同时使用的等待时间；④ 远程任务的证据切片与同曲试听在本地按需生成，依赖主软件本机 FFmpeg 与原文件，首次回放有短暂转码延迟；⑤ 远程节点版本低于 v1.18 或反向代理路径不匹配会返回 404/401，错误在任务中明确显示；⑥ 远程模式结果依赖网络与节点进程稳定性，节点崩溃/断网会令任务失败（需重试或切回本机）；⑦ 节点部署与主软件同样受模型非商业/研究许可约束；⑧ 不含官方在线网页版或多节点调度，未来可由社区共建负载均衡、流式接口、OIDC/多租户 Key 与 Docker 节点；⑨ 测试覆盖为逻辑单测（86 项）与单个真实样本的端到端工程验证，未做多节点/跨公网性能与安全渗透评估。
+
 ---
 
 ## 6. 实时麦克风路径
@@ -1045,6 +1072,7 @@ $$
 11. **同曲鉴定的边界（v1.15）**：`core/same_song.py` 给出的是两次录音的「复现一致度」，不是 AI 概率，也不进入单文件综合概率，不能单独定性。情绪、疲惫、嗓子状态、环境、设备更换、修音/混音会明显改变真人的两次表现，因此低一致度不能反推真人；AI 换模型/参数/情绪提示/随机种子也可能产生差异明显的版本，差异明显只说明未发现模板级复现。同一人同编曲、同伴奏、强修音或同话筒链路会让真人重唱也偏高。Demucs 人声过弱时回退混音会把结果降级为弱旁证（共享伴奏可能抬高一致度）。每轨只比较前 4 分钟；阈值来自合成变体（allpass/类人抖动/不同旋律/移调）与 1 段真实变体的工程校准，尚无大规模「真人对同一首歌多次演唱 vs AI 多次生成」带真值数据集验证，需结合单文件检测、原文件和人工听审。
 12. **预备动作—协同发音的边界（v1.16）**：`core/preparation.py` 只用 MediaPipe 可见口颌开合/唇宽与 F1/F2/音高作代理，**不能识别翘舌/平舌、不能直接追踪舌尖或舌位**，不是构音诊断；不会唱歌的真人初学、轻声/假声/闭口音、慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成缺失或假失配，AI 也可能学会协同发音。它只作旁证，不进入 AV 五分量、声画置信度与综合概率；分数低不能证明口型一定自然，分数高也不能单独定性 AI 假唱。阈值属小样本工程启发式，需社区用带标签的长视频与多场景样本继续校准。
 13. **多声源旁证的边界（v1.17）**：`core/multivoice.py` 检测同时双声重叠（去除主基频前 12 次整数泛音后的非整数倍持续第二基频）与无气口极速双音色交替（连续浊音内非浊音 ≤50 ms 时 MFCC 两簇 0.12–0.60 s 短段反复切换），只作旁证，不进入综合 AI 概率与既有维度得分。真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声效果器、合唱团与背景人声会正常触发双声；同度齐唱、八度叠唱与过弱第二声线会漏检；约德尔、口技/Beatbox、花腔、角色音、哭腔/笑腔颤音与快速咬字可误报极速换声；MFCC 聚类不是说话人识别，不能证明是两个人。阈值来自合成信号与 12 个历史样本的工程校准（11 个零触发、1 个局部双声 0.66 s 封顶 63），尚未用真实双人合唱、约德尔、口技及更多 AI 双声样本系统评估；分数高不能单独定性 AI，必须回放逐事件切片核对画面人数、气口与原始分轨。
+14. **算力分离与远程节点的边界（v1.18）**：`voice_trace_compute.py` / `core/compute_node.py` 只提供离线文件检测、命令行分析与同曲鉴定，**不支持远程实时麦克风**（`WS /ws/mic` 在远程模式被拒绝并提示）；节点无 TLS、只有单一 Bearer Key、没有用户/租户隔离与细粒度权限，必须只在可信局域网或 HTTPS 反向代理/隧道后使用，公网直接暴露会泄露上传原文件并可被滥用算力；节点管理员技术上可见上传的原始文件、结果与产物，主软件远程模式会明确提示「原文件会发送到你配置的节点」。远程结果中的证据切片、同曲试听 MP3 由主软件在本地从原文件按需生成（依赖本机 FFmpeg，首次播放有转码延迟）；节点仅返回三类图像产物（频谱图、联系表、声画图）。单卡串行与队列/上传上限会让并发用户排队或收到 503/413；节点崩溃、断网、Key 错误或版本过旧会使远程任务失败并显示中文错误，已有本地历史不受影响，切回本机模式需重新预热本机模型。独立算力套件不是官方在线版，`deploy/` 仍仅为未来社区共建储备；节点与主软件同样受模型非商业/研究许可限制。测试为 86 项纯逻辑单测与单机单样本端到端工程验证（远程文件 P(AI)=75.42% 与历史一致、远程同曲 1.72 s、独立 `analyze` 35.64 s），未进行多节点并发、跨公网性能/安全渗透或不同显卡驱动矩阵评估。
 
 ---
 

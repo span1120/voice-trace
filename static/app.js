@@ -25,12 +25,23 @@ const state = {
   charts: [],
   mic: null,
   same: { fileA: null, fileB: null, conditions: {}, job: null, pollTimer: null, result: null, resultId: null },
+  computeModeDraft: null,
 };
 
 const MODEL_COLORS = { fused: '#f2f7ff', aasist4: '#ff7d7d', spectra: '#f6b756', ast_spoof: '#6ea8ff', sofia: '#c084fc' };
 const isPublicMode = () => !!(state.publicConfig && state.publicConfig.public);
 const maxUploadMb = () => Number(state.publicConfig?.max_upload_mb) || 600;
-const micPrivacyHint = () => isPublicMode()
+const computeInfo = () => state.health?.compute || { mode: state.publicConfig?.compute_mode || 'local' };
+const isRemoteCompute = () => computeInfo().mode === 'remote';
+const remoteProbe = () => computeInfo().remote || {};
+const remoteNodeLabel = () => {
+  const r = remoteProbe();
+  if (!r.ok) return '远程算力未连接';
+  return [r.node_name, (r.gpu || '').replace('NVIDIA GeForce ', '')].filter(Boolean).join(' · ') || '远程算力节点';
+};
+const micPrivacyHint = () => isRemoteCompute()
+  ? '当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」中切回本机算力。'
+  : isPublicMode()
   ? '点击「开始实时检测」后请允许浏览器使用麦克风。音频会发送到本站 GPU 服务器实时分析，不会保存原始录音。'
   : '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
 const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2', ast_music: 'AST-Music-60s' };
@@ -128,6 +139,24 @@ async function refreshHealth() {
     const h = await r.json();
     state.health = h;
     const pill = $('#enginePill'), text = $('#engineText');
+    if (h.compute_mode === 'remote') {
+      const rem = (h.compute && h.compute.remote) || {};
+      if (rem.ok && rem.ready) {
+        pill.className = 'status-pill ok';
+        text.textContent = `远程算力 · ${(rem.gpu || 'GPU').replace('NVIDIA GeForce ', '')}`;
+      } else if (rem.ok) {
+        pill.className = 'status-pill warn';
+        text.textContent = '远程节点模型未就绪';
+      } else {
+        pill.className = 'status-pill warn';
+        text.textContent = '远程算力未连接';
+      }
+      pill.title = rem.ok
+        ? `远程算力节点：${rem.node_name || '未命名'} · ${rem.gpu || '未知显卡'} · ${rem.api_url || ''} · 延迟 ${rem.latency_ms ?? '?'} ms`
+        : `远程算力：${(h.compute && h.compute.api_url) || '未配置地址'} · ${rem.error || '连接失败'}`;
+      if (!state.demosLoaded) loadDemos();
+      return;
+    }
     const fr = h.models.files_ready || {};
     const loaded = h.models.loaded || [];
     const coreKeys = ['aasist4', 'spectra', 'audioset', 'wavlm_sv'];
@@ -171,6 +200,7 @@ function parseHash() {
   if (h.startsWith('/same')) return { name: 'same' };
   if (h.startsWith('/guide')) return { name: 'guide' };
   if (h.startsWith('/tech')) return { name: 'tech' };
+  if (h.startsWith('/compute')) return { name: 'compute' };
   if (h.startsWith('/history')) return { name: 'history' };
   return { name: 'home' };
 }
@@ -185,6 +215,7 @@ async function route() {
   if (r.name === 'same-result') { setActiveNav('same'); openSameResult(r.id, token); return; }
   if (r.name === 'guide') { setActiveNav('guide'); renderGuide(); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'tech') { setActiveNav('tech'); renderTech(); window.scrollTo({ top: 0 }); return; }
+  if (r.name === 'compute') { setActiveNav('compute'); renderComputeSettings(token); window.scrollTo({ top: 0 }); return; }
   if (r.name === 'history') { setActiveNav('history'); renderHistory(token); window.scrollTo({ top: 0 }); return; }
   setActiveNav('');
   if (r.name === 'job') {
@@ -225,6 +256,189 @@ async function route() {
     } catch (e) { if (token === state.routeToken) showJobError(e.message, r.id); }
   }
 }
+function computeNodeStatusHtml() {
+  if (isRemoteCompute()) {
+    const r = remoteProbe();
+    if (r.ok) {
+      const q = r.queue || {};
+      const loaded = r.models_loaded || [];
+      const kv = [
+        ['节点名称', esc(r.node_name || '—')],
+        ['显卡', esc(r.gpu || '—')],
+        ['节点版本', `v${esc(r.version || '?')} · ${r.ready ? '模型文件就绪' : '模型文件不完整'}`],
+        ['模型加载', esc(loaded.length ? loaded.join(' / ') : '预热中或尚未加载')],
+        ['排队情况', `${Number(q.active || 0)} 运行 / ${Number(q.queued || 0)} 等待（上限 ${q.max_queue ?? '—'}）`],
+        ['网络延迟', `${r.latency_ms ?? '—'} ms`],
+        ['节点保留', r.retention_hours ? `${r.retention_hours} 小时自动清理上传临时文件` : '未启用自动清理'],
+      ];
+      return `<div class="compute-kv">${kv.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>
+        <div class="compute-note ok">${icon('check', 14)} 节点在线：离线文件检测与同曲鉴定将交给它完成；实时麦克风仍需本机算力。</div>`;
+    }
+    return `<div class="compute-note err">${icon('alert', 14)} 远程算力当前不可用：${esc(r.error || '尚未连接')}</div>
+      <p class="compute-help">请确认带显卡的电脑已启动「VoiceTrace 算力节点」，API 地址与端口可达，并检查 API Key 是否正确；也可以先点上方「测试连接」。</p>`;
+  }
+  const h = state.health || {};
+  const loaded = (h.models && h.models.loaded) || [];
+  const ready = !!h.ready;
+  const kv = [
+    ['本机显卡', esc(h.gpu || '读取中…')],
+    ['设备类型', esc(h.device || '—')],
+    ['引擎状态', ready ? '模型文件就绪' : '模型文件缺失或准备中'],
+    ['已加载模型', esc(loaded.length ? loaded.join(' / ') : '启动预热中…')],
+    ['显存占用', h.vram && h.vram.total_mb ? `${Number(h.vram.allocated_mb || 0).toFixed(0)} / ${Number(h.vram.total_mb).toFixed(0)} MB` : '—'],
+  ];
+  return `<div class="compute-kv">${kv.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>
+    <div class="compute-note">${icon('info', 14)} 当前由本机显卡推理：文件只保存在这台电脑，不上传外部服务器。</div>`;
+}
+
+async function renderComputeSettings(token) {
+  showLoading('正在读取算力设置…');
+  let s;
+  try {
+    const res = await fetch('/api/compute/settings', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || '读取算力设置失败');
+    s = data;
+  } catch (e) {
+    if (token !== state.routeToken) return;
+    $('#app').innerHTML = `<div class="panel proc-error reveal" style="margin-top:30px"><div class="es-ico" style="margin:0 auto 8px;color:var(--coral)">${icon('alert', 28)}</div><h2>无法读取算力设置</h2><p>${esc(e.message || '未知错误')}</p><a class="btn btn-primary" href="#/">${icon('arrow', 16)} 返回检测台</a></div>`;
+    return;
+  }
+  if (token !== state.routeToken) return;
+  // 等一次健康检查：直接打开 #/compute 时才能立刻显示远程节点状态，而不是「尚未连接」
+  await refreshHealth();
+  if (token !== state.routeToken) return;
+  const mode = s.mode === 'remote' ? 'remote' : 'local';
+  state.computeModeDraft = mode;
+  const locked = s.env_override || {};
+  const readOnly = isPublicMode();
+  const ov = [];
+  if (locked.mode) ov.push('算力模式');
+  if (locked.api_url) ov.push('API 地址');
+  if (locked.api_key) ov.push('API Key');
+  const keyPlaceholder = locked.api_key ? '由环境变量 VOICETRACE_COMPUTE_API_KEY 提供'
+    : s.has_key ? `已保存（${s.key_hint || '••••'}），留空保持不变`
+    : '节点启动窗口显示的 vtc_...（或节点 data/compute_node_key.txt）';
+  $('#app').innerHTML = `
+  <section class="compute-page reveal">
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">COMPUTE · 算力接入</div>
+        <h2>算力设置</h2>
+        <p class="lead">默认用这台电脑的显卡推理；也可以在带 NVIDIA 显卡的电脑上部署「独立算力节点」，通过 API 把这台电脑的离线文件检测与同曲鉴定交给它完成，低配电脑无需本地模型。</p>
+      </div>
+    </div>
+    ${readOnly ? `<div class="compute-note warn">${icon('info', 15)} 公开体验版请由运营者通过环境变量 VOICETRACE_COMPUTE_MODE / VOICETRACE_COMPUTE_API_URL / VOICETRACE_COMPUTE_API_KEY 配置算力；此处只读。</div>` : ''}
+    <div class="compute-grid">
+      <div class="panel compute-panel">
+        <div class="panel-head">
+          <h3>算力模式与节点连接</h3>
+          <span class="chip ${mode === 'remote' ? 'cyan' : ''}">${mode === 'remote' ? '远程算力 API' : '本机算力'}</span>
+        </div>
+        <div class="compute-mode-switch" role="group" aria-label="算力模式">
+          <button type="button" class="compute-mode-btn ${mode === 'local' ? 'active' : ''}" data-cmode="local" ${readOnly || locked.mode ? 'disabled' : ''}>
+            <b>本机算力</b><small>用这台电脑的显卡与已下载模型推理（实时麦克风仅此模式可用）</small>
+          </button>
+          <button type="button" class="compute-mode-btn ${mode === 'remote' ? 'active' : ''}" data-cmode="remote" ${readOnly || locked.mode ? 'disabled' : ''}>
+            <b>远程算力 API</b><small>把文件检测、同曲鉴定交给独立算力节点，替代本机算力</small>
+          </button>
+        </div>
+        <div class="compute-form">
+          <label for="computeUrlInput">远程算力 API 地址
+            <input id="computeUrlInput" type="url" inputmode="url" placeholder="http://192.168.1.20:8766" value="${esc(s.api_url || '')}" ${readOnly || locked.api_url ? 'disabled' : ''} autocomplete="off" spellcheck="false">
+          </label>
+          <label for="computeKeyInput">API Key
+            <input id="computeKeyInput" type="password" placeholder="${esc(keyPlaceholder)}" ${readOnly || locked.api_key ? 'disabled' : ''} autocomplete="new-password" spellcheck="false">
+          </label>
+          ${s.has_key && !readOnly && !locked.api_key ? `<label class="compute-clear"><input type="checkbox" id="computeClearKey"> <span>清除已保存的 API Key</span></label>` : ''}
+        </div>
+        ${ov.length ? `<div class="compute-note">${icon('lock', 13)} 以下设置由环境变量固定，界面不可修改：${esc(ov.join('、'))}。</div>` : ''}
+        <div class="compute-actions">
+          <button class="btn btn-ghost" id="computeTestBtn" type="button" ${readOnly ? 'disabled' : ''}>${icon('bolt', 15)} 测试连接</button>
+          <button class="btn btn-primary" id="computeSaveBtn" type="button" ${readOnly ? 'disabled' : ''}>${icon('check', 15)} 保存设置</button>
+        </div>
+        <div id="computeMsg" class="compute-msg hidden"></div>
+        <p class="compute-help">切换「远程算力 API」时必须填写可达地址与 API Key；保存后对新提交的任务生效。已有任务不受影响。API Key 只保存在本机 <code>data/compute_settings.json</code>，界面只显示掩码。</p>
+      </div>
+      <div class="panel compute-panel">
+        <div class="panel-head"><h3>当前节点状态</h3><a class="compute-refresh" href="javascript:void(0)" id="computeRefreshBtn">${icon('refresh', 13)} 刷新</a></div>
+        <div id="computeStatusBox">${computeNodeStatusHtml()}</div>
+        ${isRemoteCompute() ? `<details class="compute-details"><summary>远程节点详细信息</summary>${(() => { const r = remoteProbe(); if (!r.ok) return '<p class="compute-help">暂无详细信息</p>'; return `<div class="compute-kv">${[['API 地址', esc(r.api_url || '—')], ['设备', esc(r.device || '—')], ['模型加载数量', `${(r.models_loaded || []).length} 个`], ['节点能力', esc(Object.entries(r.capabilities || {}).filter(([, v]) => v === true).map(([k]) => k === 'file_analysis' ? '文件检测' : k === 'same_song' ? '同曲鉴定' : k).join(' / ') || '—')], ['上传上限', r.limits && r.limits.max_upload_mb ? `${r.limits.max_upload_mb} MB` : '—']].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>`; })()}</details>` : ''}
+      </div>
+    </div>
+    <div class="panel compute-guide">
+      <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
+      <div class="compute-steps">
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.18.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
+        <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
+        <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
+      </div>
+      <div class="compute-note warn">${icon('shield', 14)} 远程算力模式只支持离线文件检测与同曲鉴定，<b>不支持实时麦克风</b>；节点管理员技术上可见上传的原始文件，请只连接你信任的节点（家庭/工作室局域网，或 HTTPS 隧道），不要把节点直接裸露在公网。</div>
+    </div>
+  </section>`;
+  bindComputeSettings();
+}
+
+function bindComputeSettings() {
+  const btnList = $$('.compute-mode-btn');
+  btnList.forEach((b) => b.addEventListener('click', () => {
+    if (b.disabled) return;
+    state.computeModeDraft = b.dataset.cmode;
+    btnList.forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  const refreshBtn = $('#computeRefreshBtn');
+  if (refreshBtn) refreshBtn.addEventListener('click', async () => {
+    await refreshHealth();
+    if (state.routeToken) renderComputeSettings(state.routeToken);
+  });
+  const msg = $('#computeMsg');
+  const show = (text, ok) => {
+    if (!msg) return;
+    msg.className = `compute-msg ${ok ? 'ok' : 'err'}`;
+    msg.textContent = text || '';
+  };
+  const readBody = () => ({
+    api_url: ($('#computeUrlInput')?.value || '').trim(),
+    api_key: ($('#computeKeyInput')?.value || '').trim(),
+  });
+  const testBtn = $('#computeTestBtn'), saveBtn = $('#computeSaveBtn');
+  if (testBtn && !testBtn.disabled) testBtn.addEventListener('click', async () => {
+    const old = testBtn.innerHTML;
+    testBtn.disabled = true; testBtn.textContent = '测试中…';
+    show('正在连接远程算力节点并验证 API Key…', true);
+    try {
+      const res = await fetch('/api/compute/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readBody()) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || '测试请求失败');
+      show(d.detail || (d.ok ? '连接成功' : '连接失败'), !!d.ok);
+      if (d.ok) refreshHealth();
+    } catch (e) {
+      show(e.message || '测试连接失败', false);
+    } finally {
+      testBtn.disabled = false; testBtn.innerHTML = old;
+    }
+  });
+  if (saveBtn && !saveBtn.disabled) saveBtn.addEventListener('click', async () => {
+    const body = { mode: state.computeModeDraft || 'local', ...readBody() };
+    if (!body.api_key) delete body.api_key;
+    if ($('#computeClearKey')?.checked) body.clear_key = true;
+    saveBtn.disabled = true;
+    show('正在保存算力设置…', true);
+    try {
+      const res = await fetch('/api/compute/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || '保存失败');
+      toast(body.mode === 'remote' ? '已保存并切换到远程算力 API' : '已保存：使用本机算力');
+      await refreshHealth();
+      if (state.routeToken) renderComputeSettings(state.routeToken);
+    } catch (e) {
+      show(e.message || '保存失败', false);
+      saveBtn.disabled = false;
+    }
+  });
+}
+
 function showLoading(text) {
   cleanupResultCharts();
   $('#app').innerHTML = `<div class="empty-state reveal"><div class="es-ico">${icon('wave', 26)}</div><h3>${esc(text)}</h3><p>正在读取本地分析结果…</p></div>`;
@@ -279,7 +493,7 @@ function renderHome() {
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
       <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s</span></div>
-      <div class="stat"><b>100<small>%</small></b><span>${isPublicMode() ? '云端 GPU 推理 · 报告到期自动删除' : '本机推理 · 音频与画面不上传云端'}</span></div>
+      <div class="stat"><b>100<small>%</small></b><span>${isPublicMode() ? '云端 GPU 推理 · 报告到期自动删除' : isRemoteCompute() ? '远程算力 API · 由你配置的节点计算' : '本机推理 · 音频与画面不上传云端'}</span></div>
     </div>
   </section>
 
@@ -305,7 +519,9 @@ function renderHome() {
       </div>
       <div class="privacy-note">${icon('shield', 15)} ${isPublicMode()
         ? `文件会临时上传到本站 GPU 服务器完成检测，${Number(state.publicConfig?.retention_hours) || 24} 小时后自动删除，不会用于其他用途。`
-        : `全流程在你这台电脑的 RTX 5060 Ti 上运行；文件只写入本地项目目录，不会发送到任何外部服务器。`}</div>
+        : isRemoteCompute()
+        ? `远程算力模式：原文件会发送到你配置的节点（${esc(remoteNodeLabel())}）分析，结果与证据切片刻回本机；不会上传到官方服务器。`
+        : `全流程在你这台电脑的本机 GPU 上运行；文件只写入本地项目目录，不会发送到任何外部服务器。`}</div>
     </div>
 
     <div class="side-col reveal reveal-d2">
@@ -484,7 +700,7 @@ function renderProcessing() {
   $('#app').innerHTML = `
   <div class="proc-wrap">
     <div class="proc-top">
-      <div class="proc-file"><div class="file-icon">${icon('wave', 20)}</div><div><b>${esc(job.filename)}</b><span id="procMeta">${fmtBytes(job.fileSize)} · ${job.mode === 'song' ? '歌曲路径' : job.mode === 'speech' ? '语音模式' : '自动识别模式'} · ${isPublicMode() ? '云端 GPU 推理' : '本机推理'}</span></div></div>
+      <div class="proc-file"><div class="file-icon">${icon('wave', 20)}</div><div><b>${esc(job.filename)}</b><span id="procMeta">${fmtBytes(job.fileSize)} · ${job.mode === 'song' ? '歌曲路径' : job.mode === 'speech' ? '语音模式' : '自动识别模式'} · ${isPublicMode() ? '云端 GPU 推理' : isRemoteCompute() ? '远程算力推理' : '本机推理'}</span></div></div>
       <div class="proc-pct"><span id="procPct">0</span><small>%</small></div>
     </div>
     <div class="proc-bar"><div class="proc-bar-fill" id="procFill"></div></div>
@@ -500,7 +716,7 @@ function renderProcessing() {
         <div class="osc-card">
           <div class="osc-head"><span>LIVE SIGNAL · 音轨波形</span><b id="oscInfo">等待解码</b></div>
           <div class="proc-canvas-wrap"><canvas id="procCanvas"></canvas><div class="osc-scan"></div></div>
-          <div class="osc-status"><div class="st-spin"></div><span id="oscStatus">${isPublicMode() ? '正在上传文件到服务器…' : '正在上传文件到本机服务…'}</span></div>
+          <div class="osc-status"><div class="st-spin"></div><span id="oscStatus">${isPublicMode() ? '正在上传文件到服务器…' : isRemoteCompute() ? '正在上传文件到本机服务，随后转交远程算力…' : '正在上传文件到本机服务…'}</span></div>
         </div>
         <div class="proc-log" id="procLog"><div class="log-line"><b>00:00</b>声鉴引擎启动，准备解码音轨…</div></div>
       </div>
@@ -585,7 +801,7 @@ function applyOneEvent(ev) {
     if (ev.stage === 'separate') updateLiveModel('sofia', { status: 'waiting', sub: ev.label || '人声分离中…' });
   } else if (ev.type === 'decoded') {
     job.decoded = ev;
-    const meta = $('#procMeta'); if (meta) meta.textContent = `${fmtBytes(job.fileSize)} · ${(ev.duration || 0).toFixed(1)} 秒 · ${ev.sample_rate || '?'} Hz / ${ev.channels || '?'} 声道${ev.is_video ? ' · 含视频轨' : ''} · 本机推理`;
+    const meta = $('#procMeta'); if (meta) meta.textContent = `${fmtBytes(job.fileSize)} · ${(ev.duration || 0).toFixed(1)} 秒 · ${ev.sample_rate || '?'} Hz / ${ev.channels || '?'} 声道${ev.is_video ? ' · 含视频轨' : ''} · ${isRemoteCompute() ? '远程算力推理' : '本机推理'}`;
     const visStage = $('.stage-item[data-stage="visual"]'); if (visStage) visStage.style.display = ev.is_video ? '' : 'none';
     const avStage = $('.stage-item[data-stage="av"]'); if (avStage) avStage.style.display = ev.is_video ? '' : 'none';
     const oi = $('#oscInfo'); if (oi) oi.textContent = `${(ev.duration || 0).toFixed(1)} s · ${(ev.sample_rate || 0) / 1000 || '?'} kHz`;
@@ -1055,7 +1271,7 @@ function renderResult(r) {
     ['置信度', `${Number(conf.score ?? 0).toFixed(0)}`, `/ 100 · ${conf.label || '—'}`, ''],
     ['模型一致性', `${Math.round((1 - Math.min(1, (sc.model_spread_pct || 0) / 100)) * 100)}`, `% · 分歧 ${Number(sc.model_spread_pct || 0).toFixed(1)}pp`, ''],
     ['有效时长', `${Number(r.audio?.duration || 0).toFixed(1)}`, 's', ''],
-    ['分析耗时', `${Number(r.elapsed_seconds || 0).toFixed(1)}`, 's · 本机 GPU', ''],
+    ['分析耗时', `${Number(r.elapsed_seconds || 0).toFixed(1)}`, `s · ${r.compute?.backend === 'remote' ? `远程算力${r.compute.node_name ? ' · ' + r.compute.node_name : ''}` : '本机 GPU'}`, ''],
   ];
   // 证据：后端按强度截取前 8 条，前端完整展示，避免新证据被旧的 6 条上限截掉
   const reasonsAi = (ex.for_ai || []).slice(0, 8);
@@ -2989,6 +3205,10 @@ async function renderHistory(token) {
 const MIC_CIRC = 578.0;
 function openMic() {
   stopDemoAudio();
+  if (isRemoteCompute()) {
+    toast('当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。', 'err');
+    return;
+  }
   const modal = $('#micModal'); modal.classList.remove('hidden');
   resetMicUI();
   fetch('/api/warmup', { method: 'POST' }).catch(() => {});

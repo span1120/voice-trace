@@ -1,0 +1,50 @@
+声鉴 VoiceTrace · 独立算力套件（Compute Kit）使用说明
+============================================================
+
+这个文件夹「不需要主软件界面」就能用：
+  · 只下载模型；或
+  · 把带 NVIDIA 显卡的电脑变成 API 算力节点，借给别的电脑上的声鉴软件使用，
+    替代那台电脑的本机算力。
+
+【普通用户（Windows）】
+1）只下载模型（不装主软件、不装 GPU 依赖）
+   双击「仅下载模型.bat」。
+   - 需要先装 Python 3.12（安装时勾选 Add python.exe to PATH）。
+   - 下载约 6 GB，保存到本目录 models\；中断后重新双击可续传。
+   - 下载好的 models 文件夹可以整个复制到主软件根目录直接使用。
+
+2）把这台电脑变成算力节点（推荐）
+   双击「一键部署算力节点.bat」：自动安装 Python 环境、推理依赖、FFmpeg、全部模型。
+   完成后双击「启动算力节点.bat」启动服务，窗口会显示：
+       局域网地址：http://192.168.x.x:8766
+       API Key   ：vtc_xxxxxxxxxxxxxxxx
+   保持窗口开启。Windows 防火墙询问时选择允许「专用网络」。
+   关闭窗口或按 Ctrl+C 即可停止节点。
+
+3）在另一台电脑的主软件里接入
+   打开声鉴 VoiceTrace → 「算力设置」→ 选择「远程算力 API」
+   → 填 API 地址（如 http://192.168.1.20:8766）和 API Key
+   → 点「测试连接」→ 点「保存设置」（保存后状态栏变为「远程算力 · 显卡型号」）。
+   之后上传文件检测、同曲鉴定都会由算力节点完成，结果和证据切片自动回到本机。
+
+【命令行（Linux / macOS / 高级用户）】
+   python3 -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   python voice_trace_compute.py download
+   python voice_trace_compute.py serve --host 0.0.0.0 --port 8766
+   
+   其它：
+   python voice_trace_compute.py check       检查模型
+   python voice_trace_compute.py info        查看 GPU / 依赖 / 模型状态
+   python voice_trace_compute.py analyze 文件.mp4    不开服务，直接命令行检测
+
+【重要限制】
+   · 远程算力模式支持：文件检测（音频/视频）、同曲鉴定；
+     不支持远程实时麦克风（请在本机算力模式使用）。
+   · 节点管理员能看到上传的原始文件，请只连接可信的节点（局域网/HTTPS 隧道）。
+   · 默认保留上传临时文件 24 小时后自动删除；主软件取回结果后会立即请求删除。
+   · 模型权重遵循各自许可证（当前组合仅限非商业用途），代码为 MIT；详见
+     README_算力节点.md、MODELS.md、THIRD_PARTY_NOTICES.md、LICENSE。
+   · 检测结果是统计旁证，不是判决书；请结合原始文件与切片回放审慎判断。
+
+详细接口文档、curl 示例、安全建议与常见问题：README_算力节点.md（同目录）。

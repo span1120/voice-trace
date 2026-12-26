@@ -28,9 +28,9 @@ jobs:
       - name: 发布前检查
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy librosa
+          python -m pip install numpy scipy librosa fastapi requests uvicorn python-multipart
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m compileall -q app.py core scripts tests
+          python -m compileall -q app.py core scripts tests voice_trace_compute.py
           node --check static/app.js
           python -m unittest discover -s tests -v
 
@@ -43,6 +43,11 @@ jobs:
           printf '%s  %s\n' "$HASH" "$(basename "$ZIP")" > "${ZIP}.sha256"
           ls -lh "$ZIP" "${ZIP}.sha256"
 
+      - name: 生成独立算力套件包（v1.18+，纯标准库）
+        run: |
+          python scripts/build_compute_kit.py
+          ls -lh dist/VoiceTrace-v*-compute-kit.zip dist/VoiceTrace-v*-compute-kit.zip.sha256
+
       - name: 创建 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,5 +55,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip" \
             "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256" \
+            dist/VoiceTrace-v*-compute-kit.zip \
+            dist/VoiceTrace-v*-compute-kit.zip.sha256 \
             --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
             --notes-file RELEASE_NOTES.md

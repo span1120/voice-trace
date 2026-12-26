@@ -8,7 +8,9 @@
 
 > 部署者只需要在一台云 GPU 服务器上跑 **一条命令**；日常使用者只打开网址。
 >
-> **先分清两种「一键」**：如果你只是在自己有 NVIDIA 显卡的 Windows 电脑上使用，**不需要看本文件**——回到项目根目录双击 **`一键安装并启动.bat`** 即可（自动装 Python/依赖/FFmpeg/模型，创建桌面快捷方式并打开浏览器）。本文件讲的是**把服务部署到云 GPU 服务器、让没有显卡的普通大众通过网页使用**；这需要你自备云服务器账号、费用与域名（大陆服务器通常还需 ICP 备案）。
+> **先分清两种「一键」与 v1.18 算力节点**：如果你只是在自己有 NVIDIA 显卡的 Windows 电脑上使用，**不需要看本文件**——回到项目根目录双击 **`一键安装并启动.bat`** 即可（自动装 Python/依赖/FFmpeg/模型，创建桌面快捷方式并打开浏览器）。本文件讲的是**把服务部署到云 GPU 服务器、让没有显卡的普通大众通过网页使用**；这需要你自备云服务器账号、费用与域名（大陆服务器通常还需 ICP 备案）。
+>
+> **v1.18 新增的「独立算力套件 / 算力节点」不是在线网页版**：它在带 NVIDIA 显卡的电脑上跑无界面 API（`voice_trace_compute.py serve`，默认 8766 端口），供自己的主软件或可信朋友把离线文件检测与同曲鉴定交给它（实时麦克风不支持）；不需要域名/备案/云服务器，也不需要主软件界面。详见根目录 [`docs/COMPUTE_NODE.md`](../docs/COMPUTE_NODE.md)。公开体验版的算力设置接口为只读，仍由这里的 `.env` 环境变量控制。
 
 ---
 
@@ -48,10 +50,10 @@
 
 ```bash
 # 在本地电脑执行（或上传 dist 里的 source.zip 后解压）
-scp dist/VoiceTrace-v1.10.0-open-source.zip root@服务器IP:/opt/
+scp dist/VoiceTrace-v1.18.0-open-source.zip root@服务器IP:/opt/
 ssh root@服务器IP
 apt-get update && apt-get install -y unzip git
-cd /opt && unzip VoiceTrace-v1.10.0-open-source.zip && cd VoiceTrace-v1.10.0
+cd /opt && unzip VoiceTrace-v1.18.0-open-source.zip && cd VoiceTrace-v1.18.0
 ```
 
 （如果仓库已推送到 GitHub/Gitee：`git clone <仓库地址> /opt/VoiceTrace && cd /opt/VoiceTrace`。）
