@@ -53,7 +53,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/preparation.py` | v1.16 预备动作—协同发音旁证（快速音高跃迁前口颌准备 55% / F1/F2 元音转换前唇形预动 45%；目标前 40–380 ms 首次越线提前量；仅旁证不改分；纯 numpy，可单测） |
 | `core/beauty.py` | v1.14 美颜/磨皮滤镜干扰评估与 `resolve_face_clue` 门控；纯 numpy 可单测 |
 | `core/same_song.py` | v1.15 同曲鉴定：F0/chroma + 移调搜索 + Sakoe-Chiba DTW + 五维复现一致度 + 6 轴情境条件 + 5 s 窗口；纯 numpy/scipy，不导入 librosa/torch（CI 可导入） |
-| `core/evidence_clips.py` | v1.12–v1.13 证据切片元数据与归纳：遍历全部证据列表、选 5–15 s 切片窗口、生成 `clip` URL；v1.13 `EVIDENCE_CLIPS_VERSION=2` 按起止各差 ≤0.35 s 聚合 `G1/G2…` 共享组与 `fallback_count`（实际切片由 app.py 端点在 `clips/` 按需缓存） |
+| `core/evidence_clips.py` | v1.12–v1.19 证据切片元数据与同切片聚合：遍历全部证据列表、选 5–15 s 切片窗口、生成 `clip` URL；v1.19 `EVIDENCE_CLIPS_VERSION=3` 按起止各差 ≤0.35 s 聚合 `G1/G2…`（仅复用切片文件与聚合旁注），每条证据 `clip.member_id=E1…`，成员保留完整 `id/scope/side/side_label/title/detail/time_ranges/has_time_ranges/anchor`；`_normalize_time_ranges` 清洗精确区间；实际切片由 app.py 端点在 `clips/` 按需缓存 |
 | `core/physiology.py` | 人声生理约束筛查（跨音区音色、大动态跨度下音色统一、音高—力量/明亮度、气口；`assess_dynamic_timbre` 纯逻辑可单测） |
 | `core/articulation.py` | 发音/咬字动力学旁证 |
 | `core/environment.py` | 录音环境/现场痕迹旁证 |
@@ -116,7 +116,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - 综合分不参与概率、不改 AV 五分量；进入顶层证据权重 0.62/0.40；**不能**写成情绪识别/读心术/知道歌词；
 - 改动阈值须同步 `tests/test_affect.py` 并跑缓存 14 样本回归（至少确认真唱 db66、f5f5 不误报）。
 
-### v1.12–v1.13 口腔状态与证据切片维护提醒
+### v1.12–v1.13 口腔状态维护提醒
 
 `core/oral_state.py::analyze_oral_state`：
 
@@ -135,12 +135,13 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - **不得写成能识别翘舌/平舌、直接追踪舌头或构音诊断**：MediaPipe 478 点没有舌头关键点，只能用可见口颌/唇形 + F1/F2 做代理；不会唱歌的真人初学、轻声/假声/闭口音、慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都会造成缺失或误判，AI 也可能学会协同发音。
 - 改阈值须同步 `tests/test_preparation.py`（9 项），并至少复核历史样本 42e8930fc1b0（40.1/匹配 3/4）、ead213891697（39.9/匹配 5/7）、ec8767104a2b（53.1/常见 3/6）、9d690fd5764a（53.1/常见 3/6），确认不会把自然预备或不可评估样本误抬成疑点。
 
-`core/evidence_clips.py` + `app.py::job_evidence_clip`：
+`core/evidence_clips.py` + `app.py::job_evidence_clip`（v1.19 维护提醒）：
 
 - 新任务在 `process_file` 存盘前调用 `attach_evidence_clips`；旧任务在 `_load_result_from_disk` 读取时自动补齐；若新增了证据列表字段，记得在 `_iter_evidence_lists` 注册，否则该列表证据不会带 `clip`。
-- 切片窗口 5–15 s：优先证据 `time_ranges`，否则时间轴融合 P(AI) 最高窗口。改变窗口策略时同步 `tests/test_evidence_clips.py`（10 项，含 v2 分组、共享组代表选择、`fallback_count`、旧版重挂）。
-- v1.13 分组：`EVIDENCE_CLIPS_VERSION=2`、`GROUP_TOL_S=0.35`；改分组容差或代表选择时同步 `TECHNICAL_REPORT.md` §5.16；前端共享组只在顶部归纳面板渲染一份播放器，证据条目用 `.ev-group-jump` 跳转，不要再改回每条内联播放器。旧任务仅在内存重挂分组，不写回磁盘 `result.json` 亦可。
-- 端点只允许 `video/audio/poster`，校验 job_id 与时间范围（0.2–30 s），切片缓存在 `data/jobs/<id>/clips/`；删除任务会连同切片一起删除。不要将切片写入仓库或 `dist` 源码包。
+- 切片窗口 5–15 s：优先证据清洗后的 `time_ranges`，否则回退时间轴融合 P(AI) 最高窗口；`anchor` 取 `evidence` 或 `fallback`。改变窗口策略时同步 `tests/test_evidence_clips.py`（当前 11 项，含 v3 版本、同切片聚合、成员完整 detail、`time_ranges` 清洗、共享组代表选择、旧版重挂）。
+- v1.19 同切片聚合：`EVIDENCE_CLIPS_VERSION=3`、`GROUP_TOL_S=0.35`、`_normalize_time_ranges(ranges, duration)`（浮点化、有限性检查、按时长裁剪、丢弃倒置/空/短于 0.05 s 区间、排序、相同起止 ±0.02 s 去重、2 位小数）；每条证据 `clip.member_id`（`E1…`，本次结果内唯一）；`groups[].members[]` 保留 `id/scope/side/side_label/title/detail/start/end/time_ranges/has_time_ranges/anchor`；`clip.group_label` 为「同切片 N 条证据」，`evidence_clips.note` 说明同切片集合只复用切片与聚合旁注。**后端 `members`/`evidence_count` 保留全部原始证据、不在后端去重**，跨模块去重只在 `static/app.js::evDedupeAnnMembers`（按 `side + detail` 归纳并保留 `merged_ids`）。改结构时同步 `TECHNICAL_REPORT.md` §5.22 与 `tests/test_evidence_clips.py`。
+- **结果页交互（不要改回按组播放）**：v1.19 已彻底移除顶部 `.ev-group-*` 共享组面板、`.ev-group-jump` 跳转按钮和 `.ev-clip-player` 内联播放器；每条证据渲染 `.ev-clip` 条，点击打开 `#ev-float-win` 悬浮窗（`ensureFloat/openClipFloat/closeEvFloatWin`），旁注 `#evFloatAnnList` 列出同切片全部疑点与反证并随播放进度用 `global_t = clip.start + media.currentTime` ±0.05 s 命中 `time_ranges` 高亮 `is-hit`；时间胶囊 `.ev-ann-point` 可 seek。改前端时同步 `static/styles.css`（`.ev-float-*`、`.ev-ann*`）与 `app.py` 打印报告「同切片证据索引」文案，并用真实浏览器点击验收（纯 DOM `.click()` 会被自动播放策略拦截）。
+- 端点只允许 `video/audio/poster`，校验 job_id 与时间范围（0.2–30 s），切片缓存在 `data/jobs/<id>/clips/`；删除任务会连同切片一起删除。不要将切片写入仓库或 `dist` 源码包。远程算力任务由主软件在该端点按本地原文件按需生成切片，悬浮窗旁注逻辑与本地任务一致。
 
 ### v1.14 美颜/磨皮滤镜干扰评估维护提醒
 
@@ -179,14 +180,14 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - **主软件集成点**：`app.py` 的 `/api/compute/settings`、`/api/compute/test` 在 `PUBLIC_MODE` 下返回 403；`/api/compute/test` 只在测试 URL 与已保存 URL 完全一致且未填新 Key 时复用已保存 Key，且只返回脱敏摘要；`/api/health` 远程态返回 `device="remote_api"`、`compute_mode="remote"` 与 `compute.remote`（带 TTL 4.5 s 缓存，`_remote_probe_summary`），不阻塞健康检查；`_job_thread` 远程调用 `run_remote_file_job` 后仍需 `_ensure_playback`（本地生成 MP3）；`_same_song_thread` 远程取回结果后**必须**在本地 `_ensure_same_playback` A/B 并用本地 `probe_media` 覆盖 `result.files`，否则本地播放/媒体端点会失效；远程证据切片不需要节点传文件——主软件 `/api/jobs/{id}/evidence-clip` 本来就按需从本地原文件用 FFmpeg 生成，URL 由 `rewrite_remote_result` 改写成本地 job_id 即可。
 - **实时麦克风**：远程模式 `WS /ws/mic` 接受后立即发送 `{"type":"error","message":"当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」切回本机算力。"}` 并 `close(4009)`；前端 `openMic` 也会拦截。不要声称远程模式支持麦克风。
 - **前端 `#/compute`**：`state.computeModeDraft` 保存当前选择的本机/远程草稿；`renderComputeSettings` 在 fetch 设置后 `await refreshHealth()` 再渲染（避免直接打开页面时误显示「尚未连接」）；`refreshHealth` 远程分支更新胶囊（远程算力 · 显卡 / 远程节点模型未就绪 / 远程算力未连接）后直接 return，不读本机 `h.models`；`procMeta` 初始文案与结果页耗时 KPI 均需有远程分支；`computeNodeStatusHtml` 远程读 `computeInfo().remote`。改 UI 后 `node --check static/app.js`，并实际打开 `#/compute` 验证远程/本机两种态。
-- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出 `dist/VoiceTrace-v1.18.0-compute-kit/`、`.zip` 与 `.sha256`（约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
+- **算力套件打包**：`python scripts/build_compute_kit.py` 只依赖标准库，输出目录与 zip 名读取 `core/config.py` 的 `APP_VERSION`（当前 `dist/VoiceTrace-v1.19.0-compute-kit/`、`.zip` 与 `.sha256`，约 41 个文件、约 32 万字节）；不得把 `models/`、`app.py`、`static/`、`data/` 打入套件；`scripts/setup_windows.ps1 -LauncherName "启动算力节点.bat"` 复用主安装脚本但不建主快捷方式；三个 `.bat` 在 `compute_kit/` 维护并确保 CRLF。普通用户手册在 `compute_kit/README.md` 与 `docs/COMPUTE_NODE.md`，改动 API/按钮名称时需同步。
 - **CI 依赖**：`tests/test_compute_node.py` 会 `import requests`、`fastapi` 并在后台线程启动 `uvicorn.Server`（本地无 `httpx`，不要改用 FastAPI `TestClient`）；`ci.yml` 与 `release.yml` 已补 `fastapi requests uvicorn python-multipart`，且 `compileall` 包含 `voice_trace_compute.py`；`release.yml` 额外执行 `scripts/build_compute_kit.py` 并把 compute-kit zip 与 `.sha256` 一并附加到 GitHub Release。
-- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **86 项通过**。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
+- **发布后**：`tests/test_compute_node.py` 的伪 runner 会在 stderr 打印一条预期失败堆栈（测试 `FAIL` 任务），不是测试失败；全套应为 **87 项通过**（v1.19 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`；v1.18 时为 86 项）。真机验证建议临时把 `data/compute_settings.json` 切到远程，验证后删除/恢复（仓库不含该文件），并停止 8765/8766 临时进程。
 
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.18.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.19.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -197,7 +198,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests voice_trace_compute.py
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 86 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12 + test_compute_node.py 11，需 numpy/scipy/librosa/fastapi/requests/uvicorn/python-multipart）
+# 2) 无模型单元测试（CI 运行；当前 87 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 11 + test_vision_beauty.py 6 + test_same_song.py 12 + test_compute_node.py 11，需 numpy/scipy/librosa/fastapi/requests/uvicorn/python-multipart）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

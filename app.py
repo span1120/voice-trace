@@ -1856,7 +1856,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
         gid = str(c.get("group") or "")
         gsize = int(c.get("group_size") or 1)
         prefix = f"切片 {_esc(gid)} · " if gid else ""
-        share = f" · <b>{gsize} 条证据共用同一组切片</b>" if gsize > 1 else ""
+        share = f" · <b>同切片共 {gsize} 条疑点/反证</b>" if gsize > 1 else ""
         return (
             f"<div class='clip-ref'>{prefix}证据切片 {_esc(c.get('label', ''))}（{_esc(c.get('duration', '—'))} s{share}）："
             + " · ".join(parts) + "</div>"
@@ -1868,7 +1868,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     reasons_real = "".join(
         f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_real", [])
     )
-    # v1.13 切片归纳：共享切片（≥2 条证据同一窗口）只在报告里列一次，组内成员与各自证据逐条对应
+    # v1.19 同切片证据索引：同一时间窗的多条疑点/反证聚合展示（不再按组播放；结果页为悬浮窗独立播放+旁注）
     _ec = r.get("evidence_clips") or {}
     _shared_groups = [g for g in (_ec.get("groups") or []) if int(g.get("evidence_count") or 1) > 1]
     if _shared_groups:
@@ -1891,16 +1891,17 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             _fb_note = f"<br><span class='muted'>其中 {_fb} 条无独立时间范围，统一回放时间轴高疑窗</span>" if _fb else ""
             _grows += (
                 f"<tr><td><b>{_esc(g.get('id'))}</b></td><td class='mono'>{_esc(g.get('label'))}<br>{_esc(g.get('duration'))} s{_fb_note}</td>"
-                f"<td><b>{_esc(g.get('evidence_count'))} 条共用</b><br><span class='muted'>{_members}</span></td>"
+                f"<td><b>{_esc(g.get('evidence_count'))} 条同切片</b><br><span class='muted'>{_members}</span></td>"
                 f"<td>{' · '.join(_links)}</td></tr>"
             )
         _merged = int(_ec.get("merged_duplicates") or 0)
         clip_groups_html = (
-            "<h2>证据切片归纳（共享切片只保留一份）</h2>"
-            f"<p class='muted'>共 {_ec.get('count', 0)} 条证据绑定切片，归纳为 {_ec.get('group_count', 0)} 组，"
-            f"其中 {len(_shared_groups)} 组为多条证据共用（合并 {_merged} 个重复播放器）。"
-            "起止各相差 ≤0.35 s 的切片归入同一组；每条证据下方仍标明所属组号、时间与共用条数，保持逐条追溯。</p>"
-            f"<table><tr><th style='width:56px'>组号</th><th style='width:150px'>切片区间</th><th>共用该切片的证据</th><th style='width:210px'>播放 / 下载</th></tr>{_grows}</table>"
+            "<h2>同切片证据索引（同一时间窗的疑点/反证注释）</h2>"
+            f"<p class='muted'>共 {_ec.get('count', 0)} 条证据绑定切片，按同一时间窗归并为 {_ec.get('group_count', 0)} 组"
+            f"（起止各相差 ≤0.35 s 视为同一段），其中 {len(_shared_groups)} 组包含多条疑点/反证（合并 {_merged} 个重复切片）。"
+            "分组仅用于复用切片与聚合注释，不再按组播放：结果页点击任意证据的播放按钮，会在屏幕右下角悬浮窗独立播放该切片，"
+            "并在旁边同步列出同切片的全部疑点/反证，播放到对应时间范围时自动高亮。静态报告保留每条证据自己的播放/下载链接与下方索引，便于打印归档与逐条追溯。</p>"
+            f"<table><tr><th style='width:56px'>索引</th><th style='width:150px'>切片区间</th><th>同切片的疑点与反证</th><th style='width:210px'>播放 / 下载</th></tr>{_grows}</table>"
         )
     else:
         clip_groups_html = ""

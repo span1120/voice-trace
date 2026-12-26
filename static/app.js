@@ -369,7 +369,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.18.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.19.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -551,7 +551,7 @@ function renderHome() {
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
       ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣 + 多声源', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型；v1.17 新增多声源旁证：同时双声重叠（扣除主基频泛音后仍有持续第二基频）与无气口极速双音色交替'],
       ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态 + 预备动作', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上，以及张口时可见内口腔空腔是否被舌体/牙齿填满；v1.16 检查快速音高跃迁/元音转换前口颌与唇形是否提前为后面的音做准备（协同发音）'],
-      ['07', '每条证据可追溯切片（自动归纳共享切片）', '每条证据绑定 1–15 s 原视频/原音频切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3）；起止各相差 ≤0.35 s 的相同/近似切片归为同一组，每组只保留一份播放器，证据下方仍标明组号与共用条数'],
+      ['07', '每条证据可追溯切片（v1.19 悬浮窗播放 + 同切片疑点旁注）', '每条证据绑定 5–15 s 原切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3）；点击任意证据的播放按钮在右下角悬浮窗独立播放，右侧同步列出同时间窗内全部疑点与反证（含来源、立场色标、完整说明与精确时间点跳转），跨模块重复自动归纳；播放进入证据的精确时间范围时自动高亮「正在命中」，点时间点可跳到对应秒，Esc 或关闭退出；无独立时间点的证据明确标注按时间轴高疑窗回放'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
@@ -1277,53 +1277,41 @@ function renderResult(r) {
   const reasonsAi = (ex.for_ai || []).slice(0, 8);
   const reasonsReal = (ex.for_real || []).slice(0, 8);
   let reasonUid = 0;
-  // v1.13 证据切片归纳：同一/近似窗口的多条证据共用一组播放器
+  // v1.19 证据切片：不再按组播放。每条证据都可单独打开悬浮窗，同切片疑点/反证在悬浮窗旁同步注释
   const evClipsMeta = r.evidence_clips || {};
-  const evGroups = Array.isArray(evClipsMeta.groups) ? evClipsMeta.groups : [];
-  const sharedGroups = evGroups.filter((g) => Number(g.evidence_count || 0) > 1);
-  const clipHtml = (x, key) => {
+  const evClipCount = Number(evClipsMeta.count || 0);
+  const evGroupList = Array.isArray(evClipsMeta.groups) ? evClipsMeta.groups : [];
+  const evGroupById = new Map(evGroupList.filter((g) => g && g.id).map((g) => [String(g.id), g]));
+  const clipHtml = (x, key, sideKey) => {
     const c = x && x.clip;
     if (!c) return '';
     const label = esc(c.label || '');
     const durTxt = c.duration != null ? ` · ${Number(c.duration).toFixed(1)} s` : '';
     const gsize = Number(c.group_size || 1);
-    if (gsize > 1 && c.group) {
-      return `<div class="ev-group-ref"><span class="ev-group-tag">切片 ${esc(c.group)}</span><span class="ev-group-ref-time">${label}${durTxt} · ${gsize} 条证据共用</span><button type="button" class="ev-group-jump" data-group-jump="${esc(c.group)}">▶ 播放本组切片</button></div>`;
-    }
+    const grp = c.group ? evGroupById.get(String(c.group)) : null;
+    const uniqueAnns = grp && Array.isArray(grp.members) ? evDedupeAnnMembers(grp.members).length : gsize;
+    const merged = gsize - uniqueAnns;
+    const attrs = `data-clip-id="${key}" data-clip-group="${esc(c.group || '')}" data-clip-member="${esc(c.member_id || '')}" data-clip-title="${esc(x.title || '')}" data-clip-detail="${esc(x.detail || '')}" data-clip-label="${label}" data-clip-start="${Number(c.start || 0).toFixed(1)}" data-clip-end="${Number(c.end || 0).toFixed(1)}" data-clip-side="${esc(sideKey || '')}" data-clip-kind`;
     let btns = '';
     if (c.is_video && c.video_url) {
-      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="video" data-clip-src="${esc(c.video_url)}" data-clip-poster="${esc(c.poster_url || '')}" data-clip-audio="${esc(c.audio_url || '')}" data-clip-label="${label}">▶ 播放视频切片</button>`;
-      btns += `<button type="button" class="ev-clip-btn" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-label="${label}">♪ 只听音频切片</button>`;
+      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" ${attrs}="video" data-clip-src="${esc(c.video_url)}" data-clip-poster="${esc(c.poster_url || '')}" data-clip-audio="${esc(c.audio_url || '')}" data-clip-download="${esc(c.download_url || c.video_url)}">▶ 悬浮窗播放视频</button>`;
+      btns += `<button type="button" class="ev-clip-btn" ${attrs}="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-download="${esc(c.audio_url || '')}">♪ 只听音频</button>`;
       btns += `<a class="ev-clip-link" href="${esc(c.download_url || c.video_url)}&download=1" download>下载视频切片</a>`;
     } else {
-      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-label="${label}">▶ 播放音频切片</button>`;
+      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" ${attrs}="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-download="${esc(c.audio_url || '')}">▶ 悬浮窗播放音频</button>`;
       btns += `<a class="ev-clip-link" href="${esc(c.audio_url || '')}&download=1" download>下载音频切片</a>`;
     }
-    return `<div class="ev-clip" data-clip-box="${key}"><div class="ev-clip-head"><span class="ev-clip-tag">证据切片</span><span class="ev-clip-time">${label}${durTxt}</span><span class="ev-clip-btns">${btns}</span></div><div class="ev-clip-player" data-clip-player="${key}" hidden></div></div>`;
+    const shareTitle = merged > 0
+      ? `同一时间窗内共 ${gsize} 条证据，按立场与说明归纳后为 ${uniqueAnns} 条独立注释（合并 ${merged} 条跨模块重复）；悬浮窗播放时会全部旁注并随进度高亮`
+      : '落在同一时间窗内的全部疑点与反证会在悬浮窗旁同步列出并随播放进度高亮';
+    const share = gsize > 1 ? `<span class="ev-clip-share" title="${esc(shareTitle)}">同切片 ${uniqueAnns} 条注释${merged > 0 ? `（已归纳 ${merged} 条重复）` : ''}</span>` : '';
+    return `<div class="ev-clip" data-clip-box="${key}"><div class="ev-clip-head"><span class="ev-clip-tag">证据切片</span><span class="ev-clip-time">${label}${durTxt}</span>${share}<span class="ev-clip-btns">${btns}</span></div></div>`;
   };
-  const groupClipHtml = (g) => {
-    const key = `grp-${g.id}`;
-    const label = esc(g.label || '');
-    const durTxt = g.duration != null ? ` · ${Number(g.duration).toFixed(1)} s` : '';
-    let btns = '';
-    if (g.is_video && g.video_url) {
-      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="video" data-clip-src="${esc(g.video_url)}" data-clip-poster="${esc(g.poster_url || '')}" data-clip-audio="${esc(g.audio_url || '')}" data-clip-label="切片 ${esc(g.id)} ${label}">▶ 播放本组视频切片</button>`;
-      btns += `<button type="button" class="ev-clip-btn" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(g.audio_url || '')}" data-clip-label="切片 ${esc(g.id)} ${label}">♪ 只听音频切片</button>`;
-      btns += `<a class="ev-clip-link" href="${esc(g.download_url || g.video_url)}&download=1" download>下载视频切片</a>`;
-    } else {
-      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(g.audio_url || '')}" data-clip-label="切片 ${esc(g.id)} ${label}">▶ 播放本组音频切片</button>`;
-      btns += `<a class="ev-clip-link" href="${esc(g.audio_url || '')}&download=1" download>下载音频切片</a>`;
-    }
-    const members = (g.members || []).slice(0, 6).map((m) => `${esc(m.scope || '')}·${esc(m.side_label || m.side || '')}：${esc(m.title || '')}`).join('；');
-    const more = (g.members || []).length > 6 ? ` 等 ${g.members.length} 条` : '';
-    const fb = Number(g.fallback_count || 0);
-    return `<div class="ev-clip-group" data-group-box="${esc(g.id)}"><div class="ev-group-head"><span class="ev-group-tag big">${esc(g.id)}</span><b class="ev-group-time">${label}${durTxt}</b><span class="ev-group-share">${Number(g.evidence_count)} 条证据共用 · 已合并 ${Number(g.duplicate_count || 0)} 个重复播放器${fb > 0 ? ` · 其中 ${fb} 条无独立时间范围，统一回放时间轴高疑窗` : ''}</span></div><div class="ev-group-members">${members}${more}</div><div class="ev-clip-btns" style="margin-left:0">${btns}</div><div class="ev-clip-player" data-clip-player="${key}" hidden></div></div>`;
-  };
-  const clipGroupsHtml = sharedGroups.length ? `<div class="panel panel-pad reveal ev-clip-groups" style="margin-top:14px"><h3>${icon('layers', 16)} 证据切片归纳：${sharedGroups.length} 组共享切片（合并 ${Number(evClipsMeta.merged_duplicates || 0)} 个重复播放器）</h3><p class="extra-note" style="margin-top:4px">本次共 ${Number(evClipsMeta.count || 0)} 条证据绑定切片，归纳为 ${Number(evClipsMeta.group_count || evGroups.length)} 组（起止各相差 ≤0.35 s 的切片归入同一组）。每组只保留一份播放/下载入口；下方每条证据仍标明所属组号、区间与共用条数，点击「播放本组切片」可直接跳到对应播放器。</p><div class="ev-clip-groups-grid">${sharedGroups.map(groupClipHtml).join('')}</div></div>` : '';
-  const reasonList = (list, emptyText) => list.length ? list.map((x, i) => {
+  const reasonList = (list, emptyText, sideKey) => list.length ? list.map((x, i) => {
     const key = `evclip-${++reasonUid}`;
-    return `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p>${clipHtml(x, key)}</div></div>`;
+    return `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p>${clipHtml(x, key, sideKey)}</div></div>`;
   }).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
+  const clipGuideHtml = evClipCount > 0 ? `<div class="ev-clip-guide">${icon('layers', 15)}<span><b>切片悬浮窗：</b>每条证据都可独立点击「悬浮窗播放」。播放时右侧会同步标注落在同一时间窗内的全部疑点与反证；播放进度经过某个疑点的时间范围时自动高亮，点击注释里的时间可跳到对应秒。</span></div>` : '';
   const limits = (ex.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
   // 维度卡
   const dimsHtml = dims.map((d) => {
@@ -1948,10 +1936,10 @@ function renderResult(r) {
   const evidenceBlock = `
     <div class="section-head"><div><div class="eyebrow">EVIDENCE</div><h2>${esc(ex.why_title || '为什么？')}</h2><p>每一条都来自本次实际计算：模型分数、逐窗时间轴、声学指标或元数据命中，不是预设话术。</p></div></div>
     ${evidenceSection}
-    ${clipGroupsHtml}
+    ${clipGuideHtml}
     <div class="evidence-grid">
-      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「疑似 AI」的证据</h3><span>${reasonsAi.length} 条</span></div>${reasonList(reasonsAi, '本次没有足够强的 AI 倾向证据。')}</div>
-      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实录音」的反证</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到明确的反向证据。')}</div>
+      <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「疑似 AI」的证据</h3><span>${reasonsAi.length} 条</span></div>${reasonList(reasonsAi, '本次没有足够强的 AI 倾向证据。', 'ai')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实录音」的反证</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到明确的反向证据。', 'real')}</div>
     </div>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 必须一起读的局限与复核建议</h3><ul>${limits || '<li>无额外限制。</li>'}</ul>
       <div class="formula-box"><b>融合公式</b> · ${esc(ex.formula || '')}<br><b>参与权重（按可用模型自动归一化）</b> · ${esc(weightsStr || '—')}<br><b>概率校准</b> · p(AI)=sigmoid((阈值−bona fide logit)/T)：AASIST4 阈值 −0.8047 / T=1.05；Spectra 阈值 −1.0625 / T=1.10；SOFIA（歌声）直接取 softmax(合成歌曲类)。手工声学维度只作为解释与置信度旁证，不直接抬高或拉低 P(AI)。<br><b>v1.9 跨源强一致校准（仅歌曲）</b> · 旧歌曲融合把 33% 权重给在歌声上域偏移明显的 Spectra、15% 给接近随机的 SOFIA 单分支，并在双视角冲突时 65% 压向被伴奏掩蔽的混音；当多源独立模型同时高置信指向 AI 时，设保守证据下限：<b>强一致 86%</b>（AASIST4 人声 ≥90% 且 ≥90% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%），<b>中高一致 74%</b>（AASIST4 人声 ≥65% 且 ≥65% 窗口过半 + Spectra 人声 ≥50% 且 ≥50% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%）。只抬高被稀释的强一致样本，不重复加 logit、不改未触发样本的融合分。</div>
@@ -2102,65 +2090,271 @@ function renderResult(r) {
   });
   window.scrollTo({ top: 0 });
 }
+// 同一段说明常在「综合解释」与专项模块各出现一次：按 立场 + 说明 归纳，避免悬浮窗旁注重复刷屏
+function evDedupeAnnMembers(members) {
+  const out = [];
+  const seen = new Map();
+  (members || []).forEach((m) => {
+    if (!m) return;
+    const key = `${m.side || ''}|${String(m.detail || m.title || '').trim()}`;
+    if (seen.has(key)) {
+      const hit = seen.get(key);
+      if (m.id) hit.merged_ids.push(m.id);
+      hit.duplicate_count = hit.merged_ids.length - 1;
+      return;
+    }
+    const item = { ...m, merged_ids: m.id ? [m.id] : [], duplicate_count: 0 };
+    seen.set(key, item);
+    out.push(item);
+  });
+  return out;
+}
+function evFloatClock(sec) {
+  sec = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}` : `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`;
+}
+function closeEvFloatWin() {
+  const el = document.getElementById('ev-float-win');
+  if (!el) return;
+  el.querySelectorAll('video, audio').forEach((m) => {
+    try { m.pause(); } catch (e) {}
+    try { m.removeAttribute('src'); m.load(); } catch (e) {}
+  });
+  el.remove();
+}
+if (!window.__vtEvFloatHooks) {
+  window.__vtEvFloatHooks = true;
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeEvFloatWin(); });
+  window.addEventListener('hashchange', () => closeEvFloatWin());
+}
 function initResultInteractions(r, ctx) {
-  // 证据切片：点击按钮在证据下方内联播放视频/音频切片
-  $$('.ev-clip-btn').forEach((btn) => btn.addEventListener('click', () => {
-    const id = btn.dataset.clipId;
-    const box = document.querySelector(`[data-clip-player="${id}"]`);
-    if (!box) return;
-    const kind = btn.dataset.clipKind || 'audio';
+  closeEvFloatWin();
+  // 证据切片（v1.19）：不再按组播放；点击任意证据的播放按钮 → 悬浮窗播放 + 同切片疑点/反证旁注
+  const evGroupMap = new Map();
+  ((r.evidence_clips && Array.isArray(r.evidence_clips.groups)) ? r.evidence_clips.groups : []).forEach((g) => {
+    if (g && g.id) evGroupMap.set(String(g.id), g);
+  });
+  const evSideTone = (side) => side === 'for_ai' ? 'ai' : side === 'for_corrected' ? 'warn' : (side === 'for_real' || side === 'against') ? 'real' : 'neutral';
+  let floatEl = null;
+  const ensureFloat = () => {
+    if (floatEl && floatEl.isConnected) return floatEl;
+    const old = document.getElementById('ev-float-win');
+    if (old) old.remove();
+    const el = document.createElement('section');
+    el.id = 'ev-float-win';
+    el.className = 'ev-float-win';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'false');
+    el.setAttribute('aria-label', '证据切片悬浮播放窗');
+    el.innerHTML = `
+      <div class="ev-float-card">
+        <div class="ev-float-head">
+          <div class="ev-float-heading"><span class="ev-float-tag">${icon('play', 12)} 切片悬浮窗</span><b id="evFloatTitle" class="ev-float-title">—</b><span id="evFloatKind" class="ev-float-kind">—</span></div>
+          <div class="ev-float-actions">
+            <a id="evFloatDl" class="ev-float-dl" href="#" download>下载本切片</a>
+            <button id="evFloatClose" type="button" class="ev-float-close" aria-label="关闭悬浮窗">✕ 关闭</button>
+          </div>
+        </div>
+        <div id="evFloatFocus" class="ev-float-focus" hidden></div>
+        <div class="ev-float-body">
+          <div class="ev-float-player">
+            <div id="evFloatMedia" class="ev-float-media"></div>
+            <div class="ev-float-status"><span id="evFloatNow" class="ev-float-now">当前播放 —</span><span id="evFloatHits" class="ev-float-hits">—</span></div>
+            <div id="evFloatTip" class="ev-float-tip"></div>
+          </div>
+          <aside class="ev-float-side" aria-label="同切片疑点注释">
+            <div class="ev-float-side-head"><b>同切片疑点注释</b><span id="evFloatAnnCount" class="ev-float-count">0 条</span></div>
+            <p class="ev-float-side-sub">同一时间窗内的全部疑点与反证（含口腔、表情、多声源等辅助模块）。<b class="tone-ai-t">红</b>=支持疑似 AI，<b class="tone-warn-t">琥珀</b>=支持修音，<b class="tone-real-t">绿</b>=支持真实反证。播放到某个疑点区间会自动高亮；点时间即可跳到对应秒。</p>
+            <div id="evFloatAnnMeta" class="ev-float-ann-meta"></div>
+            <div id="evFloatAnnList" class="ev-float-ann-list"></div>
+          </aside>
+        </div>
+      </div>`;
+    document.body.appendChild(el);
+    el.querySelector('#evFloatClose').addEventListener('click', closeEvFloatWin);
+    floatEl = el;
+    return el;
+  };
+  const openClipFloat = (btn) => {
+    const kind = btn.dataset.clipKind === 'video' ? 'video' : 'audio';
     const src = btn.dataset.clipSrc || '';
-    const label = btn.dataset.clipLabel || '';
-    const already = box.dataset.open === kind && !box.hidden;
-    document.querySelectorAll('.ev-clip-player video, .ev-clip-player audio').forEach((m) => {
-      if (m.parentElement !== box) { try { m.pause(); } catch (e) {} }
-    });
-    if (already) { box.hidden = true; box.innerHTML = ''; box.dataset.open = ''; return; }
     if (!src) { toast('该证据没有可用的切片地址', 'err'); return; }
-    if (kind === 'video') {
-      const v = document.createElement('video');
-      v.controls = true; v.autoplay = true; v.playsInline = true; v.preload = 'metadata'; v.src = src;
-      const poster = btn.dataset.clipPoster || ''; if (poster) v.poster = poster;
-      const audioUrl = btn.dataset.clipAudio || '';
-      v.addEventListener('error', () => {
-        if (audioUrl) {
-          box.innerHTML = '<p class="ev-clip-warn">视频切片加载失败，已切换为音频切片。</p>';
-          const a = document.createElement('audio'); a.controls = true; a.autoplay = true; a.src = audioUrl; box.appendChild(a);
+    const gid = btn.dataset.clipGroup || '';
+    const memberId = btn.dataset.clipMember || '';
+    const group = gid ? evGroupMap.get(gid) : null;
+    let clipStart = Number(group && group.start != null ? group.start : btn.dataset.clipStart);
+    let clipEnd = Number(group && group.end != null ? group.end : btn.dataset.clipEnd);
+    if (!Number.isFinite(clipStart) || clipStart < 0) clipStart = 0;
+    if (!Number.isFinite(clipEnd) || clipEnd <= clipStart) clipEnd = clipStart + Math.max(1, Number(group && group.duration) || 8);
+    const clipDur = Math.max(0, clipEnd - clipStart);
+    const clipLabel = (group && group.label) || btn.dataset.clipLabel || `${evFloatClock(clipStart)}–${evFloatClock(clipEnd)}`;
+
+    // 同一时间窗内的全部疑点/反证：来自后端 group.members（含 scope / side_label / detail / 精确 time_ranges）
+    // 再按「立场 + 说明」归纳跨模块重复，避免同一段说明在悬浮窗里出现两次
+    const rawMembers = (group && Array.isArray(group.members)) ? group.members : [];
+    const rawCount = rawMembers.length;
+    const dedupedMembers = evDedupeAnnMembers(rawMembers);
+    const mergedCount = Math.max(0, rawCount - dedupedMembers.length);
+    let anns = [];
+    if (dedupedMembers.length) {
+      anns = dedupedMembers.map((m, idx) => {
+        const raw = Array.isArray(m.time_ranges) ? m.time_ranges : [];
+        const ranges = raw
+          .filter((rr) => Array.isArray(rr) && rr.length >= 2 && Number.isFinite(Number(rr[0])) && Number.isFinite(Number(rr[1])) && Number(rr[1]) > Number(rr[0]))
+          .map((rr) => [Number(rr[0]), Number(rr[1])]);
+        const side = m.side || '';
+        const mergedIds = Array.isArray(m.merged_ids) ? m.merged_ids : [];
+        return {
+          id: m.id || `m${idx + 1}`, scope: m.scope || '证据', side,
+          sideLabel: m.side_label || side || '证据', tone: evSideTone(side),
+          title: m.title || '未命名证据', detail: m.detail || '',
+          ranges, anchor: m.anchor || (ranges.length ? 'evidence' : 'fallback'),
+          you: !!(memberId && mergedIds.includes(memberId)),
+        };
+      });
+    }
+    if (!anns.length) {
+      const side = btn.dataset.clipSide === 'real' ? 'for_real' : 'for_ai';
+      anns = [{
+        id: memberId || 'current', scope: '当前证据', side,
+        sideLabel: side === 'for_real' ? '支持真实反证' : '支持疑似 AI', tone: evSideTone(side),
+        title: btn.dataset.clipTitle || '当前证据', detail: btn.dataset.clipDetail || '', ranges: [], anchor: 'fallback', you: true,
+      }];
+    }
+    const annMeta = mergedCount > 0
+      ? `原始 ${rawCount} 条证据，按立场与说明归纳为 ${anns.length} 条独立注释（已合并 ${mergedCount} 条跨模块重复）。`
+      : (rawCount > 0 ? `本切片共 ${anns.length} 条独立证据注释。` : '');
+
+    const el = ensureFloat();
+    const mediaHost = el.querySelector('#evFloatMedia');
+    const annList = el.querySelector('#evFloatAnnList');
+    const titleEl = el.querySelector('#evFloatTitle');
+    const kindEl = el.querySelector('#evFloatKind');
+    const dlEl = el.querySelector('#evFloatDl');
+    const nowEl = el.querySelector('#evFloatNow');
+    const hitsEl = el.querySelector('#evFloatHits');
+    const focusEl = el.querySelector('#evFloatFocus');
+
+    // 打开新切片时暂停页面上其他播放器（含主时间轴），避免多重声音重叠
+    $$('audio, video').forEach((m) => { if (!el.contains(m)) { try { m.pause(); } catch (e) {} } });
+    const oldMedia = mediaHost.querySelector('video, audio');
+    if (oldMedia) { try { oldMedia.pause(); } catch (e) {} }
+    mediaHost.innerHTML = '';
+
+    titleEl.textContent = `切片 ${clipLabel}（${clipDur.toFixed(1)} s）`;
+    kindEl.textContent = kind === 'video' ? '视频原画面 + 原声' : '原声音频';
+    const dlBase = btn.dataset.clipDownload || src;
+    dlEl.href = dlBase + (dlBase.includes('?') ? '&' : '?') + 'download=1';
+    dlEl.setAttribute('download', '');
+    const clickedTitle = btn.dataset.clipTitle || '';
+    if (clickedTitle) {
+      focusEl.hidden = false;
+      focusEl.innerHTML = `${icon('target', 13)}<span>你点击的证据：<b>${esc(clickedTitle)}</b></span>`;
+    } else {
+      focusEl.hidden = true; focusEl.innerHTML = '';
+    }
+
+    annList.innerHTML = anns.map((m, idx) => {
+      const you = !!m.you;
+      const pts = m.ranges.length
+        ? `<div class="ev-ann-points">${m.ranges.map((rr) => `<button type="button" class="ev-ann-point" data-seek="${rr[0]}" title="让悬浮窗播放器跳到 ${esc(fmtTimeShort(rr[0]))}（切片段内 +${Math.max(0, rr[0] - clipStart).toFixed(1)} s）"><span class="ev-ann-point-ico">⏱</span>${esc(fmtTimeShort(rr[0]))}–${esc(fmtTimeShort(rr[1]))} · 跳到此处</button>`).join('')}</div>`
+        : `<div class="ev-ann-points"><span class="ev-ann-anchor">${m.anchor === 'fallback' ? '无独立时间点 · 按时间轴高疑窗回放' : '随整个切片回放'}</span></div>`;
+      return `<article class="ev-ann tone-${m.tone}${you ? ' is-clicked' : ''}" data-ann-idx="${idx}"${m.ranges.length ? ' role="button" tabindex="0" title="点击跳到该疑点的起始时刻"' : ''}>
+        <div class="ev-ann-head"><span class="ev-ann-num">${idx + 1}</span><span class="ev-ann-scope">${esc(m.scope)}</span><span class="ev-ann-side tone-${m.tone}">${esc(m.sideLabel)}</span>${you ? '<span class="ev-ann-you">你点的证据</span>' : ''}<span class="ev-ann-hitlabel">正在命中</span></div>
+        <div class="ev-ann-title">${esc(m.title)}</div>
+        <p class="ev-ann-detail">${esc(m.detail || '该条没有更详细的文字说明，请结合时间点与原切片判断。')}</p>
+        ${pts}
+      </article>`;
+    }).join('');
+    const annEls = $$('.ev-ann', annList);
+    const clickedCard = annList.querySelector('.ev-ann.is-clicked');
+    if (clickedCard) requestAnimationFrame(() => { annList.scrollTop = Math.max(0, clickedCard.offsetTop - 8); });
+    el.querySelector('#evFloatAnnCount').textContent = mergedCount > 0 ? `${anns.length} 条（已归纳 ${mergedCount} 条重复）` : `${anns.length} 条`;
+    el.querySelector('#evFloatAnnMeta').textContent = annMeta;
+    el.querySelector('#evFloatAnnMeta').hidden = !annMeta;
+    el.querySelector('#evFloatTip').textContent = kind === 'video'
+      ? `视频切片 = 原画面 + 原声音，时长 ${clipDur.toFixed(1)} s；首次播放需现场截取，可能等待 1–3 秒。`
+      : `音频切片 = 原声音，时长 ${clipDur.toFixed(1)} s；首次播放需现场截取，可能等待 1–2 秒。`;
+
+    const stateObj = { media: null, anns, annEls };
+    const syncNow = () => {
+      const m = stateObj.media;
+      if (!m) return;
+      const rel = Number.isFinite(m.currentTime) ? m.currentTime : 0;
+      const globalT = clipStart + Math.max(0, rel);
+      nowEl.textContent = `当前播放 ${evFloatClock(globalT)} / ${evFloatClock(clipEnd)}`;
+      let hits = 0;
+      stateObj.anns.forEach((mAnn, idx) => {
+        const card = stateObj.annEls[idx];
+        if (!card) return;
+        const hit = mAnn.ranges.some((rr) => globalT >= rr[0] - 0.05 && globalT <= rr[1] + 0.05);
+        if (hit) hits += 1;
+        card.classList.toggle('is-hit', hit);
+      });
+      hitsEl.textContent = hits > 0 ? `当前时刻命中 ${hits} 条注释` : `当前时刻未命中具体时间点 · 共 ${stateObj.anns.length} 条注释`;
+    };
+    const bindMedia = (m) => {
+      stateObj.media = m;
+      ['timeupdate', 'seeked', 'loadedmetadata', 'play', 'pause'].forEach((evt) => m.addEventListener(evt, syncNow));
+      m.addEventListener('error', () => {
+        if (!el.isConnected || m.dataset.fellBack === '1') return;
+        const audioUrl = btn.dataset.clipAudio || '';
+        if (kind === 'video' && audioUrl && m.tagName === 'VIDEO') {
+          m.dataset.fellBack = '1';
+          try { m.pause(); } catch (e) {}
+          mediaHost.innerHTML = `<p class="ev-float-warn">视频切片加载失败，已切换为音频切片。</p>`;
+          const a = document.createElement('audio');
+          a.controls = true; a.autoplay = true; a.preload = 'metadata'; a.src = audioUrl; a.className = 'ev-float-audio';
+          mediaHost.appendChild(a);
+          kindEl.textContent = '原声音频（视频加载失败已降级）';
+          bindMedia(a); syncNow(); a.play().catch(() => {});
         } else {
-          box.innerHTML = '<p class="ev-clip-warn">切片加载失败，请稍后重试或下载原文件。</p>';
+          const warn = mediaHost.querySelector('.ev-float-warn') || document.createElement('p');
+          warn.className = 'ev-float-warn'; warn.textContent = '切片加载失败，请稍后重试或下载原文件。';
+          if (!warn.isConnected) mediaHost.appendChild(warn);
         }
       });
-      box.innerHTML = ''; box.appendChild(v);
-      const note = document.createElement('div'); note.className = 'ev-clip-note';
-      note.textContent = `视频原画面 + 原声音切片 · ${label}（首次播放需截取，可能等待 1–3 秒）`;
-      box.appendChild(note);
-      v.play().catch(() => {});
+    };
+    const seekToGlobal = (t) => {
+      const m = stateObj.media;
+      if (!m) return;
+      const maxDur = clipDur > 0 ? clipDur : (Number.isFinite(m.duration) ? m.duration : 0);
+      const rel = clamp(Number(t) - clipStart, 0, Math.max(0, maxDur));
+      const doSeek = () => { try { m.currentTime = rel; } catch (e) {} m.play().catch(() => {}); syncNow(); };
+      if (m.readyState >= 1) doSeek(); else m.addEventListener('loadedmetadata', doSeek, { once: true });
+    };
+    annList.onclick = (e) => {
+      const pt = e.target.closest('.ev-ann-point');
+      if (pt) { e.stopPropagation(); seekToGlobal(Number(pt.dataset.seek)); return; }
+      const card = e.target.closest('.ev-ann');
+      if (!card) return;
+      const mAnn = stateObj.anns[Number(card.dataset.annIdx)];
+      if (mAnn && mAnn.ranges.length) seekToGlobal(mAnn.ranges[0][0]);
+    };
+    annList.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest('.ev-ann[role="button"]');
+      if (!card) return;
+      e.preventDefault();
+      const mAnn = stateObj.anns[Number(card.dataset.annIdx)];
+      if (mAnn && mAnn.ranges.length) seekToGlobal(mAnn.ranges[0][0]);
+    };
+
+    const m = document.createElement(kind === 'video' ? 'video' : 'audio');
+    m.controls = true; m.autoplay = true; m.playsInline = true; m.preload = 'metadata'; m.src = src;
+    if (kind === 'video') {
+      m.className = 'ev-float-video';
+      if (btn.dataset.clipPoster) m.poster = btn.dataset.clipPoster;
     } else {
-      const a = document.createElement('audio');
-      a.controls = true; a.autoplay = true; a.preload = 'metadata'; a.src = src;
-      a.addEventListener('error', () => { box.innerHTML = '<p class="ev-clip-warn">音频切片加载失败，请稍后重试或下载原文件。</p>'; });
-      box.innerHTML = ''; box.appendChild(a);
-      const note = document.createElement('div'); note.className = 'ev-clip-note';
-      note.textContent = `原声音切片 · ${label}（首次播放需截取，可能等待 1–2 秒）`;
-      box.appendChild(note);
-      a.play().catch(() => {});
+      m.className = 'ev-float-audio';
     }
-    box.hidden = false; box.dataset.open = kind;
-    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }));
-  // 证据切片归纳：点击证据下方的“播放本组切片”跳到共享播放器并自动展开
-  $$('.ev-group-jump').forEach((btn) => btn.addEventListener('click', () => {
-    const gid = btn.dataset.groupJump || '';
-    const card = document.querySelector(`[data-group-box="${gid}"]`);
-    if (!card) return;
-    const player = card.querySelector('.ev-clip-player');
-    if (player && player.hidden) {
-      const primary = card.querySelector('.ev-clip-btn.ev-clip-primary');
-      if (primary) primary.click();
-    } else {
-      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }));
+    mediaHost.appendChild(m);
+    bindMedia(m);
+    syncNow();
+    m.play().catch(() => {});
+  };
+  $$('.ev-clip-btn').forEach((btn) => btn.addEventListener('click', () => openClipFloat(btn)));
   // 导出 / 打印 / 复制
   const btnExport = $('#btnExportJson');
   if (btnExport) btnExport.addEventListener('click', () => {

@@ -2,13 +2,15 @@
 
 设计：
 - 每条证据（顶层 explanations 与各辅助模块证据列表）在结果 JSON 里带 `clip`：
-  {start, end, duration, label, kind: "video"|"audio", video_url, audio_url, poster_url, download_url}
+  {start, end, duration, label, kind: "video"|"audio", video_url, audio_url, poster_url, download_url, group, member_id}
 - 切片不提前生成，由 /api/jobs/{job_id}/evidence-clip 端点按需用 FFmpeg 截取并缓存到
   `data/jobs/<job_id>/clips/`：视频任务生成带声音的 MP4 切片 + 独立音频切片 + 关键帧 JPG；
   纯音频任务生成 MP3 切片。
-- 多条证据得到相同或近似窗口（起止各相差 ≤0.35 s）时归纳为同一“切片组”（G1、G2…）：
-  顶层 `evidence_clips.groups` 只保留每组一份可播放/下载的切片 URL，成员条目的
-  `clip.group` / `clip.group_size` 仍记录它属于哪组、共用几条证据，既去重又保持逐条追溯。
+- v1.19 起，界面不再按组播放：每条证据都有自己的「悬浮窗播放」按钮，可以在任意证据处
+  打开同一个悬浮窗。起止各相差 ≤0.35 s 的证据仍归入同一个“同切片集合”（G1、G2…），
+  但只用于两件事：① 复用同一份切片 URL，避免重复截取；② 把落在同一时间窗里的全部
+  疑点/反证（scope、side、title、detail、精确 time_ranges）聚合到 `groups[].members`，
+  让前端在悬浮窗旁逐条注释、并随播放进度高亮当前时刻命中的证据。
 - 时间范围优先取证据自带的 `time_ranges`（如口腔状态失配区间、多模型一致窗口、局部可疑区间）；
   否则回到时间轴峰值窗口附近，保证每条证据都有可回放的定位。
 """
@@ -18,12 +20,48 @@ import math
 from pathlib import Path
 from typing import Any
 
-EVIDENCE_CLIPS_VERSION = 2
+EVIDENCE_CLIPS_VERSION = 3
 MIN_CLIP_S = 5.0
 MAX_CLIP_S = 15.0
 PAD_S = 1.5
 DEFAULT_LEN_S = 8.0
-GROUP_TOL_S = 0.35  # 起止各相差不超过 0.35 s 视为同一段，归入同一组
+GROUP_TOL_S = 0.35  # 起止各相差不超过 0.35 s 视为同一段，复用切片并聚合注释
+
+
+def _normalize_time_ranges(ranges: Any, duration: float) -> list[list[float]]:
+    """把证据自带的 time_ranges 清洗成落在素材时长内的 [[start, end], ...]（秒，保留 2 位）。"""
+    out: list[list[float]] = []
+    if not isinstance(ranges, (list, tuple)):
+        return out
+    dur = float(duration or 0.0)
+    if not (math.isfinite(dur) and dur > 0):
+        dur = 0.0
+    for r in ranges:
+        try:
+            if isinstance(r, dict):
+                a, b = float(r.get("start")), float(r.get("end"))
+            else:
+                a, b = float(r[0]), float(r[1])
+        except Exception:
+            continue
+        if not (math.isfinite(a) and math.isfinite(b)) or b <= a:
+            continue
+        if dur > 0:
+            a = max(0.0, min(dur, a))
+            b = max(0.0, min(dur, b))
+        else:
+            a = max(0.0, a)
+        if b - a < 0.05:
+            continue
+        out.append([round(a, 2), round(b, 2)])
+    # 合并完全重叠的区间并按起点排序
+    out.sort(key=lambda x: (x[0], x[1]))
+    dedup: list[list[float]] = []
+    for a, b in out:
+        if dedup and abs(dedup[-1][0] - a) < 0.02 and abs(dedup[-1][1] - b) < 0.02:
+            continue
+        dedup.append([a, b])
+    return dedup
 
 
 def fmt_clock(sec: float) -> str:
@@ -231,24 +269,30 @@ def attach_evidence_clips(
         duration = 8.0
     fallback = _tl_peak_range(result, duration)
 
-    # 1) 收集成员并给每条证据绑定切片
+    # 1) 收集成员并给每条证据绑定切片；同时保留完整注释信息供悬浮窗旁注使用
     records: list[dict[str, Any]] = []
     for scope, side, lst in _iter_evidence_lists(result):
         for item in lst:
             if not isinstance(item, dict):
                 continue
             ranges = item.get("time_ranges")
-            anchor = ranges if ranges else fallback
+            norm_ranges = _normalize_time_ranges(ranges, duration)
+            anchor = norm_ranges if norm_ranges else fallback
             start, end = pick_clip_window(anchor, duration)
+            member_id = f"E{len(records) + 1}"
             clip = _clip_urls(job_id, start, end, is_video)
+            clip["member_id"] = member_id
             item["clip"] = clip
             records.append({
-                "item": item, "clip": clip, "scope": scope, "side": side,
+                "id": member_id, "item": item, "clip": clip, "scope": scope, "side": side,
                 "title": str(item.get("title") or "未命名证据"),
-                "has_ranges": bool(ranges),
+                "detail": str(item.get("detail") or ""),
+                "time_ranges": norm_ranges,
+                "has_ranges": bool(norm_ranges),
             })
 
-    # 2) 相同/近似窗口归纳为切片组（起止各相差 ≤ GROUP_TOL_S）
+    # 2) 相同/近似窗口归入同一个“同切片集合”（起止各相差 ≤ GROUP_TOL_S）
+    #    仅用于复用切片 URL 与聚合悬浮窗旁注，不再作为“按组播放”的入口
     clusters: list[dict[str, Any]] = []
     for rec in records:
         c = rec["clip"]
@@ -261,7 +305,7 @@ def attach_evidence_clips(
             hit = {"start": c["start"], "end": c["end"], "records": []}
             clusters.append(hit)
         hit["records"].append(rec)
-    # 按时间顺序编号 G1、G2…；同组使用组内第一条（最长/最早证据）的切片 URL
+    # 按时间顺序编号 G1、G2…；同组使用组内第一条（优先综合解释）的切片 URL
     clusters.sort(key=lambda g: (g["start"], g["end"]))
     groups: list[dict[str, Any]] = []
     for idx, g in enumerate(clusters, start=1):
@@ -270,16 +314,23 @@ def attach_evidence_clips(
         rep: dict[str, Any] = next((r["clip"] for r in recs if r["scope"] == "综合解释"), recs[0]["clip"])
         members = [
             {
+                "id": r["id"],
                 "scope": r["scope"], "side": r["side"], "side_label": _side_label(r["side"]),
-                "title": r["title"], "start": r["clip"]["start"], "end": r["clip"]["end"],
+                "title": r["title"], "detail": r["detail"],
+                "start": r["clip"]["start"], "end": r["clip"]["end"],
+                "time_ranges": [list(x) for x in r.get("time_ranges") or []],
                 "has_time_ranges": bool(r.get("has_ranges")),
+                "anchor": "evidence" if r.get("has_ranges") else "fallback",
             }
             for r in recs
         ]
         for r in recs:
             r["clip"]["group"] = gid
             r["clip"]["group_size"] = len(recs)
-            r["clip"]["group_label"] = f"切片 {gid} · {r['clip']['label']} · {len(recs)} 条证据共用" if len(recs) > 1 else f"切片 {gid} · {r['clip']['label']}"
+            r["clip"]["group_label"] = (
+                f"切片 {gid} · {r['clip']['label']} · 同切片 {len(recs)} 条证据" if len(recs) > 1
+                else f"切片 {gid} · {r['clip']['label']}"
+            )
         groups.append({
             "id": gid,
             "start": rep["start"], "end": rep["end"], "duration": rep["duration"], "label": rep["label"],
@@ -306,8 +357,10 @@ def attach_evidence_clips(
         "groups": groups,
         "note": (
             "每条证据按关联时间范围（否则时间轴峰值窗口）绑定 1–15 s 切片；视频任务提供带画面与声音的 MP4 切片、"
-            "独立音频切片与关键帧，纯音频任务提供 MP3 切片。起止各相差 ≤0.35 s 的切片已归纳为同一组（G1、G2…），"
-            "每组只保留一份播放/下载入口；每条证据的 clip.group 与 group_size 仍标明它属于哪组、共用几条证据。"
+            "独立音频切片与关键帧，纯音频任务提供 MP3 切片。起止各相差 ≤0.35 s 的切片归为同一同切片集合（G1、G2…），"
+            "仅用于复用切片文件并把同一时间窗的全部疑点/反证聚合到 members（含 scope、title、detail 与精确 time_ranges）。"
+            "结果页不再按组播放：点击任意证据的播放按钮会打开悬浮窗，在旁边同步标注同切片的全部疑点与反证，"
+            "并随播放进度高亮当前时刻命中的条目。"
         ),
     }
     return result

@@ -2,6 +2,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.19.0] — 2026-12-26
+
+### 变更
+
+- **证据切片播放改为「悬浮窗独立播放 + 同切片疑点/反证旁注」（`static/app.js`、`static/styles.css`）**：结果页取消 v1.13 的「证据切片归纳」共享组播放器面板与「播放本组切片」跳转按钮；每条证据都渲染自己的「▶ 悬浮窗播放视频 / ▶ 悬浮窗播放音频 / ♪ 只听音频 / 下载切片」入口，并在切片条上提示同切片注释条数（跨模块重复归纳后）。点击任意证据的播放按钮，在视口右下角打开固定悬浮窗（窄屏自动变为底部抽屉），左侧播放该 5–15 s 原切片，右侧同步列出同一切片时间窗内的全部疑点与反证。
+  - **悬浮窗交互**：视频任务播放带原画面+原声的 MP4，纯音频任务播放 MP3；视频加载失败自动降级为音频切片并提示；打开新切片或切换视频/音频时复用同一悬浮窗、暂停页面其他播放器；Esc 或「关闭」暂停并移除；不锁定页面滚动，可边看证据边播放。
+  - **同切片注释旁注**：`groups[].members` 携带完整 `scope / side / side_label / title / detail / time_ranges / anchor`；前端按 `side + detail` 归纳跨模块重复（示例 `24087f542c30` 的 28 条原始证据归纳为 20 条独立注释，已合并 8 条重复），并在顶部显示归纳说明；每条注释显示来源 scope、立场色标（红=支持疑似 AI、琥珀=支持修音、绿=支持真实/不支持修音、蓝灰=其他旁证）、标题、完整 detail 与精确时间范围按钮；点击的证据标「你点的证据」并自动滚动到可见位置。
+  - **播放同步高亮**：播放器 `timeupdate / seeked / loadedmetadata / play / pause` 时计算 `global_time = clip.start + media.currentTime`，命中任一 `time_ranges`（±0.05 s 容差）的注释卡片自动标记「正在命中」并高亮；状态栏实时显示 `当前播放 mm:ss.s / 总时长` 与「当前时刻命中 N 条注释」。点击时间点按钮或注释卡片可让播放器跳到对应秒并播放；无独立时间范围的成员明确标注「无独立时间点 · 按时间轴高疑窗回放」。
+  - **移除旧交互**：删除 `.ev-clip-groups*` / `.ev-group-*` 样式与 `.ev-clip-player` 内联播放容器；结果页不再出现按组播放器与组跳转按钮。
+- **证据切片后端元数据升级为 v3（`core/evidence_clips.py`）**：`EVIDENCE_CLIPS_VERSION = 3`；每条证据 `clip` 新增 `member_id`（`E1…`）；`groups[].members[]` 新增 `id`、`detail`、清洗后的 `time_ranges`（`_normalize_time_ranges`：转浮点、有限性校验、按时长裁剪、丢弃空/倒置区间、排序去重、保留 2 位小数）、`has_time_ranges` 与 `anchor`（`evidence`/`fallback`）；`clip.group_label` 改为「同切片 N 条证据」。起止各差 ≤0.35 s 的切片仍共用切片文件并归入同一集合（G1/G2…），但语义改为复用与旁注聚合，不再作为播放单位；旧任务打开时由 `_load_result_from_disk` 自动重挂 v3 元数据。
+- **打印报告同步（`app.py`）**：`_clip_ref_html` 改为「同切片共 N 条疑点/反证」；共享区间表格改为「同切片证据索引（同一时间窗的疑点/反证注释）」，说明分组只用于复用与聚合注释、结果页为悬浮窗独立播放，静态报告保留每条证据自身链接与索引。
+- **文档与版本**：`README.md` / `README_EN.md` / `ROADMAP.md` / `TECHNICAL_REPORT.md` / `docs/DEVELOPMENT.md` / `docs/COMPUTE_NODE.md` / `配置清单.md` / `开源与发布指南.md` / `快速上手.txt` / `scripts/portable_readme.txt` 同步到 v1.19.0；`core/config.py`、`CITATION.cff`、`docker-compose.yml`、`MODELS.md`、`static/index.html`（`?v=1.19.0`）更新版本号。
+
+### 测试与验证
+
+- `tests/test_evidence_clips.py` 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`（校验完整 detail、清洗后的精确 `time_ranges`、唯一 id 与 `clip.member_id`），该文件 11 项通过；全部 **87 项**单测通过（无需 GPU/权重）；`node --check static/app.js` 通过。
+- 真实浏览器验证历史任务 `24087f542c30`（结果页自动重挂 v3）：旧共享组面板消失；点击视频证据真实鼠标事件后悬浮窗自动播放（`readyState=4`、`currentTime` 持续前进）；`G2` 28 条成员归纳为 20 条注释（合并 8 条重复）；`G1` 口腔状态证据显示精确时间点 `10.9s–17.9s`，播放进入该区间时状态栏显示「当前时刻命中 1 条注释」且对应卡片高亮；点击时间点可跳转；切换「只听音频」后悬浮窗内仅保留 1 个 audio 元素并播放；Esc 可暂停并关闭悬浮窗。
+- 打印报告 `GET /api/jobs/24087f542c30/report.html` 返回 200，含「同切片证据索引」「悬浮窗独立播放」新文案，无旧「共享切片只保留一份」标题。
+- 便携版同步到引擎 1.19.0（保持历史 `data\jobs` 不动）；未改动任何模型权重、概率融合公式与评分阈值。
+
 ## [1.18.0] — 2026-12-26
 
 ### 新增

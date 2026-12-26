@@ -104,9 +104,9 @@ class AttachClipsTests(unittest.TestCase):
         self.assertGreaterEqual(co["end"], 21.5 - 1e-6)
         self.assertEqual(r["evidence_clips"]["count"], 4)
         self.assertTrue(r["evidence_clips"]["is_video"])
-        # v1.13 切片分组：无区间证据与反证共用时间轴峰值回退窗口 → 合并为 G2；其余各成一组
+        # v1.19 同切片集合：无区间证据与反证共用时间轴峰值回退窗口 → 归入同一集合；其余各自独立
         ec = r["evidence_clips"]
-        self.assertEqual(ec["version"], 2)
+        self.assertEqual(ec["version"], 3)
         self.assertEqual(ec["group_count"], 3)
         self.assertEqual(ec["shared_group_count"], 1)
         self.assertEqual(ec["merged_duplicates"], 1)
@@ -119,9 +119,21 @@ class AttachClipsTests(unittest.TestCase):
             self.assertEqual(g["evidence_count"], len(g["members"]))
             self.assertIn("group", top[0]["clip"])
             self.assertTrue(g["audio_url"])
+        # v1.19 悬浮窗旁注：成员带完整 detail、精确 time_ranges、唯一 id；clip 带 member_id
+        shared = [g for g in ec["groups"] if g["shared"]][0]
+        self.assertEqual(shared["members"][0]["id"], "E2")
+        self.assertEqual(r["explanations"]["for_ai"][1]["clip"]["member_id"], "E2")
+        self.assertEqual(shared["members"][0]["time_ranges"], [])
+        self.assertEqual(shared["members"][1]["time_ranges"], [])
+        self.assertIn("detail", shared["members"][0])
+        g1 = [g for g in ec["groups"] if not g["shared"] and g["start"] <= 10.0 <= g["end"]][0]
+        self.assertEqual(g1["members"][0]["time_ranges"], [[10.0, 12.0]])
+        self.assertTrue(g1["members"][0]["has_time_ranges"])
+        self.assertIn("note", ec)
+        self.assertIn("悬浮窗", ec["note"])
 
     def test_identical_or_near_windows_are_grouped_and_traceable(self):
-        """起止各相差 ≤0.35 s 的证据切片归纳为同一组，只保留一份组级播放 URL；每条证据仍知道所属组。"""
+        """起止各相差 ≤0.35 s 的证据切片归入同一同切片集合（仅复用切片与聚合悬浮窗旁注）；每条证据仍可独立播放与追溯。"""
         r = {
             "audio": {"duration": 40.0, "info": {"is_video": True, "duration": 40.0}},
             "explanations": {
@@ -169,6 +181,35 @@ class AttachClipsTests(unittest.TestCase):
         # 组级窗口只出现一次（用于界面去重播放），且覆盖原证据时间范围
         self.assertLessEqual(g["start"], 10.0 + 1e-6)
         self.assertGreaterEqual(g["end"], 12.1 - 1e-6)
+
+    def test_member_annotations_keep_detail_and_precise_time_ranges(self):
+        """v1.19 悬浮窗旁注：同切片成员必须保留完整 detail、清洗后的精确 time_ranges 与唯一 id。"""
+        r = {
+            "audio": {"duration": 40.0, "info": {"is_video": True, "duration": 40.0}},
+            "explanations": {
+                "for_ai": [{
+                    "title": "口腔张开度失配",
+                    "detail": "张口幅度看似充足，但内口腔被拱起的舌体遮挡，无法支撑当前明亮音色与气声量。",
+                    "time_ranges": [[10.0, 10.6], {"start": 12.0, "end": 12.4}, [12.0, 12.4], [30.0, 30.0]],
+                }],
+                "for_real": [{"title": "气口自然", "detail": "存在自然换气", "time_ranges": [[10.1, 10.7]]}],
+            },
+        }
+        attach_evidence_clips(r, "abcdef123456")
+        g = [x for x in r["evidence_clips"]["groups"] if x["evidence_count"] == 2][0]
+        self.assertEqual([m["id"] for m in g["members"]], ["E1", "E2"])
+        m0, m1 = g["members"]
+        self.assertEqual(m0["scope"], "综合解释")
+        self.assertEqual(m0["side"], "for_ai")
+        self.assertEqual(m0["side_label"], "支持疑似 AI")
+        self.assertIn("拱起的舌体", m0["detail"])
+        self.assertEqual(m0["time_ranges"], [[10.0, 10.6], [12.0, 12.4]])
+        self.assertTrue(m0["has_time_ranges"])
+        self.assertEqual(m0["anchor"], "evidence")
+        self.assertEqual(m1["detail"], "存在自然换气")
+        self.assertEqual(m1["time_ranges"], [[10.1, 10.7]])
+        self.assertEqual(r["explanations"]["for_ai"][0]["clip"]["member_id"], "E1")
+        self.assertEqual(r["explanations"]["for_real"][0]["clip"]["member_id"], "E2")
 
     def test_audio_only_result_has_no_video_urls(self):
         r = _fake_result(is_video=False)

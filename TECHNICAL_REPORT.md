@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.18.0（2026-12-26；v1.18.0 新增「算力分离」：独立算力套件（只下载模型 / CLI 离线分析 `analyze` / 无界面算力节点 REST API `serve`）与主软件「算力设置」（远程模式把离线文件检测与同曲鉴定交给远程节点、取回结果与图谱并在本地生成证据切片；实时麦克风仍只在本机执行）。v1.18 不改单文件检测模型权重、综合概率融合公式与评分阈值，保留 v1.17 多声源旁证、v1.16 预备动作—协同发音、v1.15 同曲鉴定、v1.14 美颜干扰门控、v1.13 口腔空腔与切片归纳。详见 §5.21）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
+**版本**：1.19.0（2026-12-26；v1.19.0 将证据切片播放改为「悬浮窗独立播放 + 同切片疑点/反证旁注」：取消按组播放，每条证据独立打开右下角悬浮窗播放 5–15 s 原切片，旁注同时间窗内全部疑点与反证（含完整 detail、来源 scope、立场色标、精确 `time_ranges`），跨模块重复按 `side + detail` 归纳，播放进度进入精确时间范围时自动高亮「正在命中」，点时间可跳到对应秒；后端 `EVIDENCE_CLIPS_VERSION=3` 为每条证据增加 `member_id` 并在 `groups[].members[]` 保留 `id/detail/time_ranges/anchor`，旧任务打开自动重挂。v1.19 不改模型权重、综合概率融合公式、评分阈值与同曲鉴定判定，保留 v1.18 算力分离、v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定、v1.14 美颜干扰门控、v1.13 口腔空腔像素检测与 v1.12 切片追溯。详见 §5.22）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -725,7 +725,7 @@ $$
 
 ### 5.16 v1.13 证据切片归纳去重（`core/evidence_clips.py` v2 + 结果页/报告）
 
-**问题**：v1.12 每条证据都内联一个 5–15 s 播放器，同一时间窗的口腔事件、模型证据、旁证会重复渲染多个几乎相同的播放器。v1.13 保持“每条证据可追溯”，但把共享时间窗的切片聚合为一个播放器。
+**问题**：v1.12 每条证据都内联一个 5–15 s 播放器，同一时间窗的口腔事件、模型证据、旁证会重复渲染多个几乎相同的播放器。v1.13 保持“每条证据可追溯”，但把共享时间窗的切片聚合为一个播放器。**（历史设计：v1.19 已取消按组播放，改为悬浮窗独立播放 + 同切片疑点/反证旁注，见 §5.22。）**
 
 **分组规则**（`EVIDENCE_CLIPS_VERSION=2`、`GROUP_TOL_S=0.35`）：对全部带 `clip` 的证据按原顺序分组；若某条的 `start` 与组代表 `start` 相差 ≤0.35 s 且 `end` 与组代表 `end` 相差 ≤0.35 s，则并入该组；否则新建组。组号 `G1/G2…` 按首次出现顺序编号。
 - 每条 `clip` 新增 `group`（如 `G3`）、`group_size`（组内证据数）、`group_label`（如 `切片 G3 · 26 条证据共用`）；
@@ -891,6 +891,34 @@ $$
 **测试与工程实测（不是准确率声明）**：新增 `tests/test_compute_node.py` 11 项（配置/URL/环境变量锁定、结果与同曲改写、真实 uvicorn 节点 HTTP 鉴权/文件生命周期/产物白名单/空文件/失败任务/排队 503/运行中删除 409/同曲 API/非法 conditions、`RemoteComputeClient` 端到端），全套 **86 项**通过且不依赖 GPU/权重；`compileall app.py core scripts tests voice_trace_compute.py`、`node --check static/app.js` 通过。真实 RTX 5060 Ti 16 GB：独立进程 `voice_trace_compute.py serve --host 127.0.0.1 --port 8766` 预热后 `models.loaded=[aasist4, ast_music, audioset, spectra, wavlm_sv]`、显存约 5.2 GB；主软件 8765 临时切远程后 `/api/health` 返回 `compute_mode=remote`、`device=remote_api`、`compute.remote.ok=true`；测试连接与设置接口正常（Key 只显示掩码）。远程文件检测 `42e8930fc1b0/source.mp4` 耗时 20.45 s、`P(AI)=75.42%`（与历史本机一致），`spectrogram.png` 533,658 B、`audio` MP3 140,244 B、证据切片 MP4 385,176 B / MP3 48,584 B 全部 200，4 组切片 URL 改写为本机任务，`outputs_deleted_on_node=true` 且节点任务目录清空。远程同曲鉴定：原视频 A vs 截取变速 WAV B 远程 1.72 s 得 `natural_variation_context`（复现一致度 44.7），A/B 媒体均 200；同文件重复上传短路 `duplicate_file`。独立 CLI `analyze` 不启 Web 完成同一样本（35.64 s，`P(AI)=75.42%`），生成 `result.json`、`spectrogram.png`、`visual_contact.png`、`av_sync.png` 与 `frames/`；`info/check` 正常。套件打包 41 个文件，`VoiceTrace-v1.18.0-compute-kit.zip` 324,567 B（SHA-256 见发行附件）。测后已删除临时 `data/compute_settings.json`、临时任务与节点数据，并停止测试服务。
 
 **边界与局限**：① 远程模式仅支持离线文件检测与同曲鉴定，**不支持实时麦克风**；② 节点无 TLS、单 Key 无租户隔离，公网裸露等于泄露上传文件与算力，必须套 HTTPS 反代/隧道并限制来源；③ 节点管理员可见上传原文件，需信任节点运营者；上传上限、单卡串行与队列上限决定大文件/多人同时使用的等待时间；④ 远程任务的证据切片与同曲试听在本地按需生成，依赖主软件本机 FFmpeg 与原文件，首次回放有短暂转码延迟；⑤ 远程节点版本低于 v1.18 或反向代理路径不匹配会返回 404/401，错误在任务中明确显示；⑥ 远程模式结果依赖网络与节点进程稳定性，节点崩溃/断网会令任务失败（需重试或切回本机）；⑦ 节点部署与主软件同样受模型非商业/研究许可约束；⑧ 不含官方在线网页版或多节点调度，未来可由社区共建负载均衡、流式接口、OIDC/多租户 Key 与 Docker 节点；⑨ 测试覆盖为逻辑单测（86 项）与单个真实样本的端到端工程验证，未做多节点/跨公网性能与安全渗透评估。
+
+---
+
+### 5.22 v1.19 证据切片悬浮窗与同切片疑点/反证旁注（`core/evidence_clips.py` v3 + `static/app.js` + `static/styles.css` + `app.py` 报告）
+
+**动机**：v1.13–v1.18 的结果页把起止各差 ≤0.35 s 的切片归纳成 G1/G2… 共享组，顶部只保留组级播放器，证据条目用「播放本组切片」跳转。该设计减少了重复播放器，但用户需要先跳到组卡片、看不到同时间窗内其他疑点/反证的完整说明，也无法在播放时知道当前唱到哪一条证据对应的时间范围。v1.19 改为：**每条证据独立打开悬浮窗播放；播放的同时在旁边同步标注同一切片的全部疑点与反证；播放进度进入某条证据的精确时间范围时自动高亮**。检测模型、评分与阈值完全不变，本版只改证据切片元数据与结果页/打印报告的呈现。
+
+**后端数据结构（v3）**：
+
+- `EVIDENCE_CLIPS_VERSION = 3`。`attach_evidence_clips()` 仍按 `_iter_evidence_lists()` 遍历顶层 `explanations.for_ai/for_real` 及 `physiology / articulation / environment / prosody / multivoice / av_sync.* / visual / pitch` 证据列表；每条证据 `clip` 继承 v2 全部字段（`start/end/duration/label/kind/is_video/video_url/audio_url/poster_url/download_url/group/group_size/group_label`）并新增 `member_id`（`E1…En`，本次结果内唯一）。
+- 新增 `_normalize_time_ranges(ranges, duration)`：把证据自带的 `time_ranges`（`[[a,b],…]` 或 `[{start,end},…]`）转成浮点并做有限性校验；按素材时长裁剪到 `[0, duration]`；丢弃 `end <= start` 或长度 `<0.05 s` 的区间；按起止排序、完全相同（±0.02 s）去重；保留 2 位小数。清洗后的区间既用于 `pick_clip_window()` 选 5–15 s 切片窗口，也写入 `groups[].members[].time_ranges` 供悬浮窗跳转/高亮。若证据没有可用区间，`anchor="fallback"`，切片窗口仍回退到时间轴融合 P(AI) 最高窗口，成员显示「无独立时间点 · 按时间轴高疑窗回放」。
+- `groups[].members[]` 字段：`id / scope / side / side_label / title / detail / start / end / time_ranges / has_time_ranges / anchor`；`start/end` 是该成员切片窗口（即组窗口），精确疑点时间在 `time_ranges`。按起止各差 ≤0.35 s 聚类、按时间顺序编号 `G1/G2…`、同组复用代表切片 URL 的算法不变；但 `note` 与界面语义改为「同切片集合只用于复用切片文件与聚合旁注，不再作为播放单位」。`clip.group_label` 由「N 条证据共用」改为「同切片 N 条证据」。
+- **旧任务兼容**：`app.py::_load_result_from_disk()` 发现 `evidence_clips.version < 3` 时调用 `attach_evidence_clips()` 重挂（不写回历史 `result.json`，每次打开时在内存中补齐）；远程算力结果经 `rewrite_remote_result()` 改写 URL 后，本地打开同样按本地任务 ID 重挂 v3 元数据。`/api/jobs/{id}/result` 返回给前端的始终是带 `member_id` 与完整 `member` 注释的 v3 结构。
+
+**前端交互**：
+
+- **证据卡片**：`clipHtml(x, key, sideKey)` 删除 v1.13 的 `.ev-group-ref` / `.ev-group-jump` 分支与 `.ev-clip-player` 内联容器；每条证据卡片统一渲染 `.ev-clip` 条，带「证据切片 · 区间 · 时长」、同切片注释数提示（`同切片 N 条注释（已归纳 M 条重复）`）、`▶ 悬浮窗播放视频`（纯音频为 `▶ 悬浮窗播放音频`）、`♪ 只听音频` 与下载链接。顶部「证据切片归纳」共享组面板与 `.ev-group-*` 样式全部移除，改为一条 `.ev-clip-guide` 说明。
+- **悬浮窗结构**：`initResultInteractions()` 首次点击时创建 `section#ev-float-win` 并挂到 `document.body`（`position:fixed; right:18px; bottom:18px; z-index:2000`，宽 `min(920px, 100vw-36px)`，高 `min(84vh,760px)`）；窄屏（≤860 px）自动变成左右 8 px、底部 8 px 的抽屉，播放器在上、注释在下、整体可滚动。内容：标题栏（切片区间/时长、类型、下载本切片、关闭）、你点击的证据条、左侧 `#evFloatMedia` 播放器/状态条/提示、右侧 `#evFloatAnnList` 注释栏（标题计数、色标说明、归纳说明、可滚动卡片列表）。打开新切片时暂停页面其他 `audio/video`、清理旧媒体节点；Esc（全局 `keydown`）与关闭按钮会暂停、清空 `src` 并移除悬浮窗；路由切换（`hashchange`）自动关闭。
+- **同切片注释渲染**：前端先用 `evDedupeAnnMembers(members)` 按 `side + String(detail || title).trim()` 归纳跨模块重复（同一说明常同时出现在「综合解释」和专项模块；保留首次出现的综合解释条目并合并 `merged_ids`），然后把每条渲染为 `.ev-ann`：`tone-ai`（`side=for_ai` 红）、`tone-warn`（`for_corrected` 琥珀）、`tone-real`（`for_real/against` 绿）、`tone-neutral`（其他蓝灰）；显示序号、scope、side_label、标题、完整 detail（无 detail 时给占位说明）、精确时间点按钮（`fmtTimeShort(a)–fmtTimeShort(b) · 跳到此处`，`title` 给出切片段内相对秒）或回放说明；被点击的证据通过 `clip.member_id ∈ merged_ids` 标 `is-clicked`（「你点的证据」）并在 `requestAnimationFrame` 中把注释栏滚动到该卡片。
+- **播放同步高亮**：`bindMedia(m)` 监听 `timeupdate / seeked / loadedmetadata / play / pause`，`syncNow()` 计算 `global_t = clip.start + max(0, m.currentTime)`；状态栏显示 `当前播放 mm:ss.s / 总时长`（`evFloatClock`）与命中数；对每个有 `time_ranges` 的注释判断 `∃[a,b]: global_t ∈ [a−0.05, b+0.05]`，命中则加 `is-hit`（CSS 高亮边框与「正在命中」标签）；命中数为 0 时显示「当前时刻未命中具体时间点 · 共 N 条注释」。点击 `.ev-ann-point` 或注释卡片调用 `seekToGlobal(a)`：`rel = clamp(a − clip.start, 0, maxDur)`，若 `media.readyState >= 1` 立即设置 `currentTime` 并 `play()`，否则等 `loadedmetadata` 一次；`syncNow()` 同步刷新。视频切片 `error` 事件在存在 `audio_url` 时自动用音频切片替换并保持同一注释列表与高亮逻辑；无 `audio_url` 或音频也失败时显示中文警告。
+- **静态报告**：`app.py::_build_report_html` 中 `_clip_ref_html` 改为「切片 Gx · 证据切片 区间（时长 · 同切片共 N 条疑点/反证）：下载/听音频/关键帧」；共享组表格改为「同切片证据索引（同一时间窗的疑点/反证注释）」，并说明结果页为悬浮窗独立播放，静态报告保留索引与逐条链接。报告是静态 HTML，不包含悬浮窗脚本。
+
+**验证（工程验证，不是准确率声明）**：
+
+- `tests/test_evidence_clips.py` 新增 `test_member_annotations_keep_detail_and_precise_time_ranges`：校验 `members[].detail` 完整保留、`time_ranges` 清洗（`[[10.0,10.6], [12.0,12.4], [12.0,12.4], [30.0,30.0]]` + dict 形式 → `[[10.0,10.6],[12.0,12.4]]`）、`anchor=evidence`、`clip.member_id` 与成员 `id` 一致、同切片集合仍正确；全套 **87 项**单测通过。
+- 历史任务 `24087f542c30`（视频，`evidence_clips` 原为 v2）：`/api/jobs/24087f542c30/result` 自动重挂为 `version=3`，`count=30`、`groups=2`（均 `shared`）；`G1` 2 条原始证据（综合解释 / 口腔状态，同一口腔证据）归纳为 1 条独立注释并保留 `time_ranges=[[10.86,17.86]]`；`G2` 28 条原始证据按 `side+detail` 归纳为 20 条独立注释（合并 8 条跨模块重复）。真实浏览器（内置浏览器）验证：旧共享组面板不存在；真实鼠标点击首条「悬浮窗播放视频」后 `VIDEO readyState=4`、`currentTime` 从 0.01 前进到 5.93 s、`paused=false`；点击 `G1` 口腔证据后显示 `1 条（已归纳 1 条重复）`、时间点 `10.9s–17.9s`，`currentTime=2.0` 时状态栏「当前时刻命中 1 条注释」且对应卡片 `is-hit`；点击时间点按钮可跳转并继续播放；切换「只听音频」后悬浮窗内 `audioCount=1 / videoCount=0`、`AUDIO paused=false`；Esc 后悬浮窗从 DOM 移除。`GET /api/jobs/24087f542c30/report.html` 返回 200 且包含新索引标题与新说明。截图确认窄屏抽屉布局、视频/音频播放器、注释卡片与色标清晰可用。
+
+**边界**：① 本版只改变证据切片的展示与跳转，不新增检测维度、不改变任何 AI 概率、置信度、阈值或模型权重；② 无独立 `time_ranges` 的证据（如整曲 AI 生成检测、部分模型总分）只能按时间轴高疑窗回放，悬浮窗明确标注「无独立时间点」，不会伪造精确命中；③ `0.35 s` 同切片集合仅依据时间窗接近，不表示这些证据在语义上必然同类——同组可能同时包含支持 AI 与支持真实的条目，旁注用立场色标区分全部保留；④ 精确 `time_ranges` 自身来自各上游模块（口腔、表情、多声源、预备动作等）的启发式定位，仍受遮挡、滤镜、抽帧、音画偏移等原有限制，高亮仅表示「播放位置进入该证据给出的时间范围」，不等同于已证实该时刻为 AI；⑤ 跨模块去重键为 `side + detail`，若两条不同来源证据说明文字完全相同会被合并，标题/来源以首条（综合解释优先）为准；⑥ 移动端底部抽屉会占据大部分视口高度，可先关闭或滚动页面后重新打开；桌面端悬浮窗不阻塞页面滚动，但窄视口下可能遮挡部分正文。
 
 ---
 
@@ -1073,6 +1101,7 @@ $$
 12. **预备动作—协同发音的边界（v1.16）**：`core/preparation.py` 只用 MediaPipe 可见口颌开合/唇宽与 F1/F2/音高作代理，**不能识别翘舌/平舌、不能直接追踪舌尖或舌位**，不是构音诊断；不会唱歌的真人初学、轻声/假声/闭口音、慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成缺失或假失配，AI 也可能学会协同发音。它只作旁证，不进入 AV 五分量、声画置信度与综合概率；分数低不能证明口型一定自然，分数高也不能单独定性 AI 假唱。阈值属小样本工程启发式，需社区用带标签的长视频与多场景样本继续校准。
 13. **多声源旁证的边界（v1.17）**：`core/multivoice.py` 检测同时双声重叠（去除主基频前 12 次整数泛音后的非整数倍持续第二基频）与无气口极速双音色交替（连续浊音内非浊音 ≤50 ms 时 MFCC 两簇 0.12–0.60 s 短段反复切换），只作旁证，不进入综合 AI 概率与既有维度得分。真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声效果器、合唱团与背景人声会正常触发双声；同度齐唱、八度叠唱与过弱第二声线会漏检；约德尔、口技/Beatbox、花腔、角色音、哭腔/笑腔颤音与快速咬字可误报极速换声；MFCC 聚类不是说话人识别，不能证明是两个人。阈值来自合成信号与 12 个历史样本的工程校准（11 个零触发、1 个局部双声 0.66 s 封顶 63），尚未用真实双人合唱、约德尔、口技及更多 AI 双声样本系统评估；分数高不能单独定性 AI，必须回放逐事件切片核对画面人数、气口与原始分轨。
 14. **算力分离与远程节点的边界（v1.18）**：`voice_trace_compute.py` / `core/compute_node.py` 只提供离线文件检测、命令行分析与同曲鉴定，**不支持远程实时麦克风**（`WS /ws/mic` 在远程模式被拒绝并提示）；节点无 TLS、只有单一 Bearer Key、没有用户/租户隔离与细粒度权限，必须只在可信局域网或 HTTPS 反向代理/隧道后使用，公网直接暴露会泄露上传原文件并可被滥用算力；节点管理员技术上可见上传的原始文件、结果与产物，主软件远程模式会明确提示「原文件会发送到你配置的节点」。远程结果中的证据切片、同曲试听 MP3 由主软件在本地从原文件按需生成（依赖本机 FFmpeg，首次播放有转码延迟）；节点仅返回三类图像产物（频谱图、联系表、声画图）。单卡串行与队列/上传上限会让并发用户排队或收到 503/413；节点崩溃、断网、Key 错误或版本过旧会使远程任务失败并显示中文错误，已有本地历史不受影响，切回本机模式需重新预热本机模型。独立算力套件不是官方在线版，`deploy/` 仍仅为未来社区共建储备；节点与主软件同样受模型非商业/研究许可限制。测试为 86 项纯逻辑单测与单机单样本端到端工程验证（远程文件 P(AI)=75.42% 与历史一致、远程同曲 1.72 s、独立 `analyze` 35.64 s），未进行多节点并发、跨公网性能/安全渗透或不同显卡驱动矩阵评估。
+15. **证据切片悬浮窗与旁注的边界（v1.19）**：本版只改结果页证据切片的播放与旁注，不新增检测维度、不改变任何模型权重、综合概率、置信度或阈值。`time_ranges` 仍是各上游模块（口腔、表情、多声源、预备动作等）的启发式定位，受遮挡、美颜滤镜、抽帧、整体音画偏移等原有限制；悬浮窗的「正在命中」只表示播放位置进入该证据给出的时间范围，不等于已证实该时刻为 AI。无独立 `time_ranges` 的证据（如整曲生成检测、部分模型总分）只能按时间轴高疑窗回放，界面明确标注「无独立时间点」，不会伪造精确命中。`0.35 s` 同切片集合只依据时间窗接近，同组可能同时包含支持 AI 与支持真实的条目，旁注以红/琥珀/绿/蓝灰立场色标全部保留。跨模块去重键为 `side + detail`，说明文字完全相同的条目会合并并以首条（综合解释优先）显示；若两条不同来源证据恰好使用完全相同的 detail，会损失来源区分。浏览器真实点击验证基于单个历史视频任务（`24087f542c30`）与窄视口内置浏览器；桌面大屏、Safari/Firefox、超大注释列表滚动性能与多个并发悬浮窗（设计上同一时间仅保留一个）尚未做跨浏览器矩阵测试。
 
 ---
 
@@ -1117,7 +1146,7 @@ $$
 | `core/oral_state.py` | v1.12–v1.13 口腔状态—发声开口一致性：发声需求帧、闭合失配、v1.13 张口可见内口腔空腔三分量、回退路由、事件与证据 |
 | `core/preparation.py` | v1.16 预备动作—协同发音：音高跃迁前口颌预备 55% / F1/F2 元音转换前唇形预动 45%、目标前 40–380 ms 提前量、≥3 次可评估计分、事件时间范围与局限 |
 | `core/multivoice.py` | v1.17 多声源旁证：同时双声重叠（最低显著谱峰 + 残差谐波）60% / 无气口极速双音色交替（MFCC 确定性 2-means）40%、小样本封顶与事件读数；纯 numpy/scipy/librosa |
-| `core/evidence_clips.py` | v1.12–v1.13 证据切片：遍历全部证据列表、选取 5–15 s 主切片窗口并写入 `clip` URL 元数据；v1.13 按起止各差 ≤0.35 s 归纳为 G1/G2… 共享组（`version=2`） |
+| `core/evidence_clips.py` | v1.12–v1.19 证据切片：遍历全部证据列表、选取 5–15 s 主切片窗口并写入 `clip` URL 元数据；v1.19 `EVIDENCE_CLIPS_VERSION=3` 按起止各差 ≤0.35 s 聚合同切片集合（G1/G2…，仅复用文件与聚合旁注，不再按组播放），每条证据 `clip.member_id=E1…`，成员含 `id/scope/side/side_label/title/detail/time_ranges/has_time_ranges/anchor`；前端悬浮窗独立播放并按 `side+detail` 归纳同切片疑点/反证，随进度高亮（详见 §5.22） |
 | `core/scoring.py` | 校准、融合、局部片段、置信度、判决与解释；v1.4 追加 `av_consistency` 维度与 logit 空间保守调整；v1.5 追加整曲 AI 音乐生成校准、跨模型同窗一致证据与声画 F1 负相关线索；v1.12 接入口腔状态旁证；v1.16 接入预备动作—协同发音旁证（0.60/0.40×强度）；v1.17 接入多声源旁证（双声 0.62× / 极速换声 0.54×，逐片段绑定切片） |
 | `core/pipeline.py` | 全流程编排（路由/分离/模型/画面检测/取证/修音/声画一致性/频谱图/证据切片元数据/结果） |
 | `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/技术页/历史/麦克风弹窗） |
