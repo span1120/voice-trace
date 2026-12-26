@@ -333,7 +333,7 @@ function renderHome() {
       ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
-      ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型'],
+      ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣 + 多声源', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型；v1.17 新增多声源旁证：同时双声重叠（扣除主基频泛音后仍有持续第二基频）与无气口极速双音色交替'],
       ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态 + 预备动作', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上，以及张口时可见内口腔空腔是否被舌体/牙齿填满；v1.16 检查快速音高跃迁/元音转换前口颌与唇形是否提前为后面的音做准备（协同发音）'],
       ['07', '每条证据可追溯切片（自动归纳共享切片）', '每条证据绑定 1–15 s 原视频/原音频切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3）；起止各相差 ≤0.35 s 的相同/近似切片归为同一组，每组只保留一份播放器，证据下方仍标明组号与共用条数'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
@@ -1402,6 +1402,51 @@ function renderResult(r) {
     <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的语气/共鸣线索</h3>${reasonList((pros.explanations?.for_ai || []).slice(0, 4), '未达到语气/共鸣异常阈值。这只说明没有检出「夸张反差但音区音色不换」或高密度共鸣跳变，不能反推为真人或自然演唱。')}</section>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 语气/共鸣动力学的局限与复核建议</h3><ul>${(pros.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
 
+  // ===== 多声源旁证（同时双声重叠 / 无气口极速双音色交替） =====
+  const mv = r.multivoice || {};
+  const mvAvail = !!(mv.available && mv.applicable);
+  const mvTone = (mv.verdict === 'suspicious' || mv.verdict === 'weak') ? 'ai' : (mv.verdict === 'natural' ? 'real' : 'neutral');
+  const mvComponentsHtml = (mv.components || []).map((c) => {
+    const scv = clamp(Number(c.score || 0), 0, 100);
+    return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 多声源倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+  }).join('');
+  const mvMetricsHtml = (mv.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+  const mvEvents = (mv.events || []).slice(0, 14);
+  const mvRows = mvEvents.map((e) => {
+    const isDual = e.kind === 'dual_pitch';
+    const hasRange = Array.isArray(e.time_range) && e.time_range.length === 2;
+    const range = hasRange ? `${Number(e.time_range[0]).toFixed(2)}–${Number(e.time_range[1]).toFixed(2)} s` : '—';
+    const clipHref = (hasRange && r.job_id) ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${isVideo ? 'video' : 'audio'}&start=${Number(e.time_range[0]).toFixed(1)}&end=${Number(e.time_range[1]).toFixed(1)}` : '';
+    const rangeHtml = clipHref ? `<a href="${clipHref}" target="_blank" rel="noopener">切片 ${range} ↗</a>` : `切片 ${range}`;
+    const readout = isDual
+      ? `主基频 ${Number(e.f1_hz || 0).toFixed(1)} Hz / 第二基频 ${Number(e.f2_hz || 0).toFixed(1)} Hz · 音程 ${Number(e.interval_st || 0) >= 0 ? '+' : ''}${Number(e.interval_st || 0).toFixed(1)} 半音 · 残差谐波占比 ${(Number(e.harmonic_share || 0) * 100).toFixed(0)}%`
+      : `${Number(e.switches || 0)} 次切换（2.2 s 内最多 ${Number(e.peak_switches || 0)} 次）· 单段中位 ${e.median_run_ms ?? '—'} ms · 簇距 d=${Number(e.cluster_distance || 0).toFixed(2)} · 内部最长非浊音间隙 ${e.max_internal_gap_ms ?? '—'} ms`;
+    return `<tr><td><span class="chip ${isDual ? 'ai' : 'ai_soft'}" style="padding:1px 6px;font-size:10.5px">${isDual ? '同时双声重叠' : '无气口极速换声'}</span></td><td>${Number(e.onset || 0).toFixed(2)}–${Number(e.end || 0).toFixed(2)} s<br><small>${rangeHtml}</small></td><td>${esc(readout)}</td></tr>`;
+  }).join('');
+  const mvForReal = (mv.explanations?.for_real || []).slice(0, 2);
+  const multivoiceBlock = mvAvail ? `
+    <div class="section-head"><div><div class="eyebrow">MULTI-SOURCE · SIMULTANEOUS DUAL PITCH &amp; BREATHLESS SWITCHING</div><h2>多声源旁证：同一时刻是否叠了两条声线，或在极短间隔无气口来回换音色</h2><p>双人合唱式的双声源是 v1.17 新增的可复核旁证：正常人同一时刻只能发出一条独立基频，也做不到两个人声在极短间隔无气口反复切换；如果检测到「同时双声重叠」或「无气口极速双音色交替」，可能提示 AI 把两条声线同时叠出/拼接，或预录和声垫入。两项都只作旁证、不改综合概率；真实合唱、和声、约德尔、口技与花腔可正常触发，必须回放切片核对画面人数与气口。</p></div><div class="sh-side"><span class="chip ${mvTone}">${esc(mv.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${mvTone}">
+          <div class="pv-score-k">多声源旁证指数</div>
+          <div class="pv-score-big"><b>${Number(mv.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥58 弱疑点 · ≥64 且存在双声重叠为强疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${mv.source === 'vocals' ? '基于分离人声轨' : (mv.source === 'mic' ? '麦克风实时音频' : '基于混音音轨')}</span><span class="chip">有效浊音 ${Number(mv.metrics?.voiced_seconds || 0).toFixed(1)} s</span><span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(mv.headline || '')}</div>
+          <p class="dim-summary">${esc(mv.summary || '')}</p>
+          <div class="pv-components">${mvComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${mvMetricsHtml}</section>
+    ${mvRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>类型</th><th>可疑区间 / 对应切片</th><th>关键读数</th></tr></thead><tbody>${mvRows}</tbody></table></div><p class="extra-note">「同时双声重叠」= 扣除主基频前 12 次整数泛音后，仍检出持续 ≥0.30 s、与主基频不构成 2–8 倍整数泛音关系的第二组谐波；「无气口极速换声」= 连续浊音内部非浊音间隙 ≤50 ms，MFCC 双簇以 0.12–0.60 s 短段反复切换 ≥3 次（单段中位 ms、簇距 d）。完整时间段与对应证据切片见下方分项证据，点击可回放原画面/原声核对。</p>` : ''}
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的多声源线索</h3>${reasonList((mv.explanations?.for_ai || []).slice(0, 4), '未检出同时双声重叠，也未见无气口极速双音色交替。这只说明当前分析时长内未达到阈值，不能证明没有第二声源或一定为真人。')}</section>
+    ${mvForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${mvForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 多声源旁证的局限与复核建议</h3><ul>${(mv.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -1667,6 +1712,7 @@ function renderResult(r) {
   if (ar.available && ar.applicable) chips.push(`<span class="chip ${arTone}">咬字动力学 ${Number(ar.score || 0).toFixed(0)} / 100 · ${esc(ar.label || '')}</span>`);
   if (env.available && env.applicable) chips.push(`<span class="chip ${envTone}">环境痕迹 ${Number(env.score || 0).toFixed(0)} / 100 · ${esc(env.label || '')}</span>`);
   if (pros.available && pros.applicable) chips.push(`<span class="chip ${prosTone}">语气共鸣 ${Number(pros.score || 0).toFixed(0)} / 100 · ${esc(pros.label || '')}</span>`);
+  if (mvAvail) chips.push(`<span class="chip ${mvTone}">多声源 ${Number(mv.score || 0).toFixed(0)} / 100 · ${esc(mv.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
@@ -1798,6 +1844,8 @@ function renderResult(r) {
 
   ${prosodyBlock}
 
+  ${multivoiceBlock}
+
   ${visualBlock}
 
   ${avBlock}
@@ -1925,6 +1973,8 @@ function initResultInteractions(r, ctx) {
       if (prepC.available && prepC.applicable) extra.push(`预备动作—协同发音指数：${Number(prepC.score || 0).toFixed(0)} / 100（${prepC.label || ''}；快速音高跃迁/元音转换前口颌与唇形是否提前准备，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
+    const mvC = r.multivoice || {};
+    if (mvC.available && mvC.applicable) extra.push(`多声源旁证指数：${Number(mvC.score || 0).toFixed(0)} / 100（${mvC.label || ''}；同时双声重叠 ${Number(mvC.metrics?.dual_pitch_episodes || 0)} 段/${Number(mvC.metrics?.dual_pitch_seconds || 0).toFixed(2)} s，无气口极速双音色交替 ${Number(mvC.metrics?.rapid_switch_episodes || 0)} 段/${Number(mvC.metrics?.rapid_switch_total_switches || 0)} 次；仅旁证，不改分）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
@@ -2052,6 +2102,18 @@ const GUIDE_EAR_CUES = [
       ['别误判', '录音室作品本来就会叠轨、复制副歌；直播也可能有调音台、和声垫轨或预录和声。重复不必然是假唱，必须结合口型和呼吸。', 'caution'],
     ],
     link: '说话人一致性（中性观察）/ 瞬态接缝 / 声场需人工复核',
+  },
+  {
+    num: '07', kind: 'ear', tag: '听 · 双声',
+    title: '同一句里像叠着两条声线，或两种音色在极短间隔无气口来回切',
+    lead: '同一时刻同时听到两套旋律/两条声线，或像两个人在零点几秒内来回抢麦，中间没有换气、没有停顿。',
+    rows: [
+      ['听什么', '① 同时双声：主唱进行时，耳返或外放里同时叠着一条不同音高、不同音色的持续人声（不是普通和声垫底，也能清楚听出两条独立旋律）；② 极速换声：连续一句里，两种明显不同的音色在 0.1–0.6 秒内反复交替、每段都很短，中间听不到吸气或换气停顿。单人同一时刻只能发一条独立基频，也几乎不可能在无气口的情况下极短间隔连续切换两套音色。'],
+      ['为什么', '人类只有一副声带，同一时刻只能产生一组基频；换音色需要切换发声位置/共鸣腔，通常要伴随气口、喉位调整或至少可闻的过渡。AI 生成或拼接双人声时，可能把两个人的声线同时叠出，或把两套音色在极短间隔无缝拼接；普通人声则很难做到。'],
+      ['当场试', '戴耳机听副歌或和声段：先闭眼分出“同时响着的两条声线”，再单独听那一段，数一数两条声线是不是各自都在换音高、有独立吐字；遇到音色突变的句子，用 0.5 倍速看切换之间有没有换气。也可以回放检测报告里的多声源切片，对照画面里到底有几个人在唱。'],
+      ['别误判', '真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声效果器与背景垫音本来就会同时出现两条声线；同度齐唱、八度叠唱可能听成一条或漏检。约德尔（真假声快速交替）、口技/Beatbox、花腔、快速咬字、哭腔/笑腔颤音，以及同一人模仿角色音，也可能在极短间隔切换音色。必须核对画面人数、是否现场真唱、有无和声伴奏；MFCC 音色聚类不等于说话人识别，不能仅凭“听到双声”就断定 AI。', 'caution'],
+    ],
+    link: '多声源旁证（同时双声重叠 / 无气口极速双音色交替；仅旁证不改分，可回放对应切片）',
   },
 ];
 
@@ -2262,7 +2324,7 @@ function updateGuideTally() {
   const count = $('#guideCount');
   if (count) count.textContent = String(n);
   const meter = $('#guideMeter');
-  if (meter) meter.style.width = `${Math.round(n / 12 * 100)}%`;
+  if (meter) meter.style.width = `${Math.round(n / 13 * 100)}%`;
   const verdict = $('#guideVerdict');
   if (verdict && panel) {
     let tone = 'low', text = '';
@@ -2313,6 +2375,7 @@ function renderGuide() {
     ['e4', '高音和低音的音色像同一个预设', '音区变了，共鸣与用力质感没变'],
     ['e5', '情绪最重处也没有喘息、笑气或自然抖动', '声音干净平滑到像贴上去的'],
     ['e6', '人声和现场不在同一个空间，或两遍副歌分毫不差', '太干、太贴耳，或重复得像复制'],
+    ['e7', '同一句像叠着两条声线，或两种音色极短间隔无气口来回切', '同时两条独立声线，或 0.1–0.6 秒反复切换却没有换气'],
   ];
   const eyeChecks = [
     ['v1', '唱“不 / 妈 / 发 / 我 / 你”等字时口型不对', '该闭唇不闭、该咬唇不咬、该收圆不圆'],
@@ -2332,14 +2395,14 @@ function renderGuide() {
     <div class="guide-hero-copy">
       <div class="eyebrow">HUMAN FIELD GUIDE · 人人能懂的听看辨别</div>
       <h1>先别急着信模型：<br><span>用耳朵听破绽，用眼睛看破绽</span></h1>
-      <p>AI 假唱很少只露出一个马脚。更可靠的做法是：<b>先静音看一遍，再闭眼听一遍，最后把时间点对在一起</b>。下面把声乐、录音与口型研究的常识，整理成 6 条听觉线索、7 条视觉线索和一套 8 分钟实验——它不能替代检测报告，但能告诉你“哪里值得查”。</p>
+      <p>AI 假唱很少只露出一个马脚。更可靠的做法是：<b>先静音看一遍，再闭眼听一遍，最后把时间点对在一起</b>。下面把声乐、录音与口型研究的常识，整理成 7 条听觉线索、7 条视觉线索和一套 8 分钟实验——它不能替代检测报告，但能告诉你“哪里值得查”。</p>
       <div class="guide-hero-actions">
         <button class="btn btn-primary btn-lg" type="button" data-guide-target="guide-ear">${icon('headphone', 16)} 先学用耳朵听</button>
         <button class="btn btn-ghost btn-lg" type="button" data-guide-target="guide-eye">${icon('visual', 16)} 再学用眼睛看</button>
       </div>
       <div class="guide-hero-meta">
         <span>${icon('clock', 13)} 读完约 8 分钟</span>
-        <span>${icon('check', 13)} 附 12 条自查清单</span>
+        <span>${icon('check', 13)} 附 13 条自查清单</span>
         <span>${icon('shield', 13)} 只作辅助判断，不作指控依据</span>
       </div>
     </div>
@@ -2415,7 +2478,7 @@ function renderGuide() {
   </div>
 
   <div class="section-head guide-anchor" id="guide-ear">
-    <div><div class="eyebrow">PART 01 · LISTEN</div><h2>用耳朵听：6 个最容易露馅的地方</h2><p>听的时候不要一边看脸——视觉会让大脑自动替口型“补声音”。先闭眼，把注意力轮流放在「气、字、尾」三件事上。</p></div>
+    <div><div class="eyebrow">PART 01 · LISTEN</div><h2>用耳朵听：7 个最容易露馅的地方</h2><p>听的时候不要一边看脸——视觉会让大脑自动替口型“补声音”。先闭眼，把注意力轮流放在「气、字、尾、双声」四件事上。</p></div>
   </div>
   <section class="panel guide-method reveal">
     <div class="guide-method-title">${icon('headphone', 16)} 三遍听法：同一段听三次，每次只抓一件事</div>
@@ -2519,7 +2582,7 @@ function renderGuide() {
   <div class="guide-note guide-note--amber reveal">${icon('music', 15)}<span><b>关于“跟原唱一模一样”：</b>如果连呼吸、换气、装饰音、尾音都跟原唱相同，首先可能是直接放了原唱或预录垫音再对口型，而不是“AI 生成”；也可能是模仿能力很强的翻唱。把两个版本并排对齐，听唱词前的吸气、句尾下滑和即兴装饰音是否逐字一致。当前检测台没有内置原唱参考库和逐字比对，所以只把“高度相似”当人工线索，不在报告里假装做过原唱比对。</span></div>
 
   <div class="section-head guide-anchor" id="guide-check">
-    <div><div class="eyebrow">PART 05 · CHECKLIST</div><h2>可疑线索自查：把刚才看到的勾出来</h2><p>12 条线索只负责帮你整理观察，不是“定罪分数”。没有画面时只勾耳朵项；每条都要想一个非 AI 的解释。</p></div>
+    <div><div class="eyebrow">PART 05 · CHECKLIST</div><h2>可疑线索自查：把刚才看到的勾出来</h2><p>13 条线索只负责帮你整理观察，不是“定罪分数”。没有画面时只勾耳朵项；每条都要想一个非 AI 的解释。</p></div>
   </div>
   <section class="panel guide-check-panel reveal" data-tone="low">
     <div class="guide-check-head">
@@ -2527,11 +2590,11 @@ function renderGuide() {
         <h3>${icon('check', 17)} 我实际观察到 / 听到的线索</h3>
         <p>只勾你有把握、能指出具体时间点或词语的项；不确定的宁可不勾。</p>
       </div>
-      <div class="guide-tally" aria-live="polite"><b id="guideCount">0</b><span>/ 12 已勾选</span></div>
+      <div class="guide-tally" aria-live="polite"><b id="guideCount">0</b><span>/ 13 已勾选</span></div>
     </div>
     <div class="guide-check-cols">
       <div class="guide-check-group">
-        <h4>${icon('headphone', 15)} 耳朵听到（6 项）</h4>
+        <h4>${icon('headphone', 15)} 耳朵听到（7 项）</h4>
         ${earChecks.map(checkItem).join('')}
       </div>
       <div class="guide-check-group">
@@ -2607,6 +2670,7 @@ function renderTech() {
       ['sliders', '修音检测', 'CREPE F0 · 半音量化 · 瞬跳'],
       ['target', '人声生理约束', '跨音区音色 · 力量 · 气口'],
       ['layers', '六维声学取证', '物理痕迹与来源线索'],
+      ['wave', '多声源旁证', '双声重叠 · 无气口极速换声'],
       ['visual', '声画一致性', '口型 · 元音 F1 · 表情时序'],
       ['target', '画面 AI 检测', 'Smaug + CF + 人脸复核'],
       ['shield', '融合与论证', '校准 + 置信度 + 证据链'],
@@ -2752,6 +2816,16 @@ function renderTech() {
       <tr><td><b>② 元音/音色转换前的唇形预动（45%）</b></td><td>在浊音段找 F1/F2 稳定锚点变化：候选前窗 [-0.45,-0.22] s 与后窗 [+0.18,+0.42] s 的 F1 中位差 ≥90 Hz（归一 140 Hz）或 F2 中位差 ≥150 Hz（归一 220 Hz），取较强维；F1 事件用口颌开合（按 ΔF1 方向映射），F2 事件用唇宽/眼距 lipw z（按 ΔF2 方向映射，高 F2 展唇=唇宽增大、低 F2 圆唇=唇宽变窄）。基线 [-0.55,-0.30] s，目标后 [+0.18,+0.42] s，预备窗 [-0.28,-0.02] s；同样要求目标后可见变化 ≥0.30 z、预备窗峰值 ≥20% 目标变化，且首次越过 25% 目标变化早于共振峰过渡中点 ≥0.04 s。</td><td>真人快速转元音时会提前做唇形/开口的协同发音准备（例如圆唇元音前的唇宽收窄会跨过前一个音），使转换连贯；如果声学 F1/F2 已经明显换到新元音，画面唇形却只在过渡中点之后才变，提示唇形没有参与运动预计划。该分量只看可见圆/展与开合，不能替代舌位/翘平舌识别。</td><td>共振峰 LPC 估计在强混响、和声、气声、Demucs 分离与低码率下噪声大；微笑/张嘴会同时改变唇宽与口型；口周遮挡、侧脸与滤镜会导致误判；慢歌、长音少转换或 F1/F2 缺少足够变化时自动不启用该分量。</td></tr>
     </tbody></table>
     <p class="extra-note">判定与权重：综合预备不足倾向 = 0.55×音高跃迁准备分 + 0.45×元音转换预动分（仅一类事件可用时权重归一为 1，并乘 0.85 单模态收缩）；每类需 ≥3 次可评估事件才给分，少于 5 次向 50 收缩。单个分项公式：score = 50 + 40×clip((0.55−提前起势率)/0.55, −1..1)，再乘事件数收缩系数 min(1, N/5)。档位：≥64 且至少一个分项 ≥64 →「预备动作不足（弱旁证）」；≥58 →「预备动作偏少（弱疑点）」；≤42 →「预备动作与目标方向匹配」；其余常见。所有事件表都给出目标时刻与对应时间范围，可点击证据切片回放核对目标前是否真的没有预动。本模块不进入概率融合；不会唱歌的真人初学同样可能缺少预备，不能据此单独定性 AI 假唱。</p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 多声源旁证—同时双声重叠 / 无气口极速双音色交替（音频，0–100 多声源倾向，v1.17 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「双人合唱的歌，AI 可能把两个人的声音同时唱出来；正常人做不到同时发出两个人的声音，也做不到两个人的声音在极短间距来回切换还没有气口」：本模块用纯 numpy/scipy/librosa 从 16 kHz 单声道音频中做两项互相独立的声学核查。<b>① 同时双声重叠</b>：同一时刻单人只能发出一条独立基频；扣除主基频前 12 次整数泛音后，如果仍有持续 ≥0.30 s、且与主基频不构成 2–8 倍整数泛音关系的第二组谐波，就提示可能有第二个人声/合成声线同时叠入。<b>② 无气口极速双音色交替</b>：连续浊音内部非浊音间隙 ≤50 ms（基本无可闻换气/停顿），用 MFCC 做确定性 2-means 聚类，若两套音色簇以 0.12–0.60 s 的短段反复交替 ≥3 次，就提示两套音色在极短间隔内无气口切换。<b>边界：真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声效果器、合唱团与背景人声都会正常触发「同时双声重叠」；同度齐唱、八度叠唱、轻和声会漏检；约德尔（真假声快切）、口技/Beatbox、花腔、快速咬字、哭腔/笑腔颤音也可能触发「极速换声」。MFCC 聚类不是说话人识别/声纹鉴定，不能证明是两个人；本模块只作旁证、不改写综合 AI 概率与既有维度得分，必须回放对应切片并核对画面人数、现场与原始分轨。</b></p>
+    <table class="tech-table"><thead><tr><th>分项（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 多声源拼接</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 同时双声重叠（60%）</b></td><td>16 kHz 单声道，STFT n_fft=2048、hop=160（10 ms）；主基频取 70–1000 Hz <b>最低显著谱峰</b>（不用 YIN/自相关，避免 200+300 Hz 五度/八度和声被锁到共同次谐波 100 Hz）。扣除主基频前 12 次整数泛音（掩码带宽 max(2 bins, 0.025×f_h)）后，对 70–1000 Hz 四分之一半音网格 f_k=f_min·2^(k/48) 计算残差谐波和（最多 8 个谐波，权重 0.85^(h−1)，跳过被主基频掩码的谐波）。候选要求 |音程|≥2 半音、排除与主基频成 2–8 倍整数泛音关系（向上容差 0.65 半音、向下 1.25 半音，防气泡音/次谐波误报）、至少 2 个残差谐波 &gt; 残差中位×2.5、残差谐波占比 share≥0.28、显著度 ≥ 主基频显著度×0.20 且 &gt; 残差中位×3。连续段 ≥0.30 s（允许 80 ms 空隙桥接、帧占比 ≥0.45）计一段。</td><td>人类同一时刻只有一副声带，只能产生一条独立基频；若在扣干净主唱泛音后仍持续存在另一条不同音高（非八度/整数泛音）的谐波链，说明同一时刻叠进了第二条独立声线。AI 双人合唱生成、把两个人的声音同时合成/拼接，或把预录和声垫入，都可能出现这种双基频；正常单人独唱不应有持续双声。</td><td>真实双人合唱、重唱、和声伴唱、叠唱/双轨叠录、和声垫音效果器与背景人声会正常触发；同度齐唱、八度叠唱（第二声线恰为主基频 2 倍/4 倍）会被主动排除而漏检；轻到低于残差阈值的和声、混响、伴奏/Demucs 分离伪影、失真与低码率都可能影响读数。<b>不能区分“AI 生成双声”与“真实两个人同时唱”</b>，必须看画面人数与原始分轨。</td></tr>
+      <tr><td><b>② 无气口极速双音色交替（40%）</b></td><td>RMS（1024/160）求活跃帧（&gt;max(−42 dB, 峰值−38 dB) 且谱平坦度 &lt;0.35）；MFCC 13 维（n_fft=512、hop=160、48 mel、fmin 60、fmax=min(7600, sr/2−100)）平滑 7 帧；YIN 基频；连续浊音内部非浊音 ≤4 帧（40 ms）桥接、最少 1.4 s；2.4 s 局部滑窗、0.8 s 步进，逐窗 z-score 后用 SVD 第一主成分 20/80 分位初始化做确定性 2-means（20 次迭代），要求簇距 d≥1.25、簇内离散 ≤0.72；3 帧多数滤波后 RLE，要求单段 0.12–0.60 s、连续 ≥4 个短段（≥3 次切换），且 2.2 s 内最多切换 ≥3 次；重叠候选合并后在合并区间重新聚类细化，要求内部最长非浊音间隙 ≤50 ms。同时给出同音高匹配 MFCC 距离（两簇各有 ≥8 个音高差 ≤1 半音匹配帧时）与两簇中位音高差。</td><td>真人换音色需要切换发声位置/共鸣腔，通常伴随换气、喉位调整或可闻过渡；在几乎无气口（内部非浊音 ≤50 ms）的连续浊音里，两套音色在 0.1–0.6 s 内反复来回切换，更像两套音源被快速拼接/交替触发，或 AI 把双人声线极短间隔无缝切换，而不是单人的自然演唱。</td><td>约德尔/真假声/头声胸声快速交替、口技/Beatbox、花腔、角色音模仿、哭腔/笑腔颤音、强烈颤音与快速咬字都可能造成两个 MFCC 簇而无长气口，从而误报；有换气/清音间隙（&gt;50 ms）的切换本模块不视为“无气口”；同一人前后音色本就多变或音高相差很大时，MFCC 差异不一定是两个人；Demucs 分离、压缩、混响与麦克风染色也会改变 MFCC。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分与档位：两项均未检出 → 38/100「未见双声重叠或极速换声」。同时双声重叠：dual_score = 56 + 38×ev，其中 ev = clip(0.50×min(1, 累计秒/1.0) + 0.20×min(1, 最长段/0.8) + 0.15×min(1, (段数−1)/2) + 0.15×min(1, 最大残差谐波占比/0.35), 0..1)；<b>累计双声 &lt;0.85 s 的短碎片只给弱疑点、分数封顶 63</b>，防和声垫音/混响/分离伪影误判强。极速换声：switch_score = 56 + 38×ev_sw（持续、切换次数、2.2 s 峰值、簇距等合成）；<b>仅检出极速换声时综合分向 50 收缩并封顶 63，不单独判强</b>。两项都检出 → 综合 = 0.60×dual_score + 0.40×switch_score。档位：≥64 且存在双声重叠 →「疑似多声源（双声重叠/极速换声·弱旁证）」；≥58 →「多声源迹象（弱疑点）」；≤42 →「未见双声重叠或极速换声」；其余常见。所有事件给出起止时间、时域切片范围与详细读数（主/次基频、音程、残差谐波占比；切换次数、单段中位 ms、簇距 d、内部最长非浊音间隙），可在证据切片区点击回放核对。画面只提供“是否持续检出主要人脸”的弱参考（无法判断现场人数，不能排除画外和声/双人合唱）。本模块不进入概率融合；阈值是小样本工程设定，仅用合成信号与历史样本做过初步校准，还需要真实双人合唱、约德尔、口技与更多 AI 双声样本系统评估。</p>
   </section>
 
   <div class="section-head"><div><div class="eyebrow">CALIBRATION V1.9</div><h2>歌曲融合校准：为什么有些「明显是 AI」的旧分偏低，现在怎么改</h2><p>不是所有 AI 都低，而是旧歌曲融合存在一个可定位的系统性稀释：<b>弱模型权重过高、混音视角压过强人声证据、整曲模型权重过低</b>。v1.9 用「跨源强一致证据下限」修正，不重新训练模型、不提高普通人样本的分数。</p></div></div>

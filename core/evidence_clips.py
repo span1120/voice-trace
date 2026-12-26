@@ -154,6 +154,7 @@ _SCOPE_LABELS = {
     "affect_congruence": "神态—情绪一致性",
     "oral_state": "口腔状态",
     "preparation": "预备动作—协同发音",
+    "multivoice": "多声源—双声重叠/极速换声",
 }
 
 
@@ -164,7 +165,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
         for key in ("for_ai", "for_real"):
             if isinstance(ex.get(key), list):
                 yield "综合解释", key, ex[key]
-    for key in ("physiology", "articulation", "environment", "prosody"):
+    for key in ("physiology", "articulation", "environment", "prosody", "multivoice"):
         blk = result.get(key)
         if isinstance(blk, dict):
             blk_ex = blk.get("explanations")

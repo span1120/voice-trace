@@ -910,6 +910,38 @@ def _process_after_routing(
             prosody = prosody_unavailable(f"语气/共鸣动力学分析异常：{type(e).__name__}: {e}", content_type=content_type, source=pitch_source)
             model_errors.append(f"语气/共鸣: {type(e).__name__}: {e}")
 
+    # ---------- 4b-3) 多声源旁证（同时双声重叠 + 无气口极速双音色交替，不改概率） ----------
+    emit({"type": "progress", "stage": "pitch", "pct": 95,
+          "label": "多声源旁证：同时双声重叠 · 无气口极速双音色交替"})
+    try:
+        from .multivoice import analyze_multivoice, multivoice_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("multivoice import failed")
+        analyze_multivoice = None
+        multivoice_unavailable = None
+        model_errors.append(f"多声源模块加载失败: {type(e).__name__}: {e}")
+    multivoice = None
+    if analyze_multivoice is not None:
+        face_visible_hint = None
+        try:
+            if isinstance(visual, dict) and visual.get("available"):
+                face_ratio = float((visual.get("faces") or {}).get("ratio") or 0.0)
+                face_visible_hint = bool(face_ratio >= 0.5)
+        except Exception:  # noqa: BLE001
+            face_visible_hint = None
+        try:
+            multivoice = analyze_multivoice(
+                pitch_audio, SR, content_type=content_type, source=pitch_source,
+                face_visible_hint=face_visible_hint,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.exception("multivoice analysis failed")
+            multivoice = multivoice_unavailable(f"多声源分析异常：{type(e).__name__}: {e}")
+            model_errors.append(f"多声源: {type(e).__name__}: {e}")
+    if multivoice and multivoice.get("available"):
+        emit({"type": "progress", "stage": "pitch", "pct": 95,
+              "label": f"多声源旁证：{multivoice.get('label')}（指数 {multivoice.get('score')}/100）"})
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -984,6 +1016,7 @@ def _process_after_routing(
         "articulation": articulation,
         "environment": environment,
         "prosody": prosody,
+        "multivoice": multivoice,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1085,13 +1118,18 @@ def finalize_quick_from_array(
         mic_pros = _pros_fn(audio16k, SR, content_type=content_type, source="mic")
     except Exception:  # noqa: BLE001
         mic_pros = None
+    try:
+        from .multivoice import analyze_multivoice as _mv_fn
+        mic_mv = _mv_fn(audio16k, SR, content_type=content_type, source="mic", face_visible_hint=False)
+    except Exception:  # noqa: BLE001
+        mic_mv = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
-        "prosody": mic_pros,
+        "prosody": mic_pros, "multivoice": mic_mv,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},

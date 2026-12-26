@@ -585,6 +585,31 @@ def build_explanations(
         for item in (pr_exp.get("for_real") or [])[:1]:
             add(for_real, f"语气/共鸣动力学：{item.get('title', '')}", item.get("detail", ""),
                 0.36 * float(item.get("strength", 0.3)))
+    # —— 多声源旁证：同时双声重叠 + 无气口极速双音色交替（仅旁证，不改概率） ——
+    mv = result.get("multivoice")
+    if mv and mv.get("applicable"):
+        mv_exp = mv.get("explanations") or {}
+        for item in (mv_exp.get("for_ai") or [])[:2]:
+            _mul = 0.62 if item.get("key") == "simultaneous_dual_pitch" else 0.54
+            _trs = [tr for tr in (item.get("time_ranges") or []) if isinstance(tr, (list, tuple)) and len(tr) == 2]
+            if len(_trs) > 1:
+                # 多声源事件各自是独立可疑片段：顶层逐片段立案，确保每个片段都能绑定自己的证据切片
+                for _tr in _trs[:4]:
+                    try:
+                        _lab = f"{float(_tr[0]):.2f}–{float(_tr[1]):.2f} s"
+                    except Exception:
+                        _lab = ""
+                    add(for_ai, f"多声源：{item.get('title', '')}" + (f"（可疑片段 {_lab}）" if _lab else ""),
+                        item.get("detail", ""), _mul * float(item.get("strength", 0.3)),
+                        time_ranges=[_tr], source_key="multivoice")
+            else:
+                add(for_ai, f"多声源：{item.get('title', '')}", item.get("detail", ""),
+                    _mul * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="multivoice")
+        for item in (mv_exp.get("for_real") or [])[:1]:
+            add(for_real, f"多声源：{item.get('title', '')}", item.get("detail", ""),
+                0.38 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="multivoice")
     # —— 画面检测：作为跨模态旁证进入总证据栏（不改写音频 AI 概率；纯音频任务无 visual） ——
     vis = result.get("visual")
     if vis and vis.get("available") and vis.get("applicable", True):
@@ -678,6 +703,15 @@ def build_explanations(
                 "不会唱歌的初学者、轻声/假声/闭口音、长音慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成假失配，"
                 "而训练有素的 AI 歌声或精细对口型也可能呈现正常预备；该维度只作旁证，不改 AV 五分量与综合 AI 概率，也不单独定性。"
             )
+    _mv_lim = result.get("multivoice") or {}
+    if _mv_lim.get("applicable"):
+        limitations.append(
+            "多声源旁证（v1.17）检测同时双声重叠（扣除主基频泛音后仍有持续 ≥0.30 s 的非整数倍第二基频）"
+            "与无气口极速双音色交替（内部非浊音 ≤50 ms、0.12–0.60 s 短段、2.2 s 内 ≥3 次 MFCC 双簇切换）；"
+            "真实双人合唱/和声/叠唱/双轨叠录会正常触发双声重叠，同度齐唱与八度叠唱会漏检，"
+            "约德尔、真假声快速交替、口技、花腔、快速咬字与伴奏/分离伪影可能误报极速换声，MFCC 不是说话人识别；"
+            "该维度只作旁证，不改写综合 AI 概率与既有维度得分，请回放对应切片核对画面人数与真实气口。"
+        )
     if content.get("content_type") == "song":
         cc_lim = result.get("consensus_calibration") or {}
         if cc_lim.get("applied"):

@@ -1724,8 +1724,8 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
         )
         for_ai = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in (exp.get("for_ai") or [])[:4])
         cav = "".join(f"<li>{_esc(x)}</li>" for x in (exp.get("caveats") or []))
-        src = blk.get("source") or ""
-        src_tag = "基于分离人声轨" if src == "vocals" else ("基于原始混音" if src == "mix" else "人脸关键点")
+        src = blk.get("source") or (blk.get("metrics") or {}).get("source") or ""
+        src_tag = "基于分离人声轨" if src == "vocals" else ("基于原始混音" if src == "mix" else ("麦克风实时音频" if src == "mic" else "人脸关键点"))
         return (
             f"<h2>{_esc(title)}</h2>"
             f"<div class='card' style='border-left:4px solid {col}'>"
@@ -1748,6 +1748,40 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     affect_html = _aux_block_html("神态—歌声情绪一致性（持续笑意/紧绷 vs 歌声低沉/明亮；控制张口度的笑意—歌声动态同步）", (r.get("av_sync") or {}).get("affect_congruence") or {}, "神态—歌声情绪失配指数")
     oral_html = _aux_block_html("口腔状态—发声开口一致性（洪亮/高亮发声时内唇开口面积、内唇间距、下颌张开度，以及张口时可见内口腔空腔是否跟得上；像素近似，非舌头追踪）", (r.get("av_sync") or {}).get("oral_state") or {}, "口腔开口失配指数")
     prep_html = _aux_block_html("预备动作—协同发音（快速音高跃迁前口颌准备 / 元音转换前唇形预动；不能识别翘平舌或直接追踪舌头，仅旁证不改分）", (r.get("av_sync") or {}).get("preparation") or {}, "预备不足倾向指数")
+    mv_html = _aux_block_html("多声源旁证（同时双声重叠 / 无气口极速双音色交替；真实双人合唱、和声、约德尔、口技可能误报，仅旁证不改分）", r.get("multivoice") or {}, "多声源旁证指数")
+    _mv = r.get("multivoice") or {}
+    if _mv.get("available") and _mv.get("applicable") and (_mv.get("events") or []):
+        _mv_info = (r.get("audio") or {}).get("info") or {}
+        _mv_video = bool(_mv_info.get("is_video") or _mv_info.get("has_video"))
+        _mv_kind = "video" if _mv_video else "audio"
+        _mv_rows = []
+        for _e in (_mv.get("events") or [])[:14]:
+            _dual = _e.get("kind") == "dual_pitch"
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else None
+            if _tr and len(_tr) == 2:
+                _tr_s, _tr_e = float(_tr[0]), float(_tr[1])
+                _clip_href = f"/api/jobs/{job_id}/evidence-clip?kind={_mv_kind}&start={_tr_s:.1f}&end={_tr_e:.1f}"
+                _range_txt = (f"<a href='{_clip_href}' target='_blank' rel='noopener'>切片 {_tr_s:.2f}–{_tr_e:.2f} s</a>")
+            else:
+                _range_txt = "—"
+            if _dual:
+                _read = (f"主基频 {float(_e.get('f1_hz') or 0):.1f} Hz / 第二基频 {float(_e.get('f2_hz') or 0):.1f} Hz · "
+                         f"音程 {float(_e.get('interval_st') or 0):+.1f} 半音 · 残差谐波占比 {float(_e.get('harmonic_share') or 0) * 100:.0f}%")
+                _kind_txt = "同时双声重叠"
+            else:
+                _read = (f"{int(_e.get('switches') or 0)} 次切换（2.2 s 内最多 {int(_e.get('peak_switches') or 0)} 次）· "
+                         f"单段中位 {_e.get('median_run_ms', '—')} ms · 簇距 d={float(_e.get('cluster_distance') or 0):.2f} · "
+                         f"内部最长非浊音间隙 {_e.get('max_internal_gap_ms', '—')} ms")
+                _kind_txt = "无气口极速换声"
+            _mv_rows.append(
+                f"<tr><td>{_kind_txt}</td><td>{float(_e.get('onset') or 0):.2f}–{float(_e.get('end') or 0):.2f} s<br>"
+                f"<small>{_range_txt}</small></td><td>{_esc(_e.get('label') or '')}</td><td>{_esc(_read)}</td></tr>"
+            )
+        mv_html += (
+            "<div class='card'><b>多声源可疑片段（点击切片回放核对，视频任务为带画面与原声的 MP4）</b>"
+            "<table><tr><th>类型</th><th>可疑区间 / 证据切片</th><th>摘要</th><th>关键读数</th></tr>"
+            + "".join(_mv_rows) + "</table></div>"
+        )
     physiology_html = ""
     if ph.get("available") and ph.get("applicable"):
         phs = float(ph.get("score") or 0)
@@ -2042,6 +2076,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {affect_html}
 {oral_html}
 {prep_html}
+{mv_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

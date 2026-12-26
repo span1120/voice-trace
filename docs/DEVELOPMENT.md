@@ -163,10 +163,15 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - 浏览器视频播放：只有 `.mp4/.mov/.m4v/.webm` 且 `video_codec` 为 h264/vp8/vp9/av1 时 `browser_video=True` 用 `<video>`；HEVC 等退回 MP3 试听，避免黑屏无声。每轨最多比较前 4 分钟（上传保存完整原文件，但输入/Demucs 截前 245 s、`compare_takes max_seconds=240`）；单文件检测的 `data/jobs` 历史不受影响。
 - **定位声明**：同曲鉴定不是 AI 概率，也不进入 `/api/jobs` 单文件检测流程；前端不得把它写成「AI 实锤」。`duplicate_file`/`near_duplicate` 只证明同源录音，不能证明是否 AI。
 
+### v1.16 / v1.17 旁证模块维护提醒
+
+- **v1.16 预备动作—协同发音**：`core/preparation.py` 纯 numpy，从 `av_sync.py` 的 15 fps 网格读取 F1/F2/MIDI/db/gap/iaper/jawOpen/lipw；不要声称能识别翘舌/平舌或追踪舌尖，478 点不含舌头。改阈值同步 `tests/test_preparation.py`（9 项）。
+- **v1.17 多声源旁证**：`core/multivoice.py`（纯 numpy/scipy/librosa，`analyze_multivoice` / `multivoice_unavailable`）。① 同时双声重叠必须用**最低显著谱峰**作主基频（不要换回 YIN/自相关，否则五度/八度和声会锁到共同次谐波）；残差谐波网格必须是四分之一半音 `2**(k/48)`（误用 1/4 半音 `2**(k/4)` 会漏检五度/二度）；排除 2–8 倍整数泛音（向上 0.65 / 向下 1.25 半音），累计双声 <`dual_strong_min_seconds`（0.85 s）封顶 63，防短碎片判强；事件统计中位数只对 `is_dual` 帧计算（不要把桥接的零值帧算进去）。② 极速换声仅检出时整体封顶 63，不单独判强；MFCC 聚类不是说话人识别。③ `scoring.py` 顶层多声源 `for_ai` 在事件数 >1 时逐可疑片段立案（每条只带一个 `time_ranges`），这样 `evidence_clips.py` 才能给每个片段生成独立切片；`evidence_clips.py` 的 `_SCOPE_LABELS` 与 `_iter_evidence_lists` 已注册 `multivoice`。④ 改公式/阈值须同步 `tests/test_multivoice.py`（9 项）并重跑 12 个历史样本（11 个应保持 38 natural；`fa2c2f47281e` 为 63 weak 两段局部双声，累计 0.66 s）；**不得把双人合唱、和声、约德尔、口技等正常演唱写成 AI 实锤**，前端与报告必须保留边界说明，且本模块不改综合概率。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.16.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.17.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -177,7 +182,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 66 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12，需 numpy/scipy）
+# 2) 无模型单元测试（CI 运行；当前 75 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_preparation.py 9 + test_multivoice.py 9 + test_evidence_clips.py 10 + test_vision_beauty.py 6 + test_same_song.py 12，需 numpy/scipy/librosa）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke
