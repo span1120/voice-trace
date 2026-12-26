@@ -567,6 +567,18 @@ def build_explanations(
                 add(for_real, f"技巧—口颌状态：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)),
                     time_ranges=item.get("time_ranges"), source_key="technique_state")
+        # 辅音口型—声学失配（齿音/唇音/舌音可见体态出现，但音频无对应辅音声学标记；仅旁证，不改分）
+        cons = av.get("consonant_posture") or {}
+        if cons.get("applicable"):
+            cons_exp = cons.get("explanations") or {}
+            for item in (cons_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"辅音口型—声学：{item.get('title', '')}", item.get("detail", ""),
+                    0.58 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="consonant_posture")
+            for item in (cons_exp.get("for_real") or [])[:1]:
+                add(for_real, f"辅音口型—声学：{item.get('title', '')}", item.get("detail", ""),
+                    0.38 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="consonant_posture")
     # —— 唱—说声学差异（同段里的唱段与说段混响/底噪/音色/响度是否出现多类断层；仅旁证，不改分） ——
     ss = result.get("speech_song")
     if ss and ss.get("applicable"):
@@ -734,6 +746,16 @@ def build_explanations(
                 "② 高音区且响度/明亮度偏高的持续段，口颌打开、皱眉/挤眼/面颊收紧是否比局部基线增加。"
                 "MediaPipe 478 点看不到喉部与声带，喉部主导的颤音、闭口音、假声/弱唱、习惯性面无表情、手持麦遮挡、侧脸、"
                 "15 fps 抽帧、视频压缩与美颜磨皮都会导致漏检；该维度只作旁证，不改 AV 五分量与综合 AI 概率，也不单独定性。"
+            )
+        _cons = av.get("consonant_posture") or {}
+        if _cons.get("applicable"):
+            limitations.append(
+                "齿音/唇音/舌音口型—声学失配旁证（v1.23）检查持续演唱中的短时闭唇（唇音）、展唇窄口/露齿（齿音）"
+                "与中性唇短暂收窄（舌音可见口型代理）附近，音频是否出现能量凹陷、起音峰值、3–8 kHz 高频擦音或非浊音噪声；"
+                "若画面有明确辅音体态而音频完全没有这些辅音声学标记，则记录为失配事件并给出切片。"
+                "MediaPipe 478 点不含舌头关键点，不能识别翘舌/平舌或看见舌尖，舌音只是可见口型代理，也不是唇语或语音识别；"
+                "15 fps 抽帧、遮挡、侧脸、美颜磨皮、Demucs 分离、降噪/去齿音、压缩、混响、展唇元音/微笑、抿唇、刻意对口型表演"
+                "与无声默唱都可能造成漏检或误报；该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率，也不单独定性。"
             )
     _ss_lim = result.get("speech_song") or {}
     if _ss_lim.get("applicable"):

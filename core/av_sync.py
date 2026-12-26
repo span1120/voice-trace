@@ -34,6 +34,7 @@ from .affect import analyze_affect_congruence
 from .oral_state import analyze_oral_state, oral_unavailable
 from .preparation import analyze_preparation, preparation_unavailable
 from .technique_state import analyze_technique_state, technique_unavailable
+from .consonant_posture import analyze_consonant_posture, consonant_posture_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -483,6 +484,14 @@ def _extract_audio_features(audio: np.ndarray, sr: int, max_s: float) -> dict[st
     cent = librosa.feature.spectral_centroid(S=S, sr=sr)[0]
     flat = librosa.feature.spectral_flatness(S=S)[0]
     onset = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    # v1.23 辅音声学标记：3–8 kHz（16 kHz 采样下上限 8 kHz）高频能量占比，擦音/塞擦音时显著抬升
+    _freqs = librosa.fft_frequencies(sr=sr, n_fft=1024)
+    _P = S * S
+    _band = _P[_freqs >= 80.0].sum(axis=0) + 1e-12
+    _hf_mask = _freqs >= 3000.0
+    hf_ratio = _P[_hf_mask].sum(axis=0) / _band
+    _lo_mask = (_freqs >= 80.0) & (_freqs < 1200.0)
+    low_ratio = _P[_lo_mask].sum(axis=0) / _band
     f1, f2 = _lpc_formants(y, sr=sr, hop=hop)
     try:
         f0, pd, tracker = _track_f0(y, sr)
@@ -491,11 +500,14 @@ def _extract_audio_features(audio: np.ndarray, sr: int, max_s: float) -> dict[st
         f0 = np.full(len(db), np.nan)
         pd = np.zeros(len(db))
         tracker = "unavailable"
-    n = min(len(db), len(cent), len(flat), len(onset), len(f1), len(f2), len(f0), len(pd))
+    n = min(len(db), len(cent), len(flat), len(onset), len(hf_ratio), len(low_ratio),
+            len(f1), len(f2), len(f0), len(pd))
     db = db[:n].astype(float)
     cent = cent[:n].astype(float)
     flat = flat[:n].astype(float)
     onset = onset[:n].astype(float)
+    hf_ratio = hf_ratio[:n].astype(float)
+    low_ratio = low_ratio[:n].astype(float)
     f1 = np.asarray(f1[:n], dtype=float)
     f2 = np.asarray(f2[:n], dtype=float)
     f0 = np.asarray(f0[:n], dtype=float)
@@ -538,6 +550,7 @@ def _extract_audio_features(audio: np.ndarray, sr: int, max_s: float) -> dict[st
             i += 1
     return {
         "t": t, "db": db, "cent": cent, "flat": flat, "onset": onset,
+        "hf_ratio": hf_ratio, "low_ratio": low_ratio,
         "f1": f1, "f2": f2, "midi": midi, "voiced": voiced, "pd": pd,
         "noise_floor_db": round(nf, 1), "f0_tracker": tracker,
         "breath_events": breaths,
@@ -1417,6 +1430,8 @@ def analyze_av_sync(
     # v1.21 技巧—口颌状态：高音吃力相关的挤眼/面颊收紧 blendshape
     bs_eye_squint_v = vseries("bs_eye_squint", 0.15)
     bs_cheek_v = vseries("bs_cheek", 0.15)
+    # v1.23 辅音口型—声学失配：圆唇 blendshape 用于排除圆唇元音（u/o）造成的收窄
+    bs_pucker_v = vseries("bs_pucker", 0.08)
 
     has_mouth = np.isfinite(gap_v) & np.isfinite(marea_v) & np.isfinite(mar_v)
     mouth_open = np.where(has_mouth, _z(_fill_nan(gap_v)) + _z(_fill_nan(marea_v)) + _z(_fill_nan(mar_v)), np.nan)
@@ -1807,6 +1822,34 @@ def analyze_av_sync(
             "hint": "强颤音段口唇/下颌是否同频微抖、高音用力段口颌/面部是否更吃力；MediaPipe 看不到喉部，仅以口唇/下颌代理，15 fps/闭口音/假声易漏检，仅旁证不改分",
         })
 
+    # v1.23 辅音口型—声学失配：齿音/唇音/舌音发声体态出现，但同期音频没有对应辅音声学标记
+    try:
+        consonant_posture = analyze_consonant_posture(
+            t_grid, fps,
+            gap_v, lipw_v, jawopen_v, bs_pucker_v, tissue_v, cavity_v,
+            A["t"], A["db"], A["voiced"], A["flat"], A["cent"], A["onset"], A["hf_ratio"],
+            noise_floor_db=A["noise_floor_db"], audio_source=audio_src,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV consonant posture analysis failed")
+        consonant_posture = consonant_posture_unavailable(f"辅音口型—声学失配分析异常：{type(e).__name__}: {e}")
+    if consonant_posture.get("available") and consonant_posture.get("applicable"):
+        metrics["consonant_posture"] = consonant_posture.get("metrics")
+        _cpm = consonant_posture.get("metrics") or {}
+        metrics_cards.append({
+            "label": "辅音口型—声学失配",
+            "value": (
+                f"失配 {_cpm.get('mismatch_total', 0)}/{_cpm.get('assessable_total', 0)} 次"
+                f"（{_cpm.get('labial_mismatched', 0)} 唇 / {_cpm.get('dental_mismatched', 0)} 齿 / "
+                f"{_cpm.get('lingual_mismatched', 0)} 舌代理，{float(_cpm.get('mismatch_seconds') or 0):.2f} s）"
+                f" · 指数 {consonant_posture['score']:.0f}/100"
+            ),
+            "hint": (
+                "持续演唱中画面出现闭唇/展唇窄口/中性唇短暂收窄，同期音频却缺能量凹陷、起音、高频擦音或非浊音噪声；"
+                "478 点看不到舌头，舌音仅为可见口型代理，15 fps/遮挡/滤镜/去齿音易漏检，仅旁证不改分"
+            ),
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1836,6 +1879,7 @@ def analyze_av_sync(
         "oral_state": oral_state,
         "preparation": preparation,
         "technique_state": technique_state,
+        "consonant_posture": consonant_posture,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

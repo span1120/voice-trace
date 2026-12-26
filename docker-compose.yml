@@ -6,7 +6,7 @@ services:
       context: .
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-    image: voicetrace:v1.22.0
+    image: voicetrace:v1.23.0
     restart: unless-stopped
     shm_size: "8gb"
     deploy:

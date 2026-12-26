@@ -194,6 +194,7 @@ _SCOPE_LABELS = {
     "preparation": "预备动作—协同发音",
     "multivoice": "多声源—双声重叠/极速换声",
     "technique_state": "技巧—口颌状态",
+    "consonant_posture": "辅音口型—声学失配",
     "speech_song": "唱—说声学差异",
 }
 
@@ -221,6 +222,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
             ("affect_congruence", av.get("affect_congruence")), ("oral_state", av.get("oral_state")),
             ("preparation", av.get("preparation")),
             ("technique_state", av.get("technique_state")),
+            ("consonant_posture", av.get("consonant_posture")),
         ):
             if not isinstance(sub, dict):
                 continue

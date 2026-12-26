@@ -2130,6 +2130,35 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     prep_html = _aux_block_html("预备动作—协同发音（快速音高跃迁前口颌准备 / 元音转换前唇形预动；不能识别翘平舌或直接追踪舌头，仅旁证不改分）", (r.get("av_sync") or {}).get("preparation") or {}, "预备不足倾向指数")
     mv_html = _aux_block_html("多声源旁证（同时双声重叠 / 无气口极速双音色交替；真实双人合唱、和声、约德尔、口技可能误报，仅旁证不改分）", r.get("multivoice") or {}, "多声源旁证指数")
     tech_html = _aux_block_html("技巧—口颌状态（强颤音时口唇/下颌可见微抖；高音用力时口颌打开/面部吃力；看不到喉部与声带，仅旁证不改分）", (r.get("av_sync") or {}).get("technique_state") or {}, "技巧—口颌失配指数")
+    cons_html = _aux_block_html("齿音/唇音/舌音口型—声学失配（持续演唱中短时闭唇/展唇窄口/中性唇收窄，同期音频缺少能量凹陷、起音、高频擦音或非浊音标记；478 点看不到舌头，舌音仅为可见口型代理，仅旁证不改分）", (r.get("av_sync") or {}).get("consonant_posture") or {}, "辅音口型—声学失配指数")
+    _cs = (r.get("av_sync") or {}).get("consonant_posture") or {}
+    if _cs.get("available") and _cs.get("applicable") and (_cs.get("events") or []):
+        _cs_rows = []
+        for _e in (_cs.get("events") or [])[:16]:
+            _a, _b = float(_e.get("start") or 0), float(_e.get("end") or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind=video&start={_a:.1f}&end={_b:.1f}"
+            _vis = (f"{_e.get('visual_cue', '')} · 内唇间距 {_e.get('gap_min', '—')}（上下文 {_e.get('gap_context_median', '—')}）"
+                    f" · 唇宽 z {_e.get('lipw_z_peak', '—')}（Δ{_e.get('lipw_delta', '—')}）")
+            if _e.get("tissue_ratio_mean") is not None:
+                _vis += f" · 组织 {float(_e.get('tissue_ratio_mean') or 0) * 100:.0f}% / 暗腔 {float(_e.get('cavity_ratio_mean') or 0) * 100:.0f}%"
+            if _e.get("mismatch"):
+                _aud = (f"能量凹陷 {_e.get('audio_db_dip', '—')} dB · 起音 z {_e.get('audio_onset_peak_z', '—')}"
+                        f" · 高频占比 {float(_e.get('audio_hf_ratio_max') or 0) * 100:.1f}%（基线 {float(_e.get('audio_hf_ratio_base') or 0) * 100:.1f}%）"
+                        f" · 非浊音 {float(_e.get('audio_unvoiced_frac') or 0) * 100:.0f}% · 平坦度Δ {_e.get('audio_flat_jump', '—')}")
+                _tag = "失配"
+            else:
+                _aud = "检出：" + ("、".join(_e.get("acoustic_markers") or []) or "—")
+                _tag = "匹配"
+            _cs_rows.append(
+                f"<tr><td><b>{_esc(_e.get('category_label') or '')} · {_tag}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s（{float(_e.get('duration') or 0):.2f} s）<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>{_esc(_vis)}</td><td>{_esc(_aud)}</td></tr>"
+            )
+        cons_html += (
+            "<div class='card'><b>辅音口型—声学事件表（失配优先；点击切片可同时核对口型与声音）</b>"
+            "<table><tr><th>类型 / 判定</th><th>时间范围 / 证据切片</th><th>画面口型体态读数</th><th>同期音频辅音标记</th></tr>"
+            + "".join(_cs_rows) + "</table></div>"
+        )
     ss_html = _aux_block_html("唱—说声学差异（同段里的候选唱段 vs 说段：混响尾音/底噪、MFCC 音色分布与谱质心、响度；自动分段非语音识别，仅旁证不改分）", r.get("speech_song") or {}, "唱—说声学断层指数")
     _mv = r.get("multivoice") or {}
     if _mv.get("available") and _mv.get("applicable") and (_mv.get("events") or []):
@@ -2459,6 +2488,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {oral_html}
 {prep_html}
 {tech_html}
+{cons_html}
 {mv_html}
 {ss_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
