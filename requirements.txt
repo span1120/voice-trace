@@ -3,7 +3,7 @@
 # 手动重建环境：python -m venv .venv && .venv\Scripts\pip install -r requirements.txt
 # 注意：torch 需要与本机 CUDA 匹配，此处按本机实测版本记录（CUDA 12.8）。
 
-torch==2.9.1
+torch==2.16.0
 torchvision==0.24.1
 torchaudio==2.9.1
 numpy==2.3.5
