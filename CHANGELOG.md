@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.16.0] — 2026-12-26
+
+### 新增
+
+- **预备动作—协同发音（`core/preparation.py` → `av_sync.preparation`，仅可见人脸视频，独立旁证，不改概率）**：回应用户「有些动作神态或发音状态是给后面的音高做准备的；如翘舌转平舌不可能瞬切，真人会提前做舌位/口型预备，不会唱的人常缺少这种预备」。复用 `av_sync.py` 现有 15 fps 网格与 F1/F2/MIDI/db/gap/iaper/jawOpen/lipw，不新增模型/权重。有效帧 = 浊音 + 口颌特征有限 + 响度高于噪底 6 dB 且 > −36 dB，至少 `max(30, 2.5×fps)` 帧。可见口颌开合 `mouth = z(gap)+z(iaper)+[z(jawOpen) 若在有效帧 ≥55% 可用]`，唇宽 `lip_spread = z(lipw)`。每个候选要求目标后可见变化 ≥0.30 z 才评估，避免对几乎不动的口型硬判。
+- **音高跃迁前口颌预备（55%）**：MIDI 3 帧平滑；比较 `[t-0.45,t-0.12]` s 与 `[t+0.12,t+0.36]` s 中位差 ≥2.0 半音、起音后 0.06–0.36 s 保持 ≥55% 幅度、0.55 s 非极大值抑制；视觉基线 `[t_on-0.62,t_on-0.40]` s、目标后 `[t_on+0.08,t_on+0.36]` s、预备窗 `[t_on-0.38,t_on-0.02]` s；预备窗峰值达到目标增益 ≥20% 且首次越过 25% 目标变化早于声学目标 0.04–0.40 s → `passed`，`lead_ms=(t_on−t_cross)×1000`。
+- **元音/音色转换前唇形预动（45%）**：F1/F2 有效帧 ≥45% active；比较 `[tc-0.45,tc-0.22]` s 与 `[tc+0.18,tc+0.42]` s 中位差，F1 ≥90 Hz（归一 140 Hz）或 F2 ≥150 Hz（归一 220 Hz，需 lipw 可用），按较大标准化变化取主维并 0.55 s NMS；F1 映射 `mouth×sign(dF1)`，F2 映射 `lip_spread×sign(dF2)`；视觉基线 `[tc-0.55,tc-0.30]` s、目标后 `[tc+0.18,tc+0.42]` s、预备窗 `[tc-0.28,tc-0.02]` s；预备窗峰值 ≥20% 目标增益且首次越过 25% 早于 `tc` 0.04–0.30 s 判提前。
+- **计分、档位与输出**：每类 ≥3 次可评估事件才出分；单类 `raw = 50 + 40×clip((0.55−pass_rate)/0.55,−1,1)`，`conf = min(1,N/5)`，`score = 50+(raw−50)×conf`；两类可用时 `0.55×音高 + 0.45×元音`，仅一类时权重归一为 1 并乘 0.85 单模态收缩。判定：`score≥64` 且至少一项 ≥64 → `suspicious`「预备动作不足（弱旁证）」；`≥58` → `weak`「预备动作偏少（弱疑点）」；`≤42` → `natural`「预备动作与目标方向匹配」；其余 `normal`「预备动作处于常见范围」。输出 `available/applicable/verdict/label/tone/headline/summary/score/components/metrics/metrics_cards/events/time_ranges/explanations{for_ai,for_real,caveats}`；4 张 metrics card：音高跃迁前口颌预备、元音/音色转换前唇形预动、目标特异性预备率、未预备事件；事件 `time_range` 进入证据切片，可回放目标前 0.2–0.4 s 至目标后核对。
+- **接入**：`core/av_sync.py` 在口腔状态之后调用并异常回退 `unavailable`，`metrics["preparation"]` 写指标，`metrics_cards` 增加「预备动作—协同发音」摘要卡，返回新增 `preparation` 字段；`core/scoring.py` 把 `for_ai` 前 2 条按 0.60×强度、`for_real` 前 1 条按 0.40×强度加入顶层证据与局限；`core/evidence_clips.py` 增加 `preparation` 范围（`_SCOPE_LABELS`/`_iter_evidence_lists`）自动绑定切片；`anticipation` 旧分量说明指向 v1.16 目标特异性预备。**不进入 AV 五分量、声画置信度与综合概率**。
+- **前端与报告**：结果页 AV 区新增「预备动作—协同发音」面板（指数 chip、说明、分项进度条、4 张指标卡、事件表：声学目标/目标时刻与切片/预备判定/目标后可见变化 z/目标前完成幅度/首次越线提前量、for_ai/for_real 与专项局限），顶部 chips 与复制结论/打印报告新增本项；技术原理页新增 v1.16 说明与公式/失灵条件表；科普页新增第 13 条视觉线索「看 · 预备」并更新引导为 7 条视觉线索；首页概览步骤 06 补「预备动作」。
+- **测试与实测回归（仅工程验证，不是准确率声明）**：新增 `tests/test_preparation.py` 9 项（自然音高预备、缺失音高预备触发可疑、自然元音预备、缺失元音预备、F2 唇宽路径、无 jaw 回退、平坦信号 unavailable、无人脸 unavailable、结构/权重/JSON 可序列化）；全套 **66 项**通过，`node --check static/app.js` 通过。4 个历史有脸视频样本完整 AV 实测：`42e8930fc1b0` 40.1「匹配」提前起势 3/4（仅元音启用，单模态收缩）；`ead213891697`（db66）39.9「匹配」5/7；`ec8767104a2b` 53.1「常见」3/6（元音中位提前 266 ms）；`9d690fd5764a` 53.1「常见」3/6；均未达弱疑点，AV 五分量与综合概率不受影响。本地 8765 服务完整流水线（含 Demucs 分离与画面检测）重跑 `42e8930fc1b0`：`preparation=40.5`「与目标方向匹配」（音高 1/3、元音 5/5），综合 P(AI) 75.4%、AV 36.4，8 条事件表、证据切片、前端面板、复制结论/打印报告与科普/技术页均验证通过且无控制台错误。
+- **边界**：MediaPipe 478 点不含舌头关键点，**不能识别翘舌/平舌或直接追踪舌尖**，只用可见口颌开合/唇宽 + F1/F2/音高作代理；不会唱歌的真人初学、紧张、轻声/假声/头声、闭口音、慢歌长音、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都会造成缺失或误判；AI 歌声/高拟真对口型也可能学会协同发音，有预备不能反证真人；分数低不能证明口型一定自然，分数高不能单独定性 AI 假唱。
+- **版本与文档**：版本号同步到 `1.16.0`（`core/config.py`、`CITATION.cff`、`docker-compose.yml`、`MODELS.md`、`static/index.html` 静态资源 query）；同步更新 `README.md`/`README_EN.md`/`RELEASE_NOTES.md`/`ROADMAP.md`/`TECHNICAL_REPORT.md` §5.19 与已知局限 12/`docs/DEVELOPMENT.md`/`配置清单.md`/`开源与发布指南.md`/`快速上手.txt`。单文件检测模型权重、综合概率融合公式与其他维度阈值不变。
+
 ## [1.15.0] — 2026-12-26
 
 ### 新增

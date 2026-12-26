@@ -543,6 +543,18 @@ def build_explanations(
                 add(for_real, f"口腔状态：{item.get('title', '')}", item.get("detail", ""),
                     0.42 * float(item.get("strength", 0.3)),
                     time_ranges=item.get("time_ranges"), source_key="oral_state")
+        # 预备动作—协同发音（快速音高跃迁/元音转换前口颌/唇形是否提前进入目标方向；仅旁证，不改分）
+        prep = av.get("preparation") or {}
+        if prep.get("applicable"):
+            prep_exp = prep.get("explanations") or {}
+            for item in (prep_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"预备动作—协同发音：{item.get('title', '')}", item.get("detail", ""),
+                    0.60 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="preparation")
+            for item in (prep_exp.get("for_real") or [])[:1]:
+                add(for_real, f"预备动作—协同发音：{item.get('title', '')}", item.get("detail", ""),
+                    0.40 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="preparation")
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -656,6 +668,15 @@ def build_explanations(
                 "MediaPipe 478 点不含舌头关键点，像素亮度只能读取前侧可见区域，不能直接看见舌根或做构音诊断；"
                 "手持麦/手部遮挡、牙齿、红唇、美颜滤镜/磨皮、暗光/过曝、侧脸、闭嘴闭口音、轻声/假声/头声、哼鸣、快速咬字、镜头切换、"
                 "伴奏/和声串入与 15 fps 抽帧都可能造成假失配或漏检；该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率。"
+            )
+        _prep = av.get("preparation") or {}
+        if _prep.get("applicable"):
+            limitations.append(
+                "预备动作—协同发音旁证（v1.16）检查快速音高跃迁或元音/音色转换前，口颌开合与唇宽是否提前朝目标方向起势；"
+                "原理是真人演唱通过协同发音/运动预计划提前 40–350 ms 重设构音器官。但 MediaPipe 478 点不含舌头关键点，"
+                "无法识别翘舌音（zh/ch/sh）与平舌音（z/c/s）或直接追踪舌尖，只能用可见内唇/唇宽与 F1/F2/音高作代理；"
+                "不会唱歌的初学者、轻声/假声/闭口音、长音慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成假失配，"
+                "而训练有素的 AI 歌声或精细对口型也可能呈现正常预备；该维度只作旁证，不改 AV 五分量与综合 AI 概率，也不单独定性。"
             )
     if content.get("content_type") == "song":
         cc_lim = result.get("consensus_calibration") or {}

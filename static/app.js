@@ -334,7 +334,7 @@ function renderHome() {
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
       ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型'],
-      ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上，以及张口时可见内口腔空腔是否被舌体/牙齿填满'],
+      ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态 + 预备动作', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上，以及张口时可见内口腔空腔是否被舌体/牙齿填满；v1.16 检查快速音高跃迁/元音转换前口颌与唇形是否提前为后面的音做准备（协同发音）'],
       ['07', '每条证据可追溯切片（自动归纳共享切片）', '每条证据绑定 1–15 s 原视频/原音频切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3）；起止各相差 ≤0.35 s 的相同/近似切片归为同一组，每组只保留一份播放器，证据下方仍标明组号与共用条数'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
@@ -1582,6 +1582,39 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 口腔状态—发声开口一致性的局限</h3><ul>${(os.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const prepBlock = (() => {
+    const pp = av.preparation || {};
+    if (!(pp.available && pp.applicable)) return '';
+    const ppTone = pp.verdict === 'suspicious' || pp.verdict === 'weak' ? 'ai' : (pp.verdict === 'natural' ? 'real' : 'neutral');
+    const ppComponentsHtml = (pp.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 预备不足倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const ppMetricsHtml = (pp.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const ppEvents = (pp.events || []).slice(0, 12);
+    const ppRows = ppEvents.map((e) => {
+      const isPitch = e.kind === 'pitch_leap';
+      const kindTxt = isPitch
+        ? `音高跃迁 +${Number(e.pitch_delta_st || 0).toFixed(1)} 半音`
+        : (e.formant === 'F1' ? `元音开口 F1 ${Number(e.formant_delta_hz || 0) >= 0 ? '+' : ''}${Number(e.formant_delta_hz || 0).toFixed(0)} Hz` : `圆唇/展唇 F2 ${Number(e.formant_delta_hz || 0) >= 0 ? '+' : ''}${Number(e.formant_delta_hz || 0).toFixed(0)} Hz`);
+      const range = Array.isArray(e.time_range) && e.time_range.length === 2 ? `${Number(e.time_range[0]).toFixed(2)}–${Number(e.time_range[1]).toFixed(2)} s` : '—';
+      const lead = e.lead_ms == null ? '未在目标前越线' : `${Number(e.lead_ms)} ms`;
+      const ratio = e.prep_ratio == null ? '—' : `${(Number(e.prep_ratio) * 100).toFixed(0)}%`;
+      const gain = e.target_gain_z == null ? '—' : `${Number(e.target_gain_z) >= 0 ? '+' : ''}${Number(e.target_gain_z).toFixed(2)}`;
+      return `<tr><td>${esc(kindTxt)}</td><td>${Number(e.onset || 0).toFixed(2)} s<br><small>切片 ${range}</small></td><td><span class="chip ${e.passed ? 'real' : 'ai_soft'}" style="padding:1px 6px;font-size:10.5px">${e.passed ? '已提前起势' : '未提前'}</span></td><td>${gain}</td><td>${ratio}</td><td>${lead}</td></tr>`;
+    }).join('');
+    const ppForReal = (pp.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 预备动作—协同发音：快速音高/元音转换前，口颌与唇形是否提前准备 <span class="chip ${ppTone}" style="margin-left:8px">${esc(pp.label || '')} · ${Number(pp.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(pp.headline || '')}。v1.16 按「为后面的音做准备」设计：真人唱高音或转元音时，运动系统会提前几十到几百毫秒把下颌/口型打开、把唇形调成下一个元音需要的圆/展形状（协同发音）；如果声音里已经有明确的音高跃升或 F1/F2 元音转换，画面里却要等目标音响起来之后口型才跟上，就提示口型可能只是「跟着当前声音/节拍反应」，与音轨不是同一套发声计划。只作旁证、不改 AV 五分量与综合分；MediaPipe 478 点不含舌头关键点，<b>不能识别翘舌音/平舌音或直接看见舌尖</b>，只能看可见口颌开合与唇宽；不会唱歌的真人初学、轻声/假声/闭口音与遮挡也可能缺少预备，须回放切片人工核对。</p>
+      <div class="pv-components">${ppComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${ppMetricsHtml}</section>
+      ${ppRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>声学目标事件</th><th>声学目标时刻 / 对应切片</th><th>预备判定</th><th>目标后可见变化 z</th><th>目标前完成幅度</th><th>首次越线提前量</th></tr></thead><tbody>${ppRows}</tbody></table></div><p class="extra-note">「提前起势」= 目标前已完成至少 20% 的可见目标变化幅度，且首次越过 25% 目标变化的时间早于声学目标 ≥1 帧（15 fps 约 67 ms）。表中只列目标后可见动作足够明显的可评估事件；完整时间范围与对应证据切片见下方分项证据。</p>` : ''}
+      ${reasonList((pp.explanations?.for_ai || []).slice(0, 3), '未检出足够持续的目标特异性预备不足；这不等于证明口型一定由声音自然驱动。')}
+      ${ppForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${ppForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 预备动作—协同发音的局限</h3><ul>${(pp.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -1605,6 +1638,7 @@ function renderResult(r) {
     ${prosodyExprBlock}
     ${affectBlock}
     ${oralBlock}
+    ${prepBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -1636,6 +1670,7 @@ function renderResult(r) {
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
+  if (av.preparation?.available && av.preparation?.applicable) chips.push(`<span class="chip ${av.preparation.verdict === 'suspicious' || av.preparation.verdict === 'weak' ? 'ai' : (av.preparation.verdict === 'natural' ? 'real' : 'neutral')}">预备动作 ${Number(av.preparation.score || 0).toFixed(0)} / 100 · ${esc(av.preparation.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
@@ -1886,6 +1921,8 @@ function initResultInteractions(r, ctx) {
       if (edC.available && edC.applicable) extra.push(`表情微动态指数：${Number(edC.score || 0).toFixed(0)} / 100（${edC.label || ''}；眨眼/上半脸参与/上下半脸协同，仅旁证，不改分）`);
       const oralC = av.oral_state || {};
       if (oralC.available && oralC.applicable) extra.push(`口腔状态—发声开口指数：${Number(oralC.score || 0).toFixed(0)} / 100（${oralC.label || ''}；洪亮/高亮发声时口腔是否打开，仅旁证，不改分）`);
+      const prepC = av.preparation || {};
+      if (prepC.available && prepC.applicable) extra.push(`预备动作—协同发音指数：${Number(prepC.score || 0).toFixed(0)} / 100（${prepC.label || ''}；快速音高跃迁/元音转换前口颌与唇形是否提前准备，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
@@ -2078,6 +2115,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', '软件看不到舌根后部，只能在内唇轮廓内用像素亮度估计“可见暗腔 vs 亮色组织填充”，不能直接追踪舌头或诊断构音。手持麦/手指遮挡下唇与下巴、牙齿、红唇、食物、美颜滤镜/磨皮、暗光或过曝、侧脸低头、闭口音（m/b/p）、假声/头声、哼鸣、快速咬字，以及训练有素的歌手嘴巴张得小，都可能造成假失配或漏检。不要只凭“嘴小”或“没看到暗腔”认定 AI，要回放切片确认遮挡、灯光与是否持续。', 'caution'],
     ],
     link: '口腔状态—发声开口一致性（洪亮/明亮/高音需求帧 vs 内唇开口、张口时可见内口腔空腔；像素近似非舌头追踪，仅旁证不改分）',
+  },
+  {
+    num: '13', kind: 'eye', tag: '看 · 预备',
+    title: '高音或快字到来前，嘴和唇形有没有提前“做预备”',
+    lead: '声音到了才临时张口/变唇形；而真人往往在目标音前几十到几百毫秒就开始准备。',
+    rows: [
+      ['看什么', '盯住一个突然升高的高音、忽然变响的长音，或一个字快速转到下一个元音/字（如「不」转「啊」、「乌」转「衣」）前的 0.3–0.5 秒：下颌和口型是否在高音/新字出声前就已开始打开，唇形是否提前向圆唇/展唇变化；再看整个句子有没有连续的形变过渡，而不是每个字像开关一样等声音到了才切一下。'],
+      ['为什么', '真人连续演唱时，构音器官不会等声音到了才动，而会为后面的音提前准备（协同发音/运动预计划）：比如从翘舌音突然转平舌音，舌尖和舌位不可能在零时间内瞬切，必须提前过渡；高音前也要先打开下颌、调整口腔和气息。若画面口型总在声音目标之后才跟上，可能只是照着当前声音/节拍做反应，而不是与音轨来自同一套发声计划。'],
+      ['当场试', '用 0.25–0.5 倍速看两处：① 一个明显的高音或强音前 0.5 秒，嘴是不是先动、声音后到；② 一个圆唇音（「乌」「喔」）紧跟展唇音（「衣」「哎」）时，嘴唇圆/展是不是在换字过程中渐渐变过去。再用手遮住声音只看嘴，确认不是被表情或节拍动作干扰。'],
+      ['别误判', '镜头主要能看见嘴唇和下颌，翘舌/平舌、舌位和舌尖大多被嘴唇/牙齿挡住，普通人不能只凭嘴型断定「舌位没准备」。不会唱歌的初学者、紧张、轻声/假声/头声、闭口哼鸣、长音慢歌本来就可能不做明显预备；平台转码、蓝牙或直播链路也会让全部口型整体滞后 0.05–0.3 秒。只有当不同高音/不同字都反复出现「声音目标明确、口型却只在之后反应」，才值得配合软件检测重点复核。', 'caution'],
+    ],
+    link: '预备动作—协同发音（音高跃迁前口颌准备 / 元音转换前唇形预动；不能识别翘平舌或直接追踪舌头，仅旁证不改分）',
   },
 ];
 
@@ -2283,7 +2332,7 @@ function renderGuide() {
     <div class="guide-hero-copy">
       <div class="eyebrow">HUMAN FIELD GUIDE · 人人能懂的听看辨别</div>
       <h1>先别急着信模型：<br><span>用耳朵听破绽，用眼睛看破绽</span></h1>
-      <p>AI 假唱很少只露出一个马脚。更可靠的做法是：<b>先静音看一遍，再闭眼听一遍，最后把时间点对在一起</b>。下面把声乐、录音与口型研究的常识，整理成 6 条听觉线索、6 条视觉线索和一套 8 分钟实验——它不能替代检测报告，但能告诉你“哪里值得查”。</p>
+      <p>AI 假唱很少只露出一个马脚。更可靠的做法是：<b>先静音看一遍，再闭眼听一遍，最后把时间点对在一起</b>。下面把声乐、录音与口型研究的常识，整理成 6 条听觉线索、7 条视觉线索和一套 8 分钟实验——它不能替代检测报告，但能告诉你“哪里值得查”。</p>
       <div class="guide-hero-actions">
         <button class="btn btn-primary btn-lg" type="button" data-guide-target="guide-ear">${icon('headphone', 16)} 先学用耳朵听</button>
         <button class="btn btn-ghost btn-lg" type="button" data-guide-target="guide-eye">${icon('visual', 16)} 再学用眼睛看</button>
@@ -2694,6 +2743,16 @@ function renderTech() {
       <p class="extra-note">档位：≥62 明显不匹配 · 56–61 弱疑点 · ≤44 与发声需求较匹配 · 其余常见。启用可见空腔时综合分 = 0.35×开口响应 + 0.20×耦合 + 0.45×可见空腔；回退几何版 = 0.60×开口响应 + 0.40×耦合（并与几何分取较高者，避免遮挡闭口样本被稀释）。v1.13 本机实测：191a7ef36b30（嘴张大但内唇区被牙齿/舌体填满）高需求张口帧 61 个中 55 帧（占全部高需求帧 84.6%，约 3.67 s）同时暗腔 &lt;15% 且组织 ≥55%，张口帧暗腔中位 8%、组织填充中位 85% → 第三分量 90.0，综合 0.35×38.0 + 0.20×44.0 + 0.45×90.0 = <b>62.6「张口但内口腔可见空腔不足」</b>，进入顶层证据并附 6 段可回放切片。历史样本回归：0b740 高需求张口帧暗腔中位 52.8%、组织填充 33.5%、空腔不足 0% → 40.4「较匹配」；2146 张口帧暗腔中位 30.2%、空腔不足 1.8% → 38.0「较匹配」；fa2c 小脸且张口帧空腔不足 16.5%，空腔分量 54.0 未达 56 门槛 → 继续用旧几何权重得 54.8「常见」，不误报；737b 高需求明显张口帧 0 个（嘴几乎不张）→ 57.2「弱疑点」，与 v1.12 一致。阈值仍属小样本工程校准，高分需回放切片排除遮挡、牙齿与滤镜，低分不能证明真人。</p>
     </section>
   </div>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('visual', 19)} 预备动作—协同发音（视频，仅可见人脸，0–100 预备不足倾向，v1.16 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「有些动作神态或发音状态是给后面的音高做准备的」：真人唱高音或快速转元音时，运动系统会通过<b>协同发音/运动预计划</b>提前几十到几百毫秒重设口颌与唇形（例如唱更高的音前下颌/口型先打开，圆唇元音前唇宽先收窄，开口元音前口型先张开）；如果声学目标很明确，画面却只在目标音响起来后才跟上，提示口型可能只是对当前声音/节拍做反应，而不是与音轨来自同一套发声计划。<b>边界：MediaPipe 478 点不含舌头关键点，本模块不能识别翘舌音（zh/ch/sh）与平舌音（z/c/s）或直接追踪舌尖，只能用可见口颌开合与唇宽 + F1/F2/音高作代理；不会唱歌的真人初学、轻声/假声/闭口音、长音慢歌、遮挡、侧脸、美颜滤镜、15 fps 抽帧与整体音画偏移都可能造成假失配，训练有素的 AI 歌声或精细对口型也可能呈现正常预备。</b>只作旁证、不改 AV 五分量与综合概率。</p>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 口型不同源</th><th>什么时候失灵</th></tr></thead><tbody>
+      <tr><td><b>① 快速音高跃迁前的口颌预备（55%）</b></td><td>在统一 15 fps 时间网格上找持续上升的音高跃迁：候选前窗 [-0.45,-0.12] s 与后窗 [+0.12,+0.36] s 的浊音 MIDI 中位差 ≥2.0 个半音，且起音后 0.06–0.36 s 仍保持 ≥55% 跃迁幅度，0.55 s 内非极大值抑制去重。可见口颌开合 = 内唇间距/眼距 z + 内唇开口面积/脸宽² z（+ jawOpen blendshape z，若可用）的均值。基线 [-0.62,-0.40] s，目标后 [+0.08,+0.36] s，预备窗 [-0.38,-0.02] s；只有目标后开口增益 ≥0.30 z 的事件才评估时序。提前起势 = 预备窗峰值达到目标增益 ≥20%，且首次越过 25% 目标增益的时刻早于声学音高越过 50% 变化的时刻 ≥0.04 s（15 fps 约 1 帧）。</td><td>唱更高的音前，歌手通常会先打开下颌/口腔、调整喉位与气息；如果音高目标已经很清楚、目标后口型也确实张开了，却要等音高先升起来口型才开始动，说明「先为后面的音准备」的预备缺失，可能是对口型/不同源音轨，或完全没经过声乐训练。</td><td>高音用假声/头声/轻声收着唱、闭口哼鸣、慢歌长音、颤音（本模块用 ≥2 半音且持续 ≥0.18 s 排除一般颤音）；手持麦遮挡、侧脸、低头、美颜滤镜、15 fps 抽帧只有约 1 帧分辨率；整体音画偏移会把所有提前量一起平移。</td></tr>
+      <tr><td><b>② 元音/音色转换前的唇形预动（45%）</b></td><td>在浊音段找 F1/F2 稳定锚点变化：候选前窗 [-0.45,-0.22] s 与后窗 [+0.18,+0.42] s 的 F1 中位差 ≥90 Hz（归一 140 Hz）或 F2 中位差 ≥150 Hz（归一 220 Hz），取较强维；F1 事件用口颌开合（按 ΔF1 方向映射），F2 事件用唇宽/眼距 lipw z（按 ΔF2 方向映射，高 F2 展唇=唇宽增大、低 F2 圆唇=唇宽变窄）。基线 [-0.55,-0.30] s，目标后 [+0.18,+0.42] s，预备窗 [-0.28,-0.02] s；同样要求目标后可见变化 ≥0.30 z、预备窗峰值 ≥20% 目标变化，且首次越过 25% 目标变化早于共振峰过渡中点 ≥0.04 s。</td><td>真人快速转元音时会提前做唇形/开口的协同发音准备（例如圆唇元音前的唇宽收窄会跨过前一个音），使转换连贯；如果声学 F1/F2 已经明显换到新元音，画面唇形却只在过渡中点之后才变，提示唇形没有参与运动预计划。该分量只看可见圆/展与开合，不能替代舌位/翘平舌识别。</td><td>共振峰 LPC 估计在强混响、和声、气声、Demucs 分离与低码率下噪声大；微笑/张嘴会同时改变唇宽与口型；口周遮挡、侧脸与滤镜会导致误判；慢歌、长音少转换或 F1/F2 缺少足够变化时自动不启用该分量。</td></tr>
+    </tbody></table>
+    <p class="extra-note">判定与权重：综合预备不足倾向 = 0.55×音高跃迁准备分 + 0.45×元音转换预动分（仅一类事件可用时权重归一为 1，并乘 0.85 单模态收缩）；每类需 ≥3 次可评估事件才给分，少于 5 次向 50 收缩。单个分项公式：score = 50 + 40×clip((0.55−提前起势率)/0.55, −1..1)，再乘事件数收缩系数 min(1, N/5)。档位：≥64 且至少一个分项 ≥64 →「预备动作不足（弱旁证）」；≥58 →「预备动作偏少（弱疑点）」；≤42 →「预备动作与目标方向匹配」；其余常见。所有事件表都给出目标时刻与对应时间范围，可点击证据切片回放核对目标前是否真的没有预动。本模块不进入概率融合；不会唱歌的真人初学同样可能缺少预备，不能据此单独定性 AI 假唱。</p>
+  </section>
 
   <div class="section-head"><div><div class="eyebrow">CALIBRATION V1.9</div><h2>歌曲融合校准：为什么有些「明显是 AI」的旧分偏低，现在怎么改</h2><p>不是所有 AI 都低，而是旧歌曲融合存在一个可定位的系统性稀释：<b>弱模型权重过高、混音视角压过强人声证据、整曲模型权重过低</b>。v1.9 用「跨源强一致证据下限」修正，不重新训练模型、不提高普通人样本的分数。</p></div></div>
   <div class="tech-grid-2">

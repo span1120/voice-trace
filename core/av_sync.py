@@ -32,6 +32,7 @@ import numpy as np
 from .config import APP_VERSION, MODELS_DIR, ROOT
 from .affect import analyze_affect_congruence
 from .oral_state import analyze_oral_state, oral_unavailable
+from .preparation import analyze_preparation, preparation_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -1525,7 +1526,9 @@ def analyze_av_sync(
          "detail": ("检查眉眼-音高、眼裂-音高、唇宽-F2、口型-音量 4 对特征的最佳相关延迟；"
                     f"视觉领先 ≥250 ms 的项数 {anticipation_votes}。"
                     + (f"证据：{'; '.join(anticipation_details)}。" if anticipation_details else "未发现系统性提前。")
-                    + "真实演唱中表情由正在发出的声音带动，允许 0–200 ms 的神经/肌肉延迟；系统性提前常见于看节拍预判式对口型。")},
+                    + "真实演唱中表情由正在发出的声音带动，允许 0–200 ms 的神经/肌肉延迟；系统性提前常见于看节拍预判式对口型。"
+                    "注意：短时、方向与即将到来的音高/元音目标一致的口颌/唇形预动（协同发音准备）由 v1.16「预备动作—协同发音」旁证模块单独评估；"
+                    "本分量只针对跨大范围、与当前目标无关的泛化视觉领先，不把局部构音预备当作 AI 证据。")},
     ]
     av_score = float(sum(c["weighted"] for c in components))
     # 元音/唇形一致性作为描述项，不加分
@@ -1754,6 +1757,28 @@ def analyze_av_sync(
                               "value": f"高需求失配 {_osm.get('mismatch_pct', 0):.1f}%{_cav_txt} · 指数 {oral_state['score']:.0f}/100",
                               "hint": "洪亮/高亮/高音需求帧中嘴几乎未张开的占比，以及嘴唇已明显张开但内唇区域可见暗腔不足的占比；像素亮度近似内口腔空腔，不含舌头关键点，仅旁证不改分"})
 
+    # v1.16 预备动作—协同发音：快速音高跃迁/元音转换前，口颌与唇形是否提前进入目标方向
+    try:
+        preparation = analyze_preparation(
+            t_grid, fps, midi_g, db_g, voiced_g, gap_v, iaper_v, jawopen_v, A["noise_floor_db"],
+            f1_g=f1_g, f2_g=f2_g, lipw=lipw_v,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV preparation analysis failed")
+        preparation = preparation_unavailable(f"预备动作—协同发音分析异常：{type(e).__name__}: {e}")
+    if preparation.get("available"):
+        metrics["preparation"] = preparation.get("metrics")
+        _prm = preparation.get("metrics") or {}
+        metrics_cards.append({
+            "label": "预备动作—协同发音",
+            "value": (f"提前起势 {_prm.get('total_passed', 0)}/{_prm.get('total_assessable', 0)} 次"
+                      f" · 指数 {preparation['score']:.0f}/100"),
+            "hint": (
+                "快速音高跃迁/元音转换前，口颌或唇形是否提前 1 帧以上朝目标方向起势（音高跃迁准备 + 元音转换预动）；"
+                "不能识别翘舌/平舌或直接追踪舌头，非音乐专业初学真人也可能缺少预备；仅旁证不改分"
+            ),
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1781,6 +1806,7 @@ def analyze_av_sync(
         "prosody_expression": pros_expr,
         "affect_congruence": affect_cong,
         "oral_state": oral_state,
+        "preparation": preparation,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

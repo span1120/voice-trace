@@ -153,6 +153,7 @@ _SCOPE_LABELS = {
     "prosody_expression": "语气—表情匹配",
     "affect_congruence": "神态—情绪一致性",
     "oral_state": "口腔状态",
+    "preparation": "预备动作—协同发音",
 }
 
 
@@ -177,6 +178,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
             ("av", av), ("expression_dynamics", av.get("expression_dynamics")),
             ("prosody_expression", av.get("prosody_expression")),
             ("affect_congruence", av.get("affect_congruence")), ("oral_state", av.get("oral_state")),
+            ("preparation", av.get("preparation")),
         ):
             if not isinstance(sub, dict):
                 continue
