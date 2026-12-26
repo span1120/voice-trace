@@ -48,7 +48,7 @@
 ## 校验
 
 - 源码包：本发行版附件提供 `VoiceTrace-v1.18.0-open-source.zip`（本地打包约 2.7 MB；GitHub Actions 在 Linux 重新打包可能因换行符略有差异，实际以各平台附件为准）与 `VoiceTrace-v1.18.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**。
-- 独立算力套件：`VoiceTrace-v1.18.0-compute-kit.zip`（324,609 字节；41 个文件；不含模型/主界面/用户数据）SHA-256：`6c78dd7c09d409789b9d04cf73886bfae673cf53ad683ab9be2e3165d856629b`；同时提供 `.sha256`（Gitee 正文已写入同一哈希）。
+- 独立算力套件：`VoiceTrace-v1.18.0-compute-kit.zip` 共 41 个文件、不含模型/主界面/用户数据，源码内容相同；Windows/本地与 Gitee 附件 324,609 字节，SHA-256 `6c78dd7c09d409789b9d04cf73886bfae673cf53ad683ab9be2e3165d856629b`；GitHub Actions（Linux）自动构建附件 324,596 字节，SHA-256 `bccaafe5a747d5fc1653fd366cf0208d764f7cb157611b14e012e20c761c50d9`（压缩流因 zlib 版本略有差异，解压内容一致）。**请以各平台随附的 `.sha256` 文件为准**（GitHub 提供 `.sha256` 附件；Gitee 不接受 `.sha256` 附件，正文写入 Gitee 附件哈希）。
 - PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.18.0-open-source.zip` 与 `Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.18.0-compute-kit.zip`（与各自 `.sha256` 文件内容对比）
 - 也可解压后运行 `python -m unittest discover -s tests -v` 验证（86 项，无需 GPU 与权重；`test_compute_node.py` 会启动本机 uvicorn 线程，日志中一条预期失败堆栈属正常测试）。
 
