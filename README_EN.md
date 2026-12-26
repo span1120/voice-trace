@@ -2,7 +2,7 @@
 
 > **English overview.** Full feature details, evidence explanations, UI guide and deployment notes are currently written in Chinese in [`README.md`](README.md) and [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md). This page gives international users and contributors the essentials.
 
-> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.3: <https://github.com/span1120/voice-trace/releases/tag/v1.10.3> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.3 https://github.com/span1120/voice-trace.git`
+> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.11.0: <https://github.com/span1120/voice-trace/releases/tag/v1.11.0> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.11.0 https://github.com/span1120/voice-trace.git`
 
 VoiceTrace is a **local-first, explainable forensics tool for AI-generated singing / speech, pitch correction (Auto-Tune), AI-generated video frames, and audio–visual consistency**. Drop in **any file with an audio track** (audio or video container), or speak into the microphone: the engine runs state-of-the-art open speech-deepfake detectors (AASIST4, Spectra-AASIST3), a singing-specialist model (SOFIA), and an AI-music-generation model (AST-Music-60s), then combines them with acoustic, physiological, articulation, prosody, visual and lip-sync evidence. It outputs a calibrated AI-likelihood score, confidence, and **itemized reasons, formulas and limitations** instead of a single opaque number.
 
@@ -30,7 +30,7 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 - Only upload content you have the right to process; do not upload private material, unauthorized copyrighted content or use the tool for illegal purposes.
 - Code is MIT-licensed; model weights follow their upstream licenses (some are non-commercial/research only). See [`MODELS.md`](MODELS.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-## Highlights (v1.10.3)
+## Highlights (v1.11.0)
 
 - **Any audio/video input** decoded by FFmpeg: WAV, MP3, FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, WEBM, AVI, etc.
 - **Speech & singing routes** with automatic routing; singing uses Demucs vocal separation and dual-view (mix vs. vocals) cross-forensics.
@@ -40,7 +40,8 @@ VoiceTrace is a **local-first, explainable forensics tool for AI-generated singi
 - **Video frame AI detection**: Smaug + CommunityForensics + face-region re-check.
 - **Audio–visual consistency**: MediaPipe 478-point lip/mouth/eyebrow dynamics vs. syllable energy, vowel F1 opening and pitch; flags lip-sync/expression decoupling as auxiliary evidence.
 - **v1.10 expression–vocal affect congruence (auxiliary)**: MediaPipe 52 facial blendshapes + mouth-corner geometry estimate sustained smiling/tense expression; compared with an acoustic affect proxy from vocal register (median MIDI) and timbre brightness (median spectral centroid), plus mouth-opening-controlled dynamic coupling between smile and voice. Example: a smiling face with a consistently low/dark voice is surfaced as explainable auxiliary evidence (never changes the AI probability; not emotion reading).
-- **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology, articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match, expression–vocal affect congruence.
+- **v1.11 large-dynamic-span timbre uniformity (auxiliary)**: combines pitch span (≥12 semitones), loudness span (≥15 dB) and brightness/spectral-centroid span (≥1.5 octaves); when at least two axes show large dynamics yet low-vs-high-register MFCC timbre distance remains ≤0.86, it flags “large dynamic span with nearly unchanged timbre” (e.g. changing vocal placement/resonance without timbre change) as explainable AI-clone evidence (never changes the AI probability).
+- **Explainable acoustic & auxiliary dimensions**: spectral ceiling, harmonic texture, micro-prosody, speaker consistency, splice/phase, provenance; physiology (cross-register timbre + large-dynamic timbre uniformity), articulation, environment, expression micro-dynamics, prosody/resonance, prosody–expression match, expression–vocal affect congruence.
 - **Roadmap vision — reference audio library & comparative listening (V2–V3)**: see [`ROADMAP.md`](ROADMAP.md) for the planned authorized large-scale corpus, fingerprint/embedding retrieval, DTW alignment, side-by-side A/B listening of original vs. uploaded vs. AI cover, and data/licensing boundaries.
 - **Web UI, live microphone, printed HTML report, JSON export**, plus a plain-language listening/watching guide page.
 - **Future online edition (community co-build; not offered yet)**: deployment scaffolding (`deploy/`, Docker Compose + Caddy, public-mode code) is kept in the repo for future contributors, but the author currently has no resources to host an official online service. Friends with cloud/operations capacity are welcome to help build it.

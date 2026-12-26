@@ -49,7 +49,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/vision.py` | 视频逐帧画面 AI 检测（Smaug + CommunityForensics + 人脸区域复核） |
 | `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点 + 52 项表情 blendshape）、表情微动态、语气—表情匹配、神态—歌声情绪接入、融合调整 |
 | `core/affect.py` | v1.10 神态—歌声情绪一致性旁证（笑意/紧绷 vs 歌声低沉/明亮；控制张口度的动态同步；纯 numpy + scipy，复用 av_sync 特征） |
-| `core/physiology.py` | 人声生理约束筛查（跨音区音色、音高—力量/明亮度、气口） |
+| `core/physiology.py` | 人声生理约束筛查（跨音区音色、大动态跨度下音色统一、音高—力量/明亮度、气口；`assess_dynamic_timbre` 纯逻辑可单测） |
 | `core/articulation.py` | 发音/咬字动力学旁证 |
 | `core/environment.py` | 录音环境/现场痕迹旁证 |
 | `core/prosody.py` | 语气与共鸣动力学旁证 |
@@ -114,7 +114,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.10.3` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.11.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -125,7 +125,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 14 项：test_calibration.py 7 + test_affect.py 7，需 numpy/scipy）
+# 2) 无模型单元测试（CI 运行；当前 21 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7，需 numpy/scipy）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

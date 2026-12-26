@@ -1092,7 +1092,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
         ph_for = "".join(f"<li><b>{_esc(x.get('title'))}</b><br>{_esc(x.get('detail'))}</li>" for x in phexp.get("for_ai", []))
         ph_cav = "".join(f"<li>{_esc(x)}</li>" for x in phexp.get("caveats", []))
         physiology_html = (
-            f"<h2>人声生理约束筛查（跨音区音色 / 音高—力量 / 气口）</h2>"
+            f"<h2>人声生理约束筛查（跨音区音色 / 大动态音色统一 / 音高—力量 / 气口）</h2>"
             f"<div class='card' style='border-left:4px solid {phcolor}'>"
             f"<div style='display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap'>"
             f"<div><span class='muted'>生理约束异常指数</span><div class='score-sm' style='color:{phcolor}'>{phs:.1f} <span style='font-size:14px' class='muted'>/ 100</span></div></div>"

@@ -1,4 +1,5 @@
-"""Vocal-physiology screening for singing: pitch–timbre uniformity, pitch–effort coupling, breath sufficiency.
+"""Vocal-physiology screening for singing: pitch–timbre uniformity, dynamic-span timbre uniformity,
+pitch–effort coupling, breath sufficiency.
 
 这是对「真人演唱生理约束」的可解释取证，不是生成模型投票，也不直接改写 AI 概率。
 所有指标都在 16 kHz 人声轨上、与修音检测共用同一套 F0/RMS 帧网格（前 60 s）。
@@ -11,6 +12,59 @@ from typing import Any
 
 import numpy as np
 from scipy.stats import spearmanr
+
+
+# 大动态跨度—音色统一的工程阈值（v1.11）：
+# 音高 ≥12 半音（一个八度）、响度 ≥15 dB、明亮度（谱质心）≥1.5 八度，任一轴达到即记为“大动态轴”；
+# 命中 ≥2 轴（或音高 ≥24 半音的极端音区）视为“大动态跨度明显”。
+# 此时若低/高音区 MFCC 音色距离仍 ≤0.86（高度统一），记为“大动态跨度下音色仍高度统一”。
+DYNAMIC_TIMBRE_THRESHOLDS = {
+    "pitch_semitones": 12.0,
+    "loudness_db": 15.0,
+    "brightness_octaves": 1.5,
+    "min_large_axes": 2,
+    "extreme_pitch_semitones": 24.0,
+    "uniform_d": 0.86,
+    "extreme_uniform_d": 0.95,
+}
+
+
+def assess_dynamic_timbre(
+    pitch_span: float | None,
+    loudness_span_db: float | None,
+    brightness_span_oct: float | None,
+    d_timbre: float | None,
+) -> dict[str, Any]:
+    """判定「大动态跨度 + 音色仍高度统一」（纯逻辑，便于单测与跨模块复用）。
+
+    输入：p95–p5 音高跨度（半音）、p95–p5 响度跨度（dB）、p95–p5 log2 谱质心跨度（八度）、
+    低/高音区 MFCC 标准化距离 d。输出是否命中大动态轴、是否触发及原因说明。
+    """
+    th = DYNAMIC_TIMBRE_THRESHOLDS
+    axes: list[str] = []
+    if pitch_span is not None and pitch_span >= th["pitch_semitones"]:
+        axes.append("音高")
+    if loudness_span_db is not None and loudness_span_db >= th["loudness_db"]:
+        axes.append("响度")
+    if brightness_span_oct is not None and brightness_span_oct >= th["brightness_octaves"]:
+        axes.append("明亮度")
+    extreme_pitch = pitch_span is not None and pitch_span >= th["extreme_pitch_semitones"]
+    large = len(axes) >= th["min_large_axes"] or extreme_pitch
+    uniform_high = d_timbre is not None and d_timbre <= th["uniform_d"]
+    uniform_extreme = d_timbre is not None and d_timbre <= th["extreme_uniform_d"]
+    dynamic_uniform = bool(large and uniform_high)
+    extreme_uniform = bool(extreme_pitch and uniform_extreme)
+    return {
+        "large": bool(large),
+        "large_axes": axes,
+        "large_axis_count": len(axes),
+        "extreme_pitch": bool(extreme_pitch),
+        "uniform_high": bool(uniform_high),
+        "uniform_extreme": bool(uniform_extreme),
+        "dynamic_uniform": dynamic_uniform,
+        "extreme_uniform": extreme_uniform,
+        "triggered": bool(dynamic_uniform or extreme_uniform),
+    }
 
 
 def physiology_unavailable(reason: str, *, content_type: str = "song", source: str = "vocals") -> dict[str, Any]:
@@ -114,11 +168,17 @@ def analyze_vocal_physiology(
     f0_low_hz = float(np.percentile(440.0 * 2.0 ** ((vm - 69.0) / 12.0), 5))
     f0_high_hz = float(np.percentile(440.0 * 2.0 ** ((vm - 69.0) / 12.0), 95))
 
-    # ---------- 1) 跨音区音色统一度（MFCC 2–12；跳过能量 c0 与整体倾斜 c1，减少响度/音量影响） ----------
+    # ---------- 1) 跨音区音色统一度 + 大动态跨度下音色统一（MFCC 2–12；跳过能量 c0 与整体倾斜 c1，减少响度/音量影响） ----------
     qlo, qhi = np.percentile(vm, [20.0, 80.0])
     lo_mask = vm <= qlo
     hi_mask = vm >= qhi
     n_lo, n_hi = int(lo_mask.sum()), int(hi_mask.sum())
+    # 大动态跨度：音高、响度（浊音帧 p95–p5 dB）、明亮度（log2 谱质心 p95–p5 八度）
+    db_span = float(np.percentile(vdb, 95) - np.percentile(vdb, 5)) if len(vdb) >= 20 else None
+    cent_span_oct = (
+        float(np.percentile(np.log2(np.maximum(vcent, 20.0)), 95) - np.percentile(np.log2(np.maximum(vcent, 20.0)), 5))
+        if len(vcent) >= 20 else None
+    )
     d_timbre = None
     r2_timbre = None
     if pitch_range >= 6.0 and n_lo >= 25 and n_hi >= 25:
@@ -139,6 +199,12 @@ def analyze_vocal_physiology(
             except Exception:
                 continue
         r2_timbre = float(np.median(r2s)) if r2s else None
+    dyn_timbre = assess_dynamic_timbre(pitch_range, db_span, cent_span_oct, d_timbre)
+    dyn_span_text = (
+        f"音高 {pitch_range:.1f} 半音 / 响度 {('—' if db_span is None else f'{db_span:.1f}')} dB / "
+        f"明亮度 {('—' if cent_span_oct is None else f'{cent_span_oct:.2f}')} 八度"
+        f"（大动态轴 {dyn_timbre['large_axis_count']}/3：{'、'.join(dyn_timbre['large_axes']) or '无'}）"
+    )
 
     c_timbre = 50.0
     lvl_timbre = "neutral"
@@ -153,8 +219,8 @@ def analyze_vocal_physiology(
             c_timbre, lvl_timbre = 38.0, "real"
         if d_timbre <= 0.86 and r2_timbre is not None and r2_timbre <= 0.12:
             c_timbre = min(92.0, c_timbre + 8.0)
-        if pitch_range >= 24.0 and d_timbre <= 0.95:
-            c_timbre = min(94.0, c_timbre + 6.0)  # 跨度接近/超过两个八度仍保持同一音色
+        if dyn_timbre["triggered"]:
+            c_timbre = min(96.0, c_timbre + 6.0)  # 大动态跨度/极限音区下仍保持高度统一音色
         if d_timbre <= 0.92:
             lvl_timbre = "ai"
         elif d_timbre >= 1.28:
@@ -163,6 +229,8 @@ def analyze_vocal_physiology(
             lvl_timbre = "neutral"
 
     timbre_headline = (
+        "大动态跨度下音色仍高度统一" if dyn_timbre["dynamic_uniform"] else
+        "极限/超宽音区仍保持高度统一音色" if dyn_timbre["extreme_uniform"] else
         "跨音区音色高度统一" if c_timbre >= 66 else
         "跨音区音色略偏统一" if c_timbre >= 56 else
         "跨音区存在自然音色/换声变化" if c_timbre <= 42 else
@@ -171,12 +239,19 @@ def analyze_vocal_physiology(
     timbre_detail = (
         f"把浊音帧按音高分成最低 20% 与最高 20% 两组（低区中位 {np.median(vm[lo_mask]):.1f} / 高区 {np.median(vm[hi_mask]):.1f} MIDI，"
         f"跨度 {pitch_range:.1f} 半音），比较 11 维 MFCC 音色包络（跳过能量与整体频谱倾斜）："
-        f"标准化均值距离 d={d_timbre:.2f}，音高对 MFCC 的中位解释度 R²={r2_timbre if r2_timbre is None else round(r2_timbre, 3)}。"
-        "d 越小说明低音区与高音区几乎共用同一个音色包络；人类经训练可保持较统一的音色，但跨越胸声/混声/头声换声区时通常会出现共振峰、频谱倾斜或换声痕迹；"
-        "SVC/歌声克隆模型常把说话人音色嵌入直接迁移到所有音高，因此会异常统一。该指标不能单独定罪，需结合换声点、极限音区与整曲生成视角。"
+        f"标准化均值距离 d={('—' if d_timbre is None else f'{d_timbre:.2f}')}，音高对 MFCC 的中位解释度 R²={('—' if r2_timbre is None else round(r2_timbre, 3))}。"
+        f"动态跨度：{dyn_span_text}。"
+        + (
+            f"在本片段明显的大动态跨度（命中 {'、'.join(dyn_timbre['large_axes'])} 轴）下，音色距离仍只有 d={d_timbre:.2f}≤0.86："
+            "正常换声、换共鸣腔或强弱/明暗切换应带来共振峰与音色包络变化，这种「变化很大但音色几乎不变」的反差是疑似 AI 歌声克隆的旁证。"
+            if dyn_timbre["dynamic_uniform"] else
+            (f"音域已达极端/超宽（{pitch_range:.1f} 半音）且 d={d_timbre:.2f}≤0.95，仍保持高度统一音色。"
+             if dyn_timbre["extreme_uniform"] else
+             "大动态轴不足 2 个或音色距离未达到高度统一阈值，本项不额外加分。")
+        )
+        + "d 越小说明低音区与高音区几乎共用同一个音色包络；人类经训练可保持较统一的音色，但跨越胸声/混声/头声换声区时通常会出现共振峰、频谱倾斜或换声痕迹；"
+          "SVC/歌声克隆模型常把说话人音色嵌入直接迁移到所有音高，因此会异常统一。该指标不能单独定罪，需结合换声点、极限音区与整曲生成视角。"
     )
-    if timbre_detail.count("R²=None"):
-        timbre_detail = timbre_detail.replace("R²=None", "R²=—")
 
     # ---------- 2) 音高—力量/明亮度耦合 ----------
     def _sp(a: np.ndarray, b: np.ndarray) -> tuple[float | None, float | None]:
@@ -345,7 +420,19 @@ def analyze_vocal_physiology(
                       "这类「同一音色模板覆盖所有音高」的组合比单项更值得怀疑（仍需排除强修音、混声训练与录音压缩）。",
             "strength": 0.62, "key": "timbre_effort_combo",
         })
-    if extreme_reg and c_timbre >= 66:
+    # 额外组合证据：大动态跨度下音色仍高度统一 → 更像同一音色模板套到不同音高/响度/共鸣状态
+    if dyn_timbre["dynamic_uniform"]:
+        _axes_txt = "、".join(dyn_timbre["large_axes"])
+        for_ai.append({
+            "title": "组合线索：大动态跨度下音色仍高度统一",
+            "detail": f"本片段大动态跨度明显：{dyn_span_text}，命中 {_axes_txt} 轴；在发声位置、共鸣腔与力量/明暗应发生明显切换的条件下，"
+                      f"低音区与高音区的 11 维 MFCC 音色距离仍只有 d={d_timbre:.2f}（≤0.86）。"
+                      "人类换声、换共鸣腔或做强弱/明暗对比时，通常会出现共振峰、频谱倾斜与音色包络变化；"
+                      "这种「大动态跨度 + 音色几乎不变」的反差，更像同一歌声音色嵌入被平移到所有音高与力度，或极端修音抹平了切换痕迹"
+                      "（仍需排除训练有素的混声/头声控制、压缩与混响）。",
+            "strength": 0.74 if dyn_timbre["large_axis_count"] >= 3 else 0.68, "key": "dynamic_uniform_timbre",
+        })
+    if extreme_reg and c_timbre >= 66 and not dyn_timbre["dynamic_uniform"]:
         for_ai.append({
             "title": "组合线索：极限/超宽音区仍保持高度统一音色",
             "detail": f"本片段音域极宽（{pitch_range:.1f} 半音 p95–p5 / {pitch_range99:.1f} 半音 p99–p1），"
@@ -357,10 +444,12 @@ def analyze_vocal_physiology(
     for_real.sort(key=lambda x: x["strength"], reverse=True)
 
     summary = (
-        f"跨音区音色 d={('—' if d_timbre is None else f'{d_timbre:.2f}')}（音域 {pitch_range:.1f} 半音），"
+        f"跨音区音色 d={('—' if d_timbre is None else f'{d_timbre:.2f}')}（音域 {pitch_range:.1f} 半音；"
+        f"响度跨度 {('—' if db_span is None else f'{db_span:.1f}')} dB、明亮度跨度 {('—' if cent_span_oct is None else f'{cent_span_oct:.2f}')} 八度，"
+        f"大动态轴 {dyn_timbre['large_axis_count']}/3{'，大动态下仍高度统一' if dyn_timbre['dynamic_uniform'] else ''}），"
         f"音高—响度 ρ={('—' if rho_db is None else f'{rho_db:+.2f}')}、音高—质心 ρ={('—' if rho_cent is None else f'{rho_cent:+.2f}')}，"
         f"乐句间隙 {n_gaps} 个 / 气口样 {n_breaths} 个，最长连续浊音 {longest_run_s:.1f} s。"
-        + ("跨音区音色异常统一与力量解耦同时出现，提示可能是同一音色模板合成或极端修音，需结合人工听审。" if verdict == "suspicious" else
+        + ("跨音区/大动态下音色异常统一或力量解耦达到疑点，提示可能是同一音色模板合成或极端修音，需结合人工听审。" if verdict == "suspicious" else
            "存在生理约束弱疑点，建议结合换气、换声点与现场动作复核。" if verdict == "weak" else
            "未达到生理约束异常阈值；这不等于证明真实演唱（高精度克隆/修音也可能保留气口与换声）。")
     )
@@ -375,6 +464,12 @@ def analyze_vocal_physiology(
         "f0_high_hz_p95": round(f0_high_hz, 1),
         "timbre_distance_low_high": None if d_timbre is None else round(d_timbre, 3),
         "timbre_pitch_r2_median": None if r2_timbre is None else round(r2_timbre, 3),
+        "loudness_range_db_p95_p5": None if db_span is None else round(db_span, 2),
+        "brightness_range_oct_p95_p5": None if cent_span_oct is None else round(cent_span_oct, 2),
+        "dynamic_large_axes": dyn_timbre["large_axes"],
+        "dynamic_large_axis_count": dyn_timbre["large_axis_count"],
+        "dynamic_uniform_timbre": bool(dyn_timbre["dynamic_uniform"]),
+        "dynamic_extreme_uniform_timbre": bool(dyn_timbre["extreme_uniform"]),
         "low_group_frames": n_lo, "high_group_frames": n_hi,
         "rho_pitch_db": None if rho_db is None else round(rho_db, 3),
         "p_pitch_db": None if p_db is None else float(f"{p_db:.3g}"),
@@ -394,6 +489,11 @@ def analyze_vocal_physiology(
     metrics_cards = [
         {"label": "跨音区音色", "value": (f"d={d_timbre:.2f}" if d_timbre is not None else "—"),
          "hint": f"低/高音区 MFCC 标准化距离（越小越统一）；音域 {pitch_range:.1f} 半音 · R²={('—' if r2_timbre is None else f'{r2_timbre:.3f}')}"},
+        {"label": "大动态跨度—音色",
+         "value": ("大动态下仍统一" if dyn_timbre["dynamic_uniform"] else
+                   "极限音区仍统一" if dyn_timbre["extreme_uniform"] else
+                   "大动态·未异常统一" if dyn_timbre["large"] else "未达大动态"),
+         "hint": f"{dyn_span_text}；d={('—' if d_timbre is None else f'{d_timbre:.2f}')}（≥2 轴大动态且 d≤0.86 触发）"},
         {"label": "音高—力量", "value": f"ρ(响度)={('—' if rho_db is None else f'{rho_db:+.2f}')} · ρ(质心)={('—' if rho_cent is None else f'{rho_cent:+.2f}')}",
          "hint": f"斜率 {('—' if slope_db is None else f'{slope_db:+.2f}')} dB/半音 · 高音区比低音区 {('—' if db_high_minus_low is None else f'{db_high_minus_low:+.1f}')} dB"},
         {"label": "换气/气口", "value": f"{n_breaths} 个气口样 / {n_gaps} 个乐句间隙",
@@ -405,6 +505,7 @@ def analyze_vocal_physiology(
     caveats = [
         "生理约束指标是启发式取证，不直接参与模型概率；高分不等于司法意义的「不可能由人唱出」。",
         "受过训练的歌手（尤其美声/混声/头声切换熟练者）可以在很宽音域保持统一音色；强修音、和声叠轨、声码器/电音效果也会抹平音高—力量变化。",
+        "大动态跨度同时看音高（≥12 半音）、响度（≥15 dB）与明亮度/谱质心（≥1.5 八度）三轴，命中 ≥2 轴且低/高音区 MFCC 距离 d≤0.86 才触发「大动态下仍高度统一」；压缩/限幅、混响、自动增益与 Demucs 分离会改变动态跨度与音色距离，受过严格训练的歌手也可能在大动态下保持较统一音色，因此只作保守旁证。",
         "录音室可剪掉气口或降噪弱化气声；AI 歌曲也常采样真实呼吸。因此「未检出气口」只作弱旁证，「检出气口」不能证明真人。",
         "当前基于 16 kHz 分离人声的前 60 s，Demucs 分离与低码率/强混响会影响 MFCC、频谱质心与气口判断；超过 60 s 的长歌只分析开头，完整结论需看多个片段或原曲。",
         "阈值来自声乐生理常识与本机 15 段样本（多为 15–50 s 直播片段）的工程校准，尚未在带真值的大规模跨音区演唱集上评测。",

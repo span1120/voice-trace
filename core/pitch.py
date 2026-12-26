@@ -650,7 +650,7 @@ def analyze_pitch_correction(
         else:
             contour.append([t, None])
 
-    # 7) 人声生理约束筛查（跨音区音色统一度 / 音高—力量耦合 / 气口充分性）
+    # 7) 人声生理约束筛查（跨音区音色统一度 / 大动态下音色统一 / 音高—力量耦合 / 气口充分性）
     # 与修音检测复用同一套 F0/RMS/浊音帧；只作可解释旁证，不直接改综合概率。
     try:
         physiology = analyze_vocal_physiology(
