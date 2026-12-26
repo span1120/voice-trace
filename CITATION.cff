@@ -21,5 +21,5 @@ abstract: >-
   以 AASIST4、Spectra-AASIST3、SOFIA、AST-Music-60s 等模型为主，结合六维声学取证、人声分离双视角、
   声画跨模态一致性（含 v1.10 神态—歌声情绪一致性）与多路旁证，输出 AI 倾向概率、置信度、逐条证据与局限说明。代码采用 MIT 许可，
   模型权重不随仓库分发并遵循各自上游许可。
-repository-code: "https://gitee.com/span98/voice-trace"
+repository-code: "https://github.com/span1120/voice-trace"
 url: "https://gitee.com/span98/voice-trace"

@@ -8,7 +8,7 @@
 
 > **开源与社区入口**：[`LICENSE`](LICENSE)（MIT）· [`MODELS.md`](MODELS.md)（模型许可/商用边界）· [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`GOVERNANCE.md`](GOVERNANCE.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md) · [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · [`README_EN.md`](README_EN.md) · [`开源与发布指南.md`](开源与发布指南.md)。**任何人都可以 fork、修改、再分发与升级（MIT），无需 CLA；模型权重按上游许可单独下载，不在仓库中。**
 
-> **项目主页 / 下载 / 问题反馈（当前主要发布平台）**：<https://gitee.com/span98/voice-trace> · 发行版：<https://gitee.com/span98/voice-trace/releases/tag/v1.10.0>（源码可在发行版页底部下载 `Source code (zip)`，或 `git clone --branch v1.10.0 https://gitee.com/span98/voice-trace.git`）。
+> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.10.0>，附源码 zip 与 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（发行版 <https://gitee.com/span98/voice-trace/releases/tag/v1.10.0>）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.10.0 https://github.com/span1120/voice-trace.git`。
 
 ---
 

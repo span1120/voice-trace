@@ -2,7 +2,7 @@
 
 > **English overview.** Full feature details, evidence explanations, UI guide and deployment notes are currently written in Chinese in [`README.md`](README.md) and [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md). This page gives international users and contributors the essentials.
 
-> **Project home & downloads (Gitee, primary platform for now):** <https://gitee.com/span98/voice-trace> · Release v1.10.0: <https://gitee.com/span98/voice-trace/releases/tag/v1.10.0> · Clone: `git clone --branch v1.10.0 https://gitee.com/span98/voice-trace.git`
+> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.0: <https://github.com/span1120/voice-trace/releases/tag/v1.10.0> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.0 https://github.com/span1120/voice-trace.git`
 
 VoiceTrace is a **local-first, explainable forensics tool for AI-generated singing / speech, pitch correction (Auto-Tune), AI-generated video frames, and audio–visual consistency**. Drop in **any file with an audio track** (audio or video container), or speak into the microphone: the engine runs state-of-the-art open speech-deepfake detectors (AASIST4, Spectra-AASIST3), a singing-specialist model (SOFIA), and an AI-music-generation model (AST-Music-60s), then combines them with acoustic, physiological, articulation, prosody, visual and lip-sync evidence. It outputs a calibrated AI-likelihood score, confidence, and **itemized reasons, formulas and limitations** instead of a single opaque number.
 
