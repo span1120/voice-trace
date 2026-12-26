@@ -371,6 +371,9 @@ def index():
 
 @app.get("/favicon.ico")
 def favicon():
+    ico = STATIC_DIR / "assets" / "favicon.ico"
+    if ico.exists():
+        return FileResponse(str(ico), media_type="image/x-icon")
     ico = STATIC_DIR / "favicon.svg"
     if ico.exists():
         return FileResponse(str(ico), media_type="image/svg+xml")

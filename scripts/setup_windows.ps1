@@ -171,7 +171,12 @@ if (-not $CheckOnly -and $CreateShortcut) {
         $sc = $ws.CreateShortcut($lnk)
         $sc.TargetPath = Join-Path $root '启动声鉴.bat'
         $sc.WorkingDirectory = $root
-        $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,138"
+        $iconPath = Join-Path $root 'static\assets\favicon.ico'
+        if (Test-Path -LiteralPath $iconPath) {
+            $sc.IconLocation = $iconPath
+        } else {
+            $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,138"
+        }
         $sc.Description = '声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证'
         $sc.Save()
         Write-Host "[VoiceTrace] 已创建桌面快捷方式：声鉴 VoiceTrace" -ForegroundColor Green

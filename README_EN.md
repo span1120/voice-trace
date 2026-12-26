@@ -2,13 +2,35 @@
 
 > **English overview.** Full feature details, evidence explanations, UI guide and deployment notes are currently written in Chinese in [`README.md`](README.md) and [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md). This page gives international users and contributors the essentials.
 
-> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.0: <https://github.com/span1120/voice-trace/releases/tag/v1.10.0> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.0 https://github.com/span1120/voice-trace.git`
+> **Project home & downloads:** GitHub <https://github.com/span1120/voice-trace> · Release v1.10.1: <https://github.com/span1120/voice-trace/releases/tag/v1.10.1> (source zip + SHA-256 attached) · China mirror: <https://gitee.com/span98/voice-trace> · Clone: `git clone --branch v1.10.1 https://github.com/span1120/voice-trace.git`
 
 VoiceTrace is a **local-first, explainable forensics tool for AI-generated singing / speech, pitch correction (Auto-Tune), AI-generated video frames, and audio–visual consistency**. Drop in **any file with an audio track** (audio or video container), or speak into the microphone: the engine runs state-of-the-art open speech-deepfake detectors (AASIST4, Spectra-AASIST3), a singing-specialist model (SOFIA), and an AI-music-generation model (AST-Music-60s), then combines them with acoustic, physiological, articulation, prosody, visual and lip-sync evidence. It outputs a calibrated AI-likelihood score, confidence, and **itemized reasons, formulas and limitations** instead of a single opaque number.
 
 > VoiceTrace is a statistical forensics assistant, **not** a judicial appraisal and not proof by itself.
 
-## Highlights (v1.10.0)
+<img src="static/assets/voicetrace-icon-192.png" width="112" align="right" alt="VoiceTrace app icon">
+
+## Author's note — let the truth sound like the truth
+
+**About the author.** I have worked in music for many years and have spent a lot of time singing and listening closely to breath, diction, resonance, vocal-register transitions and emotional dynamics. I can hear many AI fake-singing performances almost instantly. But I also meet many non-musicians who love music yet cannot tell live singing from pitch correction, pre-recorded lip-sync or fully AI-generated vocals — and many platforms still lack effective oversight of these practices.
+
+**Why VoiceTrace exists.** People who learn music invest years of honest work. They should not have their trust taken away by a zero-cost "perfect voice", and when fake singing becomes indistinguishable, the loss is not only one singer's — it is trust in the whole music ecosystem. I built VoiceTrace and released it under MIT to **let the truth sound like the truth**: a science-based, explainable entry point for ordinary listeners who do not read music theory, and a way for real musicians to protect their work.
+
+**Accuracy and a simple rule of thumb.** On the author's own limited test set, the combined judgement reached about **98%** on confirmed AI samples; for typical real live/unprocessed singing, the AI-likelihood score is usually **below 60%**. These numbers are observations from a small internal set, **not a guarantee** for every song, generator, microphone or room — reverberation, pitch correction, accompaniment and clip length can move scores. If a performance looks "too perfect" and scores clearly above 60%, slow down, save the original clip, test another segment, and only report AI impersonation through official platform channels after verification.
+
+**Always upload the original, undamaged file.** Use the original audio or screen recording exported from the device — **no re-encoding, clipping, editing or effects added**; avoid compressed/transcoded copies from chat apps or platforms. Longer audio/video gives more windows, more audio–visual sync segments and a fuller evidence chain.
+
+**Join us.** VoiceTrace is MIT-licensed. Musicians, listeners, teachers, students, developers and researchers are all welcome: open Issues, contribute properly licensed test samples, improve detection dimensions, enrich the listening/watching guide, polish the UI, translate docs, or point out our mistakes. See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`ROADMAP.md`](ROADMAP.md).
+
+### Disclaimer
+
+- Output is **statistical forensic evidence**, not a judicial appraisal, administrative ruling or the sole basis for platform punishment; no single score replaces full evidence and human review.
+- The "about 98%" figure comes from a small, author-built test set and is **not an accuracy guarantee** for all songs, generators or recording environments; both false positives on real singing and false negatives on novel AI fakes are possible.
+- **Do not publicly accuse, harass or attack any individual based on a score alone.** Save the original file, test multiple segments, combine the listening/watching guide and human review, and use official platform reporting channels only after verifying AI impersonation or fraud.
+- Only upload content you have the right to process; do not upload private material, unauthorized copyrighted content or use the tool for illegal purposes.
+- Code is MIT-licensed; model weights follow their upstream licenses (some are non-commercial/research only). See [`MODELS.md`](MODELS.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Highlights (v1.10.1)
 
 - **Any audio/video input** decoded by FFmpeg: WAV, MP3, FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, WEBM, AVI, etc.
 - **Speech & singing routes** with automatic routing; singing uses Demucs vocal separation and dual-view (mix vs. vocals) cross-forensics.
