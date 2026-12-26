@@ -1342,8 +1342,36 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             f"<td class='mono'>{_esc(f.get('p_ai'))}%</td><td class='mono'>{(_esc(f.get('smaug')) + '%') if f.get('smaug') is not None else '—'}</td>"
             f"<td class='mono'>{(_esc(f.get('community_forensics')) + '%') if f.get('community_forensics') is not None else '—'}</td>"
             f"<td class='mono'>{(_esc(f.get('p_face_ai')) + '%') if f.get('p_face_ai') is not None else ('—' if f.get('has_face') else '未检出人脸')}</td>"
+            f"<td class='mono'>{((str(int(round(float(f.get('beauty_score'))))) + ' · 疑似') if float(f.get('beauty_score')) >= 60 else str(int(round(float(f.get('beauty_score')))))) if f.get('beauty_score') is not None else '—'}</td>"
             f"<td>{'≥50%' if f.get('flag') == 'suspicious' else '&lt;50%'}</td></tr>"
             for f in visual.get("frames", [])
+        )
+        bf = visual.get("beauty_filter") or {}
+        bmet = bf.get("metrics") or {}
+        vconfounded = bool(visual.get("face_ai_review_confounded"))
+        if bf.get("available"):
+            vbeauty_val = f"{_esc(bf.get('score'))} / 100 · {_esc(bf.get('label'))}"
+            vbeauty_metric = (f"有效人脸帧 {_esc(bf.get('valid_frames'))}/{len(visual.get('frames') or [])} · "
+                              f"皮肤梯度比 {_esc(bmet.get('grad_ratio'))}（越低越平滑）· 平坦皮肤占比 {_esc(bmet.get('flat_frac'))}（越高越像磨皮）· "
+                              f"皮肤平均亮度 {_esc(bmet.get('skin_lum_mean'))}")
+        else:
+            vbeauty_val = "评估不可用"
+            vbeauty_metric = _esc(bf.get("reason") or "有效肤色人脸帧不足（至少需 3 帧）")
+        if vconfounded:
+            vbeauty_note = (f"本次检出明显美颜/磨皮特征，且人脸区域原始复核偏高（{_esc(visual.get('p_face_ai'))}%）：按规则不把该复核分当作局部 AI 人脸线索，"
+                            "避免把滤镜/磨皮误判为 AI 人脸；画面结论仍由全画面融合概率给出。")
+        elif bf.get("available") and bf.get("suspected"):
+            vbeauty_note = "本次检出明显美颜/磨皮特征：若人脸区域复核偏高，更可能来自滤镜平滑，不能单独当作 AI 人脸线索；全画面 AI 概率不因本项改变。"
+        else:
+            vbeauty_note = ("本项只用于判断「人脸区域 AI 复核」是否受美颜/磨皮干扰，不参与画面 AI 概率，也不是美颜相机识别或换脸鉴定——"
+                            "指数高不能证明是真人，也不能排除带美颜滤镜的 AI 人脸。舞台柔光、过曝、低分辨率、平台压缩、天生细腻皮肤、浓妆、侧脸/刘海/手持麦遮挡都可能影响取值。")
+        vbeauty_html = (
+            "<div class='card'><b>美颜/磨皮滤镜评估（干扰旁证，不参与画面 AI 概率）</b>"
+            f"<div style='font-weight:700;margin:4px 0 2px'>{vbeauty_val}</div>"
+            f"<div class='muted'>{vbeauty_metric}</div>"
+            f"<p style='margin:6px 0 2px'>{vbeauty_note}</p>"
+            f"<p class='muted' style='font-size:11.5px'>{_esc(bf.get('method') or '')} "
+            "阈值：≥60「美颜/磨皮滤镜疑似」· 35–59「可能有轻度美颜/平滑」· &lt;35「未见明显美颜/磨皮特征」。</p></div>"
         )
         vmetrics = "".join(
             f"<tr><td><b>{_esc(m.get('label'))}</b></td><td>{_esc(m.get('value'))}</td><td class='muted'>{_esc(m.get('hint'))}</td></tr>"
@@ -1377,8 +1405,9 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             f"<div style='font-weight:600;margin:6px 0 4px'>{_esc(visual.get('headline'))}</div><div>{_esc(visual.get('summary'))}</div></div>"
             f"<div class='grid2'><div class='card'><b>评分拆解（各自独立 0–100，不求和）</b>{vcomps}</div>"
             f"<div class='card'><b>核心指标</b><table>{vmetrics}</table></div></div>"
+            f"{vbeauty_html}"
             f"<div class='card'><b>模型阵容与实测备注</b><table><tr><th>模型</th><th>角色</th><th>AI 概率</th><th>依据与本机实测</th></tr>{vmodels}</table></div>"
-            f"<div class='card'><b>逐帧明细表（{len(visual.get('frames') or [])} 帧）</b><table><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸区域 P(AI)</th><th>判定</th></tr>{vframes}</table></div>"
+            f"<div class='card'><b>逐帧明细表（{len(visual.get('frames') or [])} 帧）</b><table><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸原始 P(AI)</th><th>美颜疑似</th><th>判定</th></tr>{vframes}</table></div>"
             f"{contact_html}"
             f"<div class='ev'><div class='box'><b>支持「画面疑似 AI」的证据</b><ul>{v_for or '<li>无</li>'}</ul></div>"
             f"<div class='box'><b>支持「真实画面」的反证</b><ul>{v_against or '<li>无</li>'}</ul></div></div>"

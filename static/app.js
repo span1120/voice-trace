@@ -1019,7 +1019,7 @@ function drawVisualTimeline(vis) {
   // 图例
   ctx.font = '10px "Microsoft YaHei UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#b3c4d6';
   ctx.fillStyle = '#3ddbc9'; ctx.fillRect(padL + 2, 4, 8, 8); ctx.fillStyle = '#b3c4d6'; ctx.fillText('逐帧融合 P(AI)', padL + 14, 12);
-  ctx.fillStyle = '#f6b856'; ctx.beginPath(); ctx.arc(padL + 104, 8, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#b3c4d6'; ctx.fillText('人脸区域 P(AI)', padL + 112, 12);
+  ctx.fillStyle = '#f6b856'; ctx.beginPath(); ctx.arc(padL + 104, 8, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#b3c4d6'; ctx.fillText('人脸原始复核 P(AI)', padL + 112, 12);
 }
 
 function renderResult(r) {
@@ -1397,9 +1397,41 @@ function renderResult(r) {
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
-  const vTone = vis.verdict === 'face_ai_clue' || Number(vis.p_ai ?? 0) >= 65 ? 'ai' : Number(vis.p_ai ?? 0) <= 35 ? 'real' : 'neutral';
+  const vBeauty = vis.beauty_filter || {};
+  const vBeautyAvail = !!vBeauty.available;
+  const vBeautySus = !!(vBeautyAvail && vBeauty.suspected);
+  const vConfounded = !!vis.face_ai_review_confounded;
+  const vPAi = Number(vis.p_ai ?? 0);
+  const vTone = vis.verdict === 'face_ai_clue' || vPAi >= 65 ? 'ai' : vPAi <= 35 ? 'real' : 'neutral';
+  const vBaseChip = vPAi >= 50 ? '<span class="chip ai">AI 画面线索占优</span>' : (vPAi <= 35 ? '<span class="chip real">全画面偏真实</span>' : '<span class="chip neutral">证据混杂</span>');
+  const vTagsHtml = vConfounded
+    ? `<span class="chip neutral">人脸复核偏高 · 疑美颜干扰（不作 AI 线索）</span>${vBaseChip}`
+    : (vis.verdict === 'face_ai_clue'
+      ? `<span class="chip ai">人脸区域复核偏高（局部线索）</span><span class="chip real">全画面偏真实</span>`
+      : (vis.verdict === 'likely_ai' || vis.verdict === 'possible_ai'
+        ? '<span class="chip ai">AI 画面线索占优</span>'
+        : (vis.verdict === 'real' || vis.verdict === 'likely_real' ? '<span class="chip real">真实画面线索占优</span>' : '<span class="chip neutral">证据混杂</span>')));
   const vReasonsFor = (vEx.for_ai || []).slice(0, 6);
   const vReasonsAgainst = (vEx.against_ai || []).slice(0, 6);
+  const vBeautyValue = vBeautyAvail
+    ? `${Number(vBeauty.score || 0).toFixed(0)} / 100 · ${esc(vBeauty.label || '')}`
+    : `不可用 · ${esc(vBeauty.reason || '有效肤色人脸帧不足')}`;
+  const vBeautyMetrics = vBeautyAvail
+    ? `有效人脸帧 ${Number(vBeauty.valid_frames || 0)}/${(vis.frames || []).length} · 皮肤梯度比 ${esc(vBeauty.metrics?.grad_ratio ?? '—')}（越低越平滑）· 平坦皮肤占比 ${esc(vBeauty.metrics?.flat_frac ?? '—')}（越高越像磨皮）· 皮肤平均亮度 ${esc(vBeauty.metrics?.skin_lum_mean ?? '—')}`
+    : `至少需要 ${Number(vBeauty.thresholds?.min_valid_frames || 3)} 个有效肤色人脸帧；未检出人脸、遮挡、侧脸或强色光会导致不可用`;
+  const vBeautyNote = vConfounded
+    ? `本次检出明显美颜/磨皮特征，且人脸区域原始复核偏高（${vis.p_face_ai != null ? Number(vis.p_face_ai).toFixed(1) + '%' : '—'}）：按规则不把该复核分当作局部 AI 人脸线索，避免把滤镜/磨皮误判为 AI 人脸。画面结论仍由全画面融合概率给出。`
+    : (vBeautySus
+      ? '本次检出明显美颜/磨皮特征：若人脸区域复核偏高，更可能来自滤镜平滑，不能单独当作 AI 人脸线索；全画面 AI 概率不因本项改变。'
+      : '本项只用于判断「人脸区域 AI 复核」是否受美颜/磨皮干扰，不参与画面 AI 概率，也不是美颜相机识别或换脸鉴定——指数高不能证明是真人，也不能排除带美颜滤镜的 AI 人脸。');
+  const vBeautyPanel = `
+    <section class="panel panel-pad reveal" style="margin-top:14px">
+      <h3>${icon('visual', 16)} 美颜/磨皮滤镜评估（干扰旁证，不参与画面 AI 概率） <span class="chip ${vConfounded ? 'neutral' : (vBeautySus ? 'neutral' : 'real')}" style="margin-left:8px">${vBeautyAvail ? `${esc(vBeauty.label || '')} · ${Number(vBeauty.score || 0).toFixed(0)}/100` : '评估不可用'}</span></h3>
+      <p class="extra-note" style="margin-top:4px">直播/短视频美颜会抹平毛孔和细小阴影，使裁剪后的人脸在图像生成检测器眼里更像合成图；所以「人脸区域疑似 AI」可能只是美颜滤镜效果。本面板用肤色掩膜的皮肤梯度与平坦皮肤占比估计平滑程度，辅助解读上面的人脸复核分。</p>
+      <div class="pv-metric" style="margin-top:8px"><span>美颜/磨皮疑似指数</span><b>${vBeautyValue}</b><small>${vBeautyMetrics}</small></div>
+      <p class="extra-note" style="margin-top:8px">${esc(vBeautyNote)}</p>
+      <p class="extra-note" style="margin-top:4px">${esc(vBeauty.method || '')} 阈值：≥60 记为「美颜/磨皮滤镜疑似」，35–59 为「可能有轻度美颜/平滑」，&lt;35 为「未见明显美颜/磨皮特征」。舞台柔光、过曝、低分辨率、平台二次压缩、天生细腻皮肤、浓妆、侧脸/刘海/手持麦遮挡都可能影响取值。</p>
+    </section>`;
   const vComponentsHtml = (vis.components || []).map((c) => {
     const mx = Number(c.max || 100) || 100, scv = Number(c.score || 0);
     return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}</b><span>${scv.toFixed(1)}<small> / ${mx}</small></span></div><div class="pv-comp-bar"><i style="width:${clamp((scv / mx) * 100, 0, 100)}%"></i></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
@@ -1409,7 +1441,8 @@ function renderResult(r) {
   const vFrameRows = (vis.frames || []).map((f) => {
     const flag = f.flag === 'suspicious' ? '<span class="flag-badge suspicious">≥50%</span>' : '<span class="flag-badge low">&lt;50%</span>';
     const num = (x) => (x == null ? '—' : Number(x).toFixed(1) + '%');
-    return `<tr class="flag-${esc(f.flag || 'low')}"><td class="idx">${String(f.index || 0).padStart(2, '0')}</td><td>${Number(f.time || 0).toFixed(2)} s</td><td class="fused"><span class="seg-bar"><i style="width:${clamp(Number(f.p_ai || 0), 2, 100)}%"></i></span>${Number(f.p_ai || 0).toFixed(1)}%</td><td>${num(f.smaug)}</td><td>${num(f.community_forensics)}</td><td>${f.p_face_ai == null ? (f.has_face ? '—' : '未检出人脸') : Number(f.p_face_ai).toFixed(1) + '%'}</td><td>${flag}</td></tr>`;
+    const bNum = f.beauty_score == null ? '—' : `${Number(f.beauty_score).toFixed(0)}${Number(f.beauty_score) >= 60 ? ' · 疑似' : ''}`;
+    return `<tr class="flag-${esc(f.flag || 'low')}"><td class="idx">${String(f.index || 0).padStart(2, '0')}</td><td>${Number(f.time || 0).toFixed(2)} s</td><td class="fused"><span class="seg-bar"><i style="width:${clamp(Number(f.p_ai || 0), 2, 100)}%"></i></span>${Number(f.p_ai || 0).toFixed(1)}%</td><td>${num(f.smaug)}</td><td>${num(f.community_forensics)}</td><td>${f.p_face_ai == null ? (f.has_face ? '—' : '未检出人脸') : Number(f.p_face_ai).toFixed(1) + '%'}</td><td>${bNum}</td><td>${flag}</td></tr>`;
   }).join('');
   const visualBlock = vis.available ? `
     <div class="section-head"><div><div class="eyebrow">VISUAL FORENSICS · FRAME-LEVEL AI</div><h2>视频画面 AI 检测：这些画面是不是 AI 生成的</h2><p>均匀抽取 ${(vis.frames || []).length} 帧，用 Smaug（0.80）+ CommunityForensics（0.20）在 logit 空间融合逐帧判别，并对最大人脸外扩裁剪后复算；分数聚合看的是整段画面是否呈现生成模型指纹，与音轨 AI 判定彼此独立。</p></div><div class="sh-side"><span class="chip ${vTone}">${esc(vis.label || '')}</span></div></div>
@@ -1419,7 +1452,7 @@ function renderResult(r) {
           <div class="pv-score-k">画面 AI 概率</div>
           <div class="pv-score-big"><b>${Number(vis.p_ai || 0).toFixed(1)}</b><small>%</small></div>
           <div class="pv-score-sub">置信度 ${Number(vis.confidence?.score || 0).toFixed(0)} / 100（${esc(vis.confidence?.label || '—')}）</div>
-          <div class="pv-tags">${vis.verdict === 'face_ai_clue' ? '<span class="chip ai">人脸区域疑似 AI（局部）</span><span class="chip real">全画面偏真实</span>' : vis.verdict === 'likely_ai' || vis.verdict === 'possible_ai' ? '<span class="chip ai">AI 画面线索占优</span>' : vis.verdict === 'real' || vis.verdict === 'likely_real' ? '<span class="chip real">真实画面线索占优</span>' : '<span class="chip neutral">证据混杂</span>'}<span class="chip">${Number(vis.elapsed_seconds || 0).toFixed(1)} s</span></div>
+          <div class="pv-tags">${vTagsHtml}<span class="chip">${Number(vis.elapsed_seconds || 0).toFixed(1)} s</span></div>
         </div>
         <div>
           <div class="dim-headline">${esc(vis.headline || '')}</div>
@@ -1429,11 +1462,12 @@ function renderResult(r) {
       </div>
     </section>
     <section class="pv-metrics-grid">${vMetricsHtml}</section>
-    <section class="pv-two-col">
-      <div class="panel panel-pad"><h3>${icon('spectrum', 16)} 逐帧画面 AI 概率</h3><canvas id="visualTimeline" class="pv-canvas"></canvas><p class="extra-note">柱高为逐帧融合 AI 概率（全画面），黄点为该帧人脸裁剪区域的 Smaug 复算概率；虚线为 50% 判决线。单帧高不等于整段是 AI，聚合采用 logit 均值后再过 sigmoid。</p></div>
+    ${vBeautyPanel}
+    <section class="pv-two-col" style="margin-top:14px">
+      <div class="panel panel-pad"><h3>${icon('spectrum', 16)} 逐帧画面 AI 概率</h3><canvas id="visualTimeline" class="pv-canvas"></canvas><p class="extra-note">柱高为逐帧融合 AI 概率（全画面），黄点为该帧人脸裁剪区域的 Smaug 原始复核概率（未扣美颜/磨皮干扰，是否受干扰见上方面板与明细表）；虚线为 50% 判决线。单帧高不等于整段是 AI，聚合采用 logit 均值后再过 sigmoid。</p></div>
       <div class="panel panel-pad"><h3>${icon('layers', 16)} 模型阵容与实测分工</h3><div class="vm-list">${vModelsHtml}</div></div>
     </section>
-    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('target', 16)} 逐帧明细表</h3><div class="seg-table-wrap"><table class="mini-table"><thead><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸区域 P(AI)</th><th>判定</th></tr></thead><tbody>${vFrameRows}</tbody></table></div></section>
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('target', 16)} 逐帧明细表</h3><div class="seg-table-wrap"><table class="mini-table"><thead><tr><th>#</th><th>时间</th><th>融合 P(AI)</th><th>Smaug</th><th>CommunityForensics</th><th>人脸原始 P(AI)</th><th>美颜疑似</th><th>判定</th></tr></thead><tbody>${vFrameRows}</tbody></table></div></section>
     ${vis.contact_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('layers', 16)} 采样帧联系表（时间 · 概率 · 人脸框）</h3><img class="contact-img" src="${vis.contact_url}?t=${Date.now()}" alt="视频采样帧联系表"><p class="extra-note">每格左上为帧号与时间，右上为融合 P(AI) 与判定；橙色框为 Haar 检出的最大人脸（外扩 30% 后送入 Smaug 复核）。</p></section>` : ''}
     ${(vis.metadata_hints || []).length ? `<div class="limits-panel" style="margin-top:14px"><h3>${icon('meta', 16)} 容器元数据线索（仅旁证，不计分）</h3><ul>${vis.metadata_hints.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
@@ -2142,11 +2176,13 @@ function guideVisualAiCard() {
         <ul>
           <li>只检查<b>连续三帧</b>：暂停在拿麦的手、笑露的牙齿、转头瞬间，逐帧看结构是否稳定；</li>
           <li>只有一帧糊或变形，多半是运动模糊、美颜瘦脸、低码率压缩或夜景降噪；</li>
+          <li><b>美颜/磨皮 ≠ AI 人脸：</b>皮肤被磨得没有毛孔、五官边缘发软，也会让「人脸区域复核」偏高；声鉴会单独估计美颜/磨皮疑似指数，指数高时不把「人脸复核偏高」当作 AI 人脸线索；</li>
           <li>连续几帧都出现同一处结构错误，才值得做画面取证。</li>
         </ul>
       </div>
     </div>
-    <div class="guide-cue-link">${icon('target', 12)} 检测台对应：画面 AI 检测（均匀抽 12 帧逐帧 + 人脸复核）/ 声画跨模态一致性（需稳定可见人脸）</div>
+    <div class="guide-note">${icon('info', 14)}<span><b>为什么有人脸“AI 痕迹”却可能是美颜：</b>图像生成检测器会把过度平滑的皮肤当成“过于干净、像合成图”。所以看到「人脸区域复核偏高」先别下结论，先看美颜/磨皮疑似指数与原始采样帧；反过来，美颜滤镜也不能用来证明或排除 AI 人脸。</span></div>
+    <div class="guide-cue-link">${icon('target', 12)} 检测台对应：画面 AI 检测（均匀抽 12 帧逐帧 + 人脸复核 + 美颜干扰评估）/ 声画跨模态一致性（需稳定可见人脸）</div>
   </article>`;
 }
 
@@ -2735,7 +2771,8 @@ function renderTech() {
         <tr><td><b>AI-vs-Deepfake-vs-Real-Siglip2</b><br><span class="muted">已淘汰</span></td><td>不参与</td><td>本机 11 张公开图片中 10 张真实照片被它判成 AI（7）或深伪（3），无法接受，已从评分移除。</td></tr>
         <tr><td><b>Mesmer（2026 基准）</b><br><span class="muted">未采用</span></td><td>—</td><td>官方基准称 Smaug 对 6 个最新闭源生成器 TPR@1%FPR 为 61.3%，Mesmer 为 90.7%；但 Mesmer 需 PE-Core-G14-448 + L14 双骨干约 8.8 GB 权重、许可 CC BY-NC-SA，超出本机 16 GB 显存与交付范围。</td></tr>
       </tbody></table>
-      <p style="margin-top:10px"><b>证据分层：</b>① 全画面逐帧融合 P(AI)；② 人脸裁剪区域复核（验证「全画面高 + 人脸也高」，不是换脸鉴定）；③ 帧间一致度（多少帧 ≥50%、模型一致度）；④ 容器标签关键词仅作旁证不计分。判决档：≥85% 高度疑似 AI 画面 · 65–85% 疑似 · 35–65% 混杂 · 15–35% 倾向真实 · &lt;15% 高度倾向真实。</p>
+      <p style="margin-top:10px"><b>证据分层：</b>① 全画面逐帧融合 P(AI)；② 人脸裁剪区域复核（验证「全画面高 + 人脸也高」，不是换脸鉴定）；③ 美颜/磨皮滤镜干扰评估（v1.14：肤色掩膜的皮肤梯度比与平坦皮肤占比 → 0–100 疑似指数；≥60 且有效人脸帧 ≥3 时，不把「人脸区域复核偏高」当作局部 AI 人脸线索）；④ 帧间一致度（多少帧 ≥50%、模型一致度）；⑤ 容器标签关键词仅作旁证不计分。判决档：≥85% 高度疑似 AI 画面 · 65–85% 疑似 · 35–65% 混杂 · 15–35% 倾向真实 · &lt;15% 高度倾向真实。</p>
+      <p class="muted" style="font-size:12px"><b>美颜干扰指标（v1.14）：</b>对 Haar 最大人脸框内做 YCrCb 肤色掩膜并统一缩放到 256 px 宽；<code>grad_ratio = 皮肤 Sobel 梯度中位 / 人脸强边缘 p95</code>，<code>flat_frac = 皮肤中梯度 &lt; max(1.2, 0.03×p95) 的占比</code>，<code>美颜疑似分 = 100×(0.60×clip((0.22−grad_ratio)/0.12) + 0.40×clip((flat_frac−0.08)/0.17))</code>。≥60「美颜/磨皮滤镜疑似」、35–59「可能有轻度美颜/平滑」、&lt;35「未见明显美颜/磨皮特征」；有效人脸帧 &lt;3 时不可用。实测样本：美颜明显的真实主播 50377901 为 96.8（原「人脸区域疑似 AI 98.5%」降级为美颜干扰，全画面 1.37% 不变）；未通过人脸复核的普通美颜样本 f5f5 为 78.2；干净样本 ea22 为 0；遮挡重、仅 1 个有效人脸帧的新样本 191a 判不可用。它只是像素启发式，不是美颜相机识别或换脸鉴定；舞台柔光、过曝、低分辨率、平台压缩、天生细腻皮肤、浓妆与遮挡都会影响取值。</p>
       <p class="muted" style="font-size:12px"><b>局限：</b>画面检测是逐帧图像取证，不判断真实人物身份是否被换脸；口型与声音的同步由独立的「声画跨模态一致性」模块处理（需检出稳定人脸）。低分辨率、强压缩、竖图放大裁剪、3D/CG、重度滤镜和平台二次编码都可能造成误报或漏检。</p>
     </section>
   </div>

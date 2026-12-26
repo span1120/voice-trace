@@ -19,6 +19,11 @@
 人脸区域复核：OpenCV Haar 检出人脸并裁剪（外扩 30%），用主判别模型对人脸区域复算 AI 概率，
 作为「人脸区域是否同样呈现 AI 线索」的旁证，不把它当作专门的换脸（Deepfake）鉴定结论。
 
+v1.14 美颜/磨皮干扰评估（`core/beauty.py`）：直播美颜会压平皮肤纹理，使 Smaug 对人脸区域
+给出 90%+ 的非特异性高分。逐帧以肤色掩膜计算「皮肤梯度中位 / 人脸强边缘 p95」与「平坦
+皮肤占比」，汇总为 0–100 美颜/磨皮疑似指数；≥60 且有效人脸帧 ≥3 时，不把「人脸区域复核
+偏高」当作局部 AI 人脸线索（保留原始分供复核）。该指数只解释干扰，不参与画面 AI 概率。
+
 时序取证（描述性，不计分）：相邻采样帧 Farneback 光流回 warp 残差、直方图相关/切镜、清晰度波动。
 """
 from __future__ import annotations
@@ -37,6 +42,15 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from .audio_io import find_ffmpeg, run_cmd
+from .beauty import (
+    BEAUTY_FLAT_THR_FACTOR,
+    BEAUTY_MIN_SKIN_PIXELS,
+    BEAUTY_NORM_WIDTH,
+    assess_beauty_features,
+    beauty_frame_score,
+    beauty_label,
+    resolve_face_clue,
+)
 from .config import MODELS_DIR
 
 log = logging.getLogger("voicetrace.vision")
@@ -464,6 +478,79 @@ def temporal_forensics(frames: list[Image.Image]) -> dict[str, Any]:
         return {**base, "note": f"时序取证失败：{type(e).__name__}: {e}"}
 
 
+def _extract_beauty_features(frames: list[Image.Image], boxes: list[list[int] | None]) -> list[dict[str, Any] | None]:
+    """逐帧提取人脸肤色区域的美颜/磨皮像素特征（仅解释人脸复核干扰，不参与画面 AI 概率）。"""
+    n = len(frames)
+    out: list[dict[str, Any] | None] = [None] * n
+    try:
+        import cv2
+    except Exception:  # noqa: BLE001
+        log.info("beauty filter probe skipped: OpenCV unavailable")
+        return out
+    for i, (img, box) in enumerate(zip(frames, boxes)):
+        if box is None:
+            continue
+        try:
+            arr = np.asarray(img.convert("RGB") if hasattr(img, "convert") else img)
+            if arr.ndim != 3 or arr.shape[2] < 3:
+                continue
+            H, W = arr.shape[:2]
+            x, y, w, h = [int(v) for v in box]
+            x = max(0, x); y = max(0, y)
+            w = min(w, W - x); h = min(h, H - y)
+            if w < 48 or h < 48:
+                continue
+            # 轻微内缩，避开 Haar 框里的发际与背景；统一缩放到 256 px 宽，消除人脸大小差异
+            fx0 = x + int(0.03 * w); fy0 = y + int(0.03 * h)
+            fx1 = x + int(0.97 * w); fy1 = y + int(0.97 * h)
+            crop = np.ascontiguousarray(arr[fy0:fy1, fx0:fx1, :3])
+            if crop.shape[0] < 24 or crop.shape[1] < 24:
+                continue
+            s = BEAUTY_NORM_WIDTH / float(crop.shape[1])
+            if abs(s - 1.0) > 0.05:
+                new_h = max(24, int(round(crop.shape[0] * s)))
+                crop = cv2.resize(crop, (BEAUTY_NORM_WIDTH, new_h),
+                                  interpolation=cv2.INTER_AREA if s < 1.0 else cv2.INTER_CUBIC)
+            gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            ycrcb = cv2.cvtColor(crop, cv2.COLOR_RGB2YCrCb)
+            Y, Cr, Cb = ycrcb[..., 0], ycrcb[..., 1], ycrcb[..., 2]
+            ch, cw = gray.shape
+            yy, xx = np.mgrid[0:ch, 0:cw]
+            region = (xx > 0.15 * cw) & (xx < 0.85 * cw) & (yy > 0.12 * ch) & (yy < 0.92 * ch)
+            mask = ((Y > 55) & (Cr > 133) & (Cr < 180) & (Cb > 80) & (Cb < 135)
+                    & region & (gray > 40)).astype(np.uint8)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            mask = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
+            n_skin = int(mask.sum())
+            if n_skin < BEAUTY_MIN_SKIN_PIXELS:
+                continue
+            m = mask.astype(bool)
+            gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+            gm = np.sqrt(gx * gx + gy * gy) / 4.0
+            skin_g = gm[m]
+            g_med = float(np.median(skin_g))
+            face_p95 = float(np.percentile(gm, 95))
+            if not np.isfinite(g_med) or not np.isfinite(face_p95) or face_p95 <= 0.5:
+                continue
+            flat_thr = max(1.2, BEAUTY_FLAT_THR_FACTOR * face_p95)
+            flat_frac = float(np.mean(skin_g < flat_thr))
+            grad_ratio = g_med / max(1.0, face_p95)
+            out[i] = {
+                "grad_ratio": round(grad_ratio, 4),
+                "flat_frac": round(flat_frac, 4),
+                "skin_grad_med": round(g_med, 3),
+                "face_edge_p95": round(face_p95, 2),
+                "skin_lum_mean": round(float(np.mean(gray[m])), 1),
+                "skin_px_ratio": round(n_skin / float(ch * cw), 4),
+                "face_width_px": float(w),
+            }
+        except Exception as e:  # noqa: BLE001
+            log.debug("beauty feature frame %d skipped: %s", i, e)
+            continue
+    return out
+
+
 def _make_contact_sheet(frames: list[Image.Image], frame_rows: list[dict[str, Any]], out_path: str | Path,
                         title: str = "VISUAL FORENSICS · sampled frames") -> str:
     import matplotlib
@@ -517,6 +604,8 @@ def _unavailable_visual(reason: str, elapsed: float, info: dict[str, Any] | None
         "explanations": {"for_ai": [], "against_ai": [], "caveats": []},
         "temporal": {"available": False},
         "faces": {"available": False, "frames_with_face": 0, "ratio": 0.0, "face_ai_mean": None, "face_ai_max": None},
+        "beauty_filter": assess_beauty_features([]),
+        "face_ai_review_confounded": False,
         "metadata_hints": [], "contact_url": None, "video": {}, "elapsed_seconds": round(elapsed, 2),
     }
 
@@ -566,6 +655,9 @@ def analyze_video_visual(
         return _unavailable_visual("所有视觉模型推理均失败：" + json.dumps({k: raw.get(k, {}).get("error") for k in ("smaug", "community_forensics")}, ensure_ascii=False)[:300],
                                    time.time() - t0, info)
 
+    boxes_all = fc.get("boxes", [None] * n) if fc.get("available") else [None] * n
+    beauty_features = _extract_beauty_features(frames, boxes_all) if fc.get("available") else [None] * n
+
     frames_out: list[dict[str, Any]] = []
     for i in range(n):
         p_sm = sm["p"][i] if sm_ok else None
@@ -577,7 +669,9 @@ def analyze_video_visual(
         if p_cf is not None:
             gen_pairs.append((p_cf, GEN_WEIGHTS["community_forensics"]))
         p_gen = _fuse_logits(gen_pairs) if gen_pairs else 0.5
-        has_face = bool(fc.get("boxes", [None] * n)[i] is not None)
+        has_face = bool(boxes_all[i] is not None)
+        bf = beauty_features[i] if i < len(beauty_features) else None
+        b_score = beauty_frame_score(bf["grad_ratio"], bf["flat_frac"]) if bf else None
         frames_out.append({
             "index": i + 1,
             "time": round(float(times[i]), 2),
@@ -586,8 +680,11 @@ def analyze_video_visual(
             "p_face_ai": None if p_face is None else round(p_face * 100.0, 2),
             "smaug": None if p_sm is None else round(p_sm * 100.0, 2),
             "community_forensics": None if p_cf is None else round(p_cf * 100.0, 2),
+            "beauty_score": None if b_score is None else round(b_score, 2),
+            "beauty_grad_ratio": None if bf is None else bf.get("grad_ratio"),
+            "beauty_flat_frac": None if bf is None else bf.get("flat_frac"),
             "has_face": has_face,
-            "face_box": fc.get("boxes", [None] * n)[i],
+            "face_box": boxes_all[i],
             "flag": "suspicious" if p_gen >= 0.5 else "low",
         })
 
@@ -607,26 +704,19 @@ def analyze_video_visual(
     n_above = sum(1 for v in frame_vals if v >= 50.0)
     face_frames = int(fc.get("count", 0)) if fc.get("available") else 0
     face_vals = [f["p_face_ai"] for f in frames_out if f["p_face_ai"] is not None]
-    face_high = bool(face_vals and p_face_v is not None and p_face_v >= 50.0)
-
-    if p_ai_v >= 85.0:
-        verdict, label = "likely_ai", "高度疑似 AI 画面"
-    elif p_ai_v >= 65.0:
-        verdict, label = "possible_ai", "疑似 AI 画面"
-    elif p_ai_v >= 35.0:
-        verdict, label = "mixed", "画面证据混杂"
-    elif p_ai_v >= 15.0:
-        verdict, label = "likely_real", "倾向真实画面"
-    else:
-        verdict, label = "real", "高度倾向真实画面"
-    # 全画面以真实背景/界面为主、但人脸裁剪区域稳定判为 AI：单独标出，避免只看到「高度倾向真实画面」而漏掉人脸线索
-    if face_high and p_ai_v < 50.0:
-        verdict = "face_ai_clue"
-        label = "全画面偏真实 · 人脸区域疑似 AI" if p_ai_v < 35.0 else "全画面证据混杂 · 人脸区域疑似 AI"
+    beauty = assess_beauty_features(beauty_features)
+    beauty_suspected = bool(beauty.get("available") and beauty.get("suspected"))
+    face_clue = resolve_face_clue(p_ai_v, p_face_v, beauty_suspected)
+    verdict, label = face_clue["verdict"], face_clue["label"]
+    face_high = bool(face_clue["face_high"])
+    face_review_confounded = bool(face_clue["face_review_confounded"])
 
     # 分支描述
     if p_ai_v >= 50.0:
-        if face_vals and p_face_v is not None and p_face_v >= 50.0:
+        if face_review_confounded:
+            branch = (f"全画面呈现 AI 生成线索；人脸区域复核偏高（{p_face_v:.1f}%），但检测到明显美颜/磨皮特征"
+                      f"（疑似指数 {beauty.get('score')}/100），人脸复核不作为独立佐证")
+        elif face_vals and p_face_v is not None and p_face_v >= 50.0:
             branch = "全画面与人脸区域均呈现 AI 生成线索"
         elif face_vals and p_face_v is not None and p_face_v < 35.0:
             branch = "全画面呈现 AI 生成线索，但人脸区域未呈现（可能人脸为真实素材、经 AI 背景/风格化合成，或人脸裁剪分辨率不足）"
@@ -635,21 +725,24 @@ def analyze_video_visual(
         else:
             branch = "全画面呈现 AI 生成线索，人脸区域结果居中"
     else:
-        if face_vals and p_face_v is not None and p_face_v >= 50.0:
-            branch = "全画面未达 AI 阈值，但人脸区域呈现较强 AI 线索（可能存在局部人脸合成/替换，建议放大复核）"
+        if face_review_confounded:
+            branch = (f"全画面未达 AI 阈值；人脸区域复核偏高（{p_face_v:.1f}%），但检测到明显美颜/磨皮特征"
+                      f"（疑似指数 {beauty.get('score')}/100），更可能来自滤镜平滑而非 AI 人脸，不单独作为局部人脸线索")
+        elif face_vals and p_face_v is not None and p_face_v >= 50.0:
+            branch = "全画面未达 AI 阈值，但人脸区域呈现较强 AI 线索（可能存在局部人脸合成/替换，建议放大复核并排除美颜/小脸放大伪影）"
         elif face_vals and p_face_v is not None and p_face_v < 50.0:
             branch = "全画面与人脸区域均未呈现明显 AI 线索"
         else:
             branch = "全画面未呈现明显 AI 线索（未检出可用于复核的人脸）"
 
-    # 模型一致度：Smaug、CF 与最终判决方向是否一致；人脸分支只统计有脸帧
+    # 模型一致度：Smaug、CF 与最终判决方向是否一致；人脸分支只统计有脸帧，受美颜干扰时不计入一致度
     side_ai = p_ai_v >= 50.0
     agree_flags: list[bool] = []
     if p_sm_v is not None:
         agree_flags.append((p_sm_v >= 50.0) == side_ai)
     if p_cf_v is not None:
         agree_flags.append((p_cf_v >= 50.0) == side_ai)
-    if face_vals and p_face_v is not None:
+    if face_vals and p_face_v is not None and not face_review_confounded:
         agree_flags.append((p_face_v >= 50.0) == side_ai)
     model_agree = float(np.mean(agree_flags)) if agree_flags else 0.5
     frame_agree = max(n_above, n - n_above) / max(1, n)
@@ -683,7 +776,10 @@ def analyze_video_visual(
         "ratio": round(face_frames / max(1, n), 3),
         "face_ai_mean": round(float(np.mean(face_vals)), 2) if face_vals else None,
         "face_ai_max": round(float(np.max(face_vals)), 2) if face_vals else None,
-        "method": "OpenCV Haar 人脸检测（最大人脸，外扩 30% 裁剪）→ Smaug 复算 AI 概率",
+        "beauty_suspected": beauty_suspected,
+        "beauty_score": beauty.get("score"),
+        "face_review_confounded": face_review_confounded,
+        "method": "OpenCV Haar 人脸检测（最大人脸，外扩 30% 裁剪）→ Smaug 复算 AI 概率；同步对肤色区域做美颜/磨皮干扰评估",
     }
 
     temporal = temporal_forensics(frames)
@@ -713,10 +809,15 @@ def analyze_video_visual(
             "detail": f"全片 logit 聚合 P(AI) = {p_ai_v:.1f}%；" + "；".join(bits)
                       + f"。{n_above}/{n} 帧 ≥50%。Smaug 在 OpenFake Reddit 上 AUC 0.973，覆盖 Sora 2 / Veo 3 等视频生成帧。",
         })
-        if face_vals and p_face_v is not None and p_face_v >= 50.0:
+        if face_vals and p_face_v is not None and p_face_v >= 50.0 and not face_review_confounded:
             for_ai.append({
                 "title": "人脸区域同样呈现 AI 线索",
                 "detail": f"检出人脸的 {face_frames}/{n} 帧中，对人脸裁剪区域复算的 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%），与全画面结论一致，排除「只有背景是 AI、人脸为真实素材」的常见情况。",
+            })
+        elif face_review_confounded:
+            for_ai.append({
+                "title": "画面 AI 线索来自全画面（人脸复核受美颜干扰，不计为独立佐证）",
+                "detail": f"全画面融合 P(AI) = {p_ai_v:.1f}%；人脸区域复核 {p_face_v:.1f}% 偏高，但美颜/磨皮疑似指数 {beauty.get('score')}/100（{beauty.get('label')}），该高分可由滤镜平滑解释，不作为额外 AI 人脸证据。",
             })
         if n_above == n:
             for_ai.append({
@@ -740,7 +841,15 @@ def analyze_video_visual(
             "detail": "；".join(bits) + f"；仅 {n_above}/{n} 帧 ≥50%，画面未呈现稳定的生成模型指纹。",
         })
         # 只有人脸区域本身也不偏 AI 时，才能作为「反证」；若人脸区域 >=50%，它是 AI 线索（见下方 for_ai）
-        if face_vals and p_face_v is not None and p_face_v < 50.0:
+        if face_review_confounded:
+            against.append({
+                "title": "人脸区域复核偏高，但更可能来自美颜/磨皮滤镜",
+                "detail": f"检出人脸的 {face_frames}/{n} 帧中人脸裁剪区域 AI 复核为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%），"
+                          f"但皮肤平滑特征明显：美颜/磨皮疑似指数 {beauty.get('score')}/100（{beauty.get('label')}；"
+                          f"皮肤梯度比 {beauty['metrics']['grad_ratio']}、平坦皮肤占比 {beauty['metrics']['flat_frac']}）。"
+                          "该高分可由滤镜压平皮肤纹理造成，不能单独当作 AI 人脸线索。",
+            })
+        elif face_vals and p_face_v is not None and p_face_v < 50.0:
             against.append({
                 "title": "人脸区域复核未提示 AI 生成",
                 "detail": f"检出人脸的 {face_frames}/{n} 帧中，人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%）。",
@@ -750,11 +859,11 @@ def analyze_video_visual(
                 "title": "多模型方向一致倾向真实",
                 "detail": f"模型一致度 {model_agree * 100:.0f}%、帧间一致度 {frame_agree * 100:.0f}%；未出现扩散/视频生成常见的跨帧结构不一致或高频伪影。",
             })
-    if face_vals and p_face_v is not None and p_face_v >= 50.0 and p_ai_v < 50.0:
+    if face_vals and p_face_v is not None and p_face_v >= 50.0 and p_ai_v < 50.0 and not face_review_confounded:
         for_ai.append({
-            "title": "人脸区域出现局部 AI 线索",
-            "detail": f"全画面融合概率只有 {p_ai_v:.1f}%（背景/界面/衣服等大面积区域更像真实），但检出人脸的 {face_frames}/{n} 帧中人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%），逐帧稳定指向 AI。"
-                      "可能是局部换脸/局部重绘/数字人驱动，也可能是小脸裁剪后放大带来的伪影；建议对照采样帧联系表放大原帧人工核验。该线索只作画面旁证，不直接改写音频 AI 概率。",
+            "title": "人脸区域复核偏高（局部 AI 线索）",
+            "detail": f"全画面融合概率只有 {p_ai_v:.1f}%（背景/界面/衣服等大面积区域更像真实），但检出人脸的 {face_frames}/{n} 帧中人脸裁剪区域 AI 概率聚合为 {p_face_v:.1f}%（均值 {faces_info['face_ai_mean']}%，最高 {faces_info['face_ai_max']}%），复核偏高。"
+                      f"未检出明显美颜/磨皮特征（{beauty.get('label') if beauty.get('available') else '有效人脸帧不足，未评估'}）；可能是局部换脸/局部重绘/数字人驱动，也可能是小脸裁剪后放大、舞台柔光、浓妆或平台压缩带来的伪影，建议对照采样帧联系表放大原帧人工核验。该线索只作画面旁证，不直接改写音频 AI 概率。",
         })
 
     caveats = [
@@ -762,6 +871,7 @@ def analyze_video_visual(
         "Smaug 官方 AUC 0.973（OpenFake Reddit）等基准成绩不代表对本机任意视频的保证；Mesmer 2026 基准指出 Smaug 对最新闭源生成器的召回仍明显低于其专用双骨干模型（6 个新生成器 61.3% vs 90.7% @1%FPR），且对 AI 局部编辑（19.1%）与快速转码/压缩更弱。",
         "已实测淘汰 prithivMLmods/AI-vs-Deepfake-vs-Real-Siglip2 三分类模型：本机 11 张公开图片中 10 张真实照片被其判为 AI（7 张）或深伪（3 张），误报不可接受，未纳入评分。",
         "人脸区域复核是用主判别器对 Haar 裁剪人脸复算 AI 概率，用于验证「全画面高 + 人脸也高」的一致性，不是专门的换脸（Deepfake）鉴定；未检出人脸时不提供该分支，纯换脸视频存在漏检可能。",
+        "美颜/磨皮干扰评估（v1.14）用肤色掩膜的皮肤梯度比与平坦皮肤占比给出 0–100 疑似指数（≥60 且有效人脸帧 ≥3 时，不把「人脸区域复核偏高」当作局部 AI 线索）；它是像素启发式，不是美颜相机识别或换脸鉴定——舞台柔光、过曝、低分辨率、平台二次压缩、天生细腻皮肤、浓妆、侧脸/刘海/手持麦遮挡都可能影响取值。指数高只说明人脸复核可能被滤镜干扰，不能证明人脸是真人，也不能排除带美颜滤镜的 AI 人脸；全画面 AI 概率不因该指数改变。",
         "低分辨率（长边 <480px）、强压缩、直播推流二次编码、3D 动画/CG、重度美颜滤镜、插画/海报风格都可能引起误报或漏检；时序指标仅作描述性旁证，不计入主分。",
     ]
 
@@ -776,20 +886,39 @@ def analyze_video_visual(
         {"key": "frame_consistency", "name": "帧间一致度", "score": round(frame_agree * 100.0, 1), "max": 100,
          "detail": f"{max(n_above, n - n_above)}/{n} 帧与最终方向一致 · 逐帧 {min(frame_vals):.1f}%–{max(frame_vals):.1f}%"},
     ]
+    if beauty.get("available"):
+        bm = beauty["metrics"]
+        components.append({
+            "key": "beauty_filter", "name": "美颜/磨皮滤镜疑似（干扰旁证，不参与画面 AI 概率）",
+            "score": beauty["score"], "max": 100,
+            "detail": f"{beauty['label']} · 皮肤梯度比 {bm['grad_ratio']} · 平坦皮肤占比 {bm['flat_frac']} · 有效人脸帧 {beauty['valid_frames']}/{n}",
+        })
 
-    if face_high and p_ai_v < 50.0:
-        headline = f"全画面偏真实（画面 AI 概率 {p_ai_v:.1f}%），但人脸区域疑似 AI（{p_face_v:.1f}%）"
-    elif verdict in ("likely_ai", "possible_ai"):
-        headline = f"{label}（画面 AI 概率 {p_ai_v:.1f}%）"
+    if face_review_confounded:
+        headline = (f"{label}（画面 AI 概率 {p_ai_v:.1f}%）；人脸区域复核 {p_face_v:.1f}% 考虑为美颜/磨皮干扰，"
+                    f"不单独作为 AI 人脸线索")
+    elif face_clue["face_ai_clue"]:
+        headline = f"全画面偏真实（画面 AI 概率 {p_ai_v:.1f}%），但人脸区域复核偏高（{p_face_v:.1f}%），需排除美颜/放大伪影"
     else:
         headline = f"{label}（画面 AI 概率 {p_ai_v:.1f}%）"
     mean_frame = float(np.mean(frame_vals))
     frame_span = f"{min(frame_vals):.1f}%–{max(frame_vals):.1f}%"
+    if face_review_confounded:
+        face_sentence = (f"人脸区域 AI 复核原始值 {p_face_v:.1f}%（{face_frames}/{n} 帧检出人脸），"
+                         f"但美颜/磨皮疑似指数 {beauty.get('score')}/100，复核偏高更可能来自滤镜平滑，不单独作为 AI 人脸线索。")
+    elif face_vals and p_face_v is not None:
+        face_sentence = f"人脸区域 AI 复核 {p_face_v:.1f}%（{face_frames}/{n} 帧检出人脸）。"
+    else:
+        face_sentence = "未检出可用于复核的人脸。"
+    if beauty.get("available"):
+        beauty_sentence = f"美颜/磨皮疑似指数 {beauty['score']}/100（{beauty['label']}，有效人脸帧 {beauty['valid_frames']}/{n}）。"
+    else:
+        beauty_sentence = f"美颜/磨皮评估不可用（{beauty.get('reason', '有效人脸帧不足')}）。"
     summary = (
         f"均匀抽取 {n} 帧（约每 {info.get('duration', 0) / max(1, n):.2f} s 一帧）逐帧取证："
         f"Smaug {('%.1f%%' % p_sm_v) if p_sm_v is not None else '不可用'}、CommunityForensics {('%.1f%%' % p_cf_v) if p_cf_v is not None else '不可用'}"
         f" → 融合画面 AI 概率 {p_ai_v:.1f}%；{n_above}/{n} 帧 ≥50%（逐帧均值 {mean_frame:.1f}%，范围 {frame_span}）。"
-        + (f"人脸区域 AI 复核 {p_face_v:.1f}%（{face_frames}/{n} 帧检出人脸）。" if face_vals and p_face_v is not None else "未检出可用于复核的人脸。")
+        + face_sentence + beauty_sentence
         + f"{branch}。"
     )
     metrics = {
@@ -800,12 +929,26 @@ def analyze_video_visual(
         "p_community_forensics": round(p_cf_v, 2) if p_cf_v is not None else None,
         "p_face_ai": round(p_face_v, 2) if p_face_v is not None else None,
         "face_ai_available": bool(face_vals),
+        "beauty_filter_available": bool(beauty.get("available")),
+        "beauty_filter_score": beauty.get("score"),
+        "beauty_filter_label": beauty.get("label"),
+        "beauty_filter_suspected": beauty_suspected,
+        "face_ai_review_confounded": face_review_confounded,
         "frame_mean": round(mean_frame, 2), "frame_min": round(float(min(frame_vals)), 2),
         "frame_max": round(float(max(frame_vals)), 2), "frame_std": round(float(np.std(frame_vals)), 2),
         "model_agreement": round(model_agree * 100.0, 1), "frame_agreement": round(frame_agree * 100.0, 1),
         "frames_with_face": face_frames, "face_ratio": faces_info["ratio"],
         "face_ai_mean": faces_info["face_ai_mean"], "face_ai_max": faces_info["face_ai_max"],
         "temporal_warp_mae": temporal.get("warp_mae_median"), "temporal_cuts": temporal.get("cuts"),
+    }
+    beauty_card = {
+        "label": "美颜/磨皮滤镜评估（干扰旁证）",
+        "value": (f"{beauty['score']:.0f}/100 · {beauty['label']}" if beauty.get("available") else "不可用"),
+        "hint": (
+            (f"有效人脸帧 {beauty['valid_frames']}/{n} · 皮肤梯度比 {beauty['metrics']['grad_ratio']} · 平坦皮肤占比 {beauty['metrics']['flat_frac']} · 不参与画面 AI 概率，仅解释人脸复核是否受滤镜干扰"
+             if beauty.get("available") else
+             f"{beauty.get('reason', '有效人脸帧不足')} · 至少需 3 个有效肤色人脸帧")
+        ),
     }
     metrics_cards = [
         {"label": "抽样帧", "value": f"{n} 帧 · 每 {info.get('duration', 0) / max(1, n):.2f} s 一帧",
@@ -815,7 +958,9 @@ def analyze_video_visual(
         {"label": "CommunityForensics 复核", "value": f"{p_cf_v:.1f}%" if p_cf_v is not None else "不可用",
          "hint": "权重 0.20 · ViT-S/384 · 4803 种生成器 270 万样本 · 缺失时自动归一化"},
         {"label": "人脸区域 AI 复核", "value": (f"{p_face_v:.1f}% · {face_frames}/{n} 帧检出人脸" if face_vals and p_face_v is not None else "未检出人脸"),
-         "hint": "Haar 最大人脸外扩 30% 裁剪后用 Smaug 复算；仅验证人脸区域是否同样呈现 AI 线索"},
+         "hint": ("原始复核分；检测到明显美颜/磨皮，该分不单独作为 AI 人脸线索（见下卡）" if face_review_confounded else
+                  "Haar 最大人脸外扩 30% 裁剪后用 Smaug 复算；仅验证人脸区域是否同样呈现 AI 线索")},
+        beauty_card,
         {"label": "帧间一致度", "value": f"{n_above}/{n} 帧 ≥50% · 模型一致度 {model_agree * 100:.0f}%",
          "hint": f"逐帧范围 {frame_span}，标准差 {metrics['frame_std']} 个百分点"},
         {"label": "时序取证（描述）", "value": (f"warp 残差 {temporal.get('warp_mae_median')} · 切换 {temporal.get('cuts')} 次" if temporal.get("available") else "不可用"),
@@ -830,7 +975,8 @@ def analyze_video_visual(
     except Exception as e:  # noqa: BLE001
         log.warning("contact sheet failed: %s", e)
 
-    timeline = [{"t": f["time"], "p_ai": f["p_ai"], "p_face": f["p_face_ai"], "p_smaug": f["smaug"], "p_cf": f["community_forensics"]} for f in frames_out]
+    timeline = [{"t": f["time"], "p_ai": f["p_ai"], "p_face": f["p_face_ai"], "p_smaug": f["smaug"],
+                 "p_cf": f["community_forensics"], "beauty": f["beauty_score"]} for f in frames_out]
     return {
         "available": True, "applicable": True, "verdict": verdict, "label": label,
         "headline": headline, "summary": summary, "branch": branch,
@@ -843,7 +989,9 @@ def analyze_video_visual(
         "frames": frames_out, "timeline": timeline, "metrics": metrics, "metrics_cards": metrics_cards,
         "components": components,
         "explanations": {"for_ai": for_ai, "against_ai": against, "caveats": caveats},
-        "temporal": temporal, "faces": faces_info, "metadata_hints": hints,
+        "temporal": temporal, "faces": faces_info, "beauty_filter": beauty,
+        "face_ai_review_confounded": face_review_confounded, "face_ai_clue": bool(face_clue["face_ai_clue"]),
+        "metadata_hints": hints,
         "contact_url": contact_url,
         "video": {
             "duration": info.get("duration"), "width": info.get("width"), "height": info.get("height"),

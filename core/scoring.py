@@ -579,6 +579,9 @@ def build_explanations(
         vexp = vis.get("explanations") or {}
         for item in (vexp.get("for_ai") or [])[:2]:
             vtitle = item.get("title", "")
+            if vis.get("face_ai_review_confounded") and "人脸" in vtitle:
+                # 受美颜/磨皮干扰时，人脸复核只作干扰说明，不作为额外 AI 证据进入总证据栏
+                continue
             # 全画面以真实背景为主、但人脸区域稳定高 AI：这是画面侧最强的局部合成线索
             vstrength = 0.70 if ("人脸" in vtitle and "局部" in vtitle) else 0.60
             add(for_ai, f"画面检测：{vtitle}", item.get("detail", ""), vstrength)

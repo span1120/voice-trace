@@ -129,10 +129,19 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - v1.13 分组：`EVIDENCE_CLIPS_VERSION=2`、`GROUP_TOL_S=0.35`；改分组容差或代表选择时同步 `TECHNICAL_REPORT.md` §5.16；前端共享组只在顶部归纳面板渲染一份播放器，证据条目用 `.ev-group-jump` 跳转，不要再改回每条内联播放器。旧任务仅在内存重挂分组，不写回磁盘 `result.json` 亦可。
 - 端点只允许 `video/audio/poster`，校验 job_id 与时间范围（0.2–30 s），切片缓存在 `data/jobs/<id>/clips/`；删除任务会连同切片一起删除。不要将切片写入仓库或 `dist` 源码包。
 
+### v1.14 美颜/磨皮滤镜干扰评估维护提醒
+
+`core/beauty.py`（纯 numpy，供 CI 单测直接导入）+ `core/vision.py::_extract_beauty_features`：
+
+- 逐帧在 Haar 最大人脸框内做 YCrCb 肤色掩膜（内缩 3%、中央 15–85%×12–92%、Y>55、133<Cr<180、80<Cb<135、gray>40、开运算+腐蚀、有效肤色像素 ≥300），统一缩放到 256 px 宽；`grad_ratio = 皮肤 Sobel(幅值/4) 梯度中位 / max(1, 人脸 p95)`，`flat_frac = 皮肤中梯度 < max(1.2, 0.03×p95) 的占比`；单帧 `100×(0.60×clip((0.22−grad_ratio)/0.12)+0.40×clip((flat_frac−0.08)/0.17))`，全片取有效帧中位；有效帧 <3 判不可用。
+- 阈值：`≥60` 美颜/磨皮滤镜疑似、`35–59` 可能有轻度美颜/平滑、`<35` 未见明显美颜/磨皮特征。门控规则集中在 `resolve_face_clue(p_ai_v, p_face_v, beauty_suspected)`：只有美颜不疑似且 `p_face_v≥50%`、`p_ai_v<50%` 才输出 `face_ai_clue`；美颜疑似时 `face_ai_review_confounded=True`，不生成局部 AI 人脸线索，`core/scoring.py` 跳过该条 `for_ai`，`model_agree` 不计 face 分支。**不得写成美颜相机识别/换脸鉴定/能证明或排除 AI 人脸**；全画面 AI 概率与音频概率均不因该指数改变。
+- 改公式或阈值须同步 `tests/test_vision_beauty.py`（6 项），并至少用以下便携样本的既有采样帧 + `face_box` 复核：`50377901ecd2`（96.8，降级）、`0b740`/`03eb355b4102`（60.6，刚好过阈值）、`f5f5cda2745f`（78.2，原判决不变）、`191a7ef36b30`（仅 1 帧 → 不可用）。已有一只高/低样本见 `TECHNICAL_REPORT.md` §5.17；注意 OpenCV 读中文路径必须 `np.fromfile + cv2.imdecode`（`vision.py` 内部用 PIL 帧，无此问题）。
+- 若未来在 CI 之外直接新增 `core/vision.py` 单测，注意模块顶层导入 PIL/Torch/OpenCV，不能放进仅装 numpy/scipy 的 CI；纯逻辑测试只导入 `core/beauty.py`。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.13.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.14.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -143,7 +152,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 39 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_evidence_clips.py 10，需 numpy/scipy）
+# 2) 无模型单元测试（CI 运行；当前 45 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 8 + test_evidence_clips.py 10 + test_vision_beauty.py 6，需 numpy/scipy）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

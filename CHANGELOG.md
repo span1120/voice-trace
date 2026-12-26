@@ -2,6 +2,23 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.14.0] — 2026-12-26
+
+### 新增
+
+- **美颜/磨皮滤镜干扰评估（`core/beauty.py` + `core/vision.py::_extract_beauty_features`）**：回应「有些提示人脸可能有点 AI 痕迹，其实可能是带了美颜效果」。直播/短视频美颜会抹平毛孔、细小阴影和皮肤纹理，使裁剪后的人脸在 Smaug 眼中变成「过于干净、像合成图」，导致 `p_face_ai` 轻易冲到 90%+ 的非特异性高分。新增逐帧像素统计（仅 numpy/OpenCV，不新增模型权重、不增加显存）：Haar 最大人脸框轻微内缩（3%）→ 统一缩放到 256 px 宽 → YCrCb 肤色掩膜（Y>55、133<Cr<180、80<Cb<135，中央 15–85%×12–92% 区域，gray>40，形态学开运算 + 腐蚀，有效肤色像素 ≥300）→ 计算 `grad_ratio = 皮肤 Sobel 梯度中位 / 人脸强边缘 p95` 与 `flat_frac = 皮肤中梯度 < max(1.2, 0.03×p95) 的占比`；单帧分 `score = 100 × (0.60×clip((0.22−grad_ratio)/0.12, 0, 1) + 0.40×clip((flat_frac−0.08)/0.17, 0, 1))`；全片取有效帧中位数。阈值：≥60「美颜/磨皮滤镜疑似」、35–59「可能有轻度美颜/平滑」、<35「未见明显美颜/磨皮特征」；有效人脸帧 <3 时判不可用。
+- **「人脸区域复核」门控（`core/beauty.py::resolve_face_clue` + `core/scoring.py`）**：全画面 P(AI)<50% 且 `p_face_ai≥50%` 时，只有**未检出明显美颜/磨皮**才置 `verdict=face_ai_clue` 并进入顶层 AI 证据（权重 0.70）；若美颜疑似 ≥60，保留全画面原判决，新增 `face_ai_review_confounded=True`，不把高人脸复核分当作局部 AI 线索，改为在反证/caveat 中说明「更可能来自美颜/磨皮滤镜」。全画面 P(AI)≥50% 时原判决不变，只标记 confounded 并在 `for_ai` 中不计入额外人脸证据（`core/scoring.py` 跳过该条）。`model_agree` 在 confounded 时不计入 face 分支。**美颜指数不参与画面 AI 概率，也不改写音频 AI 概率**；模型权重、融合公式与其他阈值不变。
+- **结果 JSON 扩展**：视觉结果新增顶层 `beauty_filter`（`available/score/label/suspected/level/valid_frames/total_frames/per_frame_score/metrics/thresholds/method/note/reason`）、`face_ai_review_confounded`、`face_ai_clue`；每帧新增 `beauty_score/beauty_grad_ratio/beauty_flat_frac`；`metrics` 新增 `beauty_filter_*` 与 `face_ai_review_confounded`；`components` 新增「美颜/磨皮滤镜疑似（干扰旁证，不参与画面 AI 概率）」；`metrics_cards` 新增美颜评估卡；`faces` 与 `headline/summary/branch` 同步改写。`core/vision.py` 的不可用结果也返回结构化的不可用美颜字段，旧结果 JSON 缺字段时前端/报告自动降级不报错。
+- **结果页、打印报告与科普/技术页**：结果页画面区新增「美颜/磨皮滤镜评估」面板（指数、标签、有效帧、皮肤梯度比、平坦皮肤占比、阈值与局限）；confounded 时标签改为中性的「人脸复核偏高 · 疑美颜干扰（不作 AI 线索）」，不再显示红色「人脸区域疑似 AI」；逐帧明细表新增「美颜疑似」列；逐帧图表黄点改称「人脸原始复核 P(AI)」；打印报告新增美颜卡片与「美颜疑似」列；科普页「看 · 画面 AI」与技术原理页补充美颜误报说明、公式、阈值与实测回归。
+- **单测**：新增 `tests/test_vision_beauty.py` 6 项（像素分边界、标签阈值、不足 3 帧不可用、中位数聚合、轻度美颜档、门控规则 6 种组合），全套 **45 项**通过（纯 numpy；CI 不依赖 OpenCV/PIL/Torch）。
+
+### 回归（便携版历史样本采样帧，仅工程验证，不是准确率声明）
+
+- **高美颜 + 高人脸复核样本降级为美颜干扰**：`50377901ecd2`（p_ai 1.37%、p_face 98.5%）美颜疑似指数 **96.8**（grad_ratio 0.0956 / flat_frac 0.2415，有效 12/12 帧）→ 不再标 `face_ai_clue`，全画面仍为真实；`615239300495` 0.46%/96.36% → 指数 85.0；`a97bf37c32f2` 8.44%/94.81% → 88.9；`d438a71acbf2` 0.45%/72.88% → 89.8；`08438a3b49b8` 0.77%/57.99% → 95.0；`03eb355b4102`（=52cde0a02a02，0b740）7.09%/96.94% → **60.6**（刚好过阈值，grad_ratio 0.1373 / flat_frac 0.1588）。以上六个样本的 `verdict` 均由 `face_ai_clue` 改为全画面真实，`face_ai_review_confounded=True`。
+- **未通过人脸复核但美颜明显的样本只显示干扰提示，不改判决**：`f5f5cda2745f` 0.17%/1.58% → 指数 78.2；`fa2c2f47281e` 10.62%/2.94% → 66.8；`737b8ca6440b` 0.43%/18.48% → 92.1；`2146affaafe2` 1.01%/49.46% → 95.7（`p_face_ai` 未过 50%，不触发 confounded）。以上样本原判决（真实/倾向真实）均未改变。
+- **有效人脸帧不足保护**：新样本 `191a7ef36b30` 仅 1 个有效肤色人脸帧（重跑后 face_frames=1）→ 美颜评估 `available=False`，`score=None`，不凭单帧下结论。
+- **低美颜对照**：调研阶段无美颜/低平滑样本（如 ea22 0、23840 29）指数明显低于 35；但样本量小、均为直播场景，阈值属于工程启发式，仍需更多标注样本校准。
+
 ## [1.13.0] — 2026-12-26
 
 ### 新增
