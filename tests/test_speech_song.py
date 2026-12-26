@@ -43,7 +43,9 @@ def _synthetic(mode: str, sr: int = 16000, dur: float = 16.0) -> np.ndarray:
     pos, i = 5.25, 0
     notes = [330, 392, 440, 494, 392, 330]
     while pos < 11.5:
-        seg = (t >= pos) & (t < pos + 0.95)
+        # 每个长音后留约 0.40 s 的气口，并叠加适中混响：既像真实换气，
+        # 也让「段内底噪/尾音」在 torchcrepe 与 librosa.pyin 两种 F0 后端下都可测。
+        seg = (t >= pos) & (t < pos + 0.80)
         ph = 2 * np.pi * np.cumsum(np.full(int(seg.sum()), notes[i % len(notes)])) / sr
         sing[seg] += sum(
             amp * np.sin(h * ph + h * 0.3 * np.sin(2 * np.pi * 5.0 * t[seg]))
@@ -56,7 +58,7 @@ def _synthetic(mode: str, sr: int = 16000, dur: float = 16.0) -> np.ndarray:
         a, b = int(5 * sr), int(12 * sr)
         y[a:b] += 0.28 * sing[a:b]
         ir = rng.normal(0, 1, int(0.35 * sr)) * np.exp(-np.arange(int(0.35 * sr)) / (0.10 * sr))
-        y[a:b] += 0.7 * fftconvolve(y[a:b], ir)[: b - a]
+        y[a:b] += 0.15 * fftconvolve(y[a:b], ir)[: b - a]
         y[:a] += rng.normal(0, 0.004, a)
         y[a:b] += rng.normal(0, 0.0005, b - a)
         y[b:] += rng.normal(0, 0.004, len(t) - b)
