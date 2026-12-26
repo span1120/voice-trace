@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.11.0（2026-12-26；v1.11.0 新增大动态跨度—音色统一旁证，不参与综合概率融合；模型权重、概率融合与评分阈值同 v1.10.0）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
+**版本**：1.12.0（2026-12-26；v1.12.0 新增口腔状态—发声开口一致性旁证与每条证据的视频/音频切片追溯，不参与综合概率融合；模型权重、概率融合与评分阈值同 v1.10.0）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -655,6 +655,48 @@ $$
 
 **回归（14 个缓存样本）**：仅 AI 样本 fdf940 触发 **56.6 弱疑点**（笑意帧 48%，静态 44，控制张口度后 ρ=−0.505、p=1.6e−20、n=291、动态 72）；其余 11 个 AI 样本 46.4–52.7 常见；真唱 db66（笑意帧 21% 未达阈值、V=−0.20 未达阈值，动态 ρ=+0.07）与 f5f5（动态 ρ=+0.09）均为 50.0，不误报。`tests/test_affect.py` 7 项单测覆盖静态失配、真人边界、动态反向、张口度剔除、笑意配明亮不触发、无 blendshape 回退、无浊音不适用。
 
+### 5.13 v1.12 口腔状态—发声开口一致性（`core/oral_state.py` → `av_sync.oral_state`，旁证不改概率）
+
+**动机与边界**：洪亮、明亮或高音持续出现时，内口腔本应打开；若音轨很用力而画面里嘴几乎不张，提示口腔没有按发声需要打开（例如舌体拱起遮挡内口腔，或口型与音轨不同源）。**MediaPipe Face Landmarker 478 点不包含舌头关键点**：本模块不能直接看见舌头、不能做构音诊断，只能以可见开口度近似——内唇 18 点轮廓面积 `iaper = 内唇多边形面积 / 脸宽²`、内唇间距/眼距 `gap`、以及 MediaPipe `jawOpen` blendshape。只进入顶层证据（权重 0.62×强度，for_real 0.42×强度），**不改 AV 五分量、声画置信度与综合概率**。
+
+**输入与网格**：复用 `av_sync` 的 15 fps 统一网格；声学序列（RMS dB、谱质心 Hz、CREPE/自相关 F0 MIDI、浊音掩码、噪底）由 10 ms 网格插值，人脸口型序列按 0.08 s 居中平滑（`gap`、`iaper`、`bs_jaw`）。仅在 `voiced & db > noise_floor + 6 dB & db > −36 dB & gap/iaper 有限` 的配对帧上评估；有效配对帧 < max(30, 2.5 s × fps) 返回不可用。
+
+**发声需求**：在有效帧内分别标准化 `z(db)`、`z(log2 max(cent, 50))`、`z(midi)`，`demand = 0.45·z_db + 0.30·z_bright + 0.25·z_midi`；取 `demand` 的第 70 百分位以上，且至少一轴 z≥0.35 的有声帧作为「高需求帧」（约占前 30%）。其余有效帧为「其余帧」。
+
+**可见开口度与“嘴几乎未张开”**：`oral_open = mean(z_gap, z_iaper, z_jaw)`（无 blendshape 时只用前两项）。高需求帧中同时满足以下三条记为失配：① `gap < 0.035`（无 blendshape 时 `< 0.030`）；② `jawOpen < 0.18`（无 blendshape 时不启用该条）；③ `iaper` 低于本人有声帧第 35 百分位。连续失配段合并间隔 ≤0.12 s、保留 ≥0.20 s 的事件；总失配时长按失配帧数/fps 计算。
+
+**评分**：
+- **① 洪亮发声时的口腔开口响应（60%）**：基准 50。总失配 ≥0.50 s 才加分：高需求帧失配占比 ≥45% +28、≥30% +20、≥18% +10、≥10% +4；其中 `gap<0.02 且 jawOpen<0.08` 的极端闭合 ≥0.40 s 且占比 ≥10% 再加 6。若高需求时开口度明显大于其余帧（`Δz≥0.15 且失配占比≤12%`，或 `Δz≥0.25 且占比≤22%`），按保守规则回调 12 或 7 分，避免把个别闭口音/换气当失配。
+- **② 开口度随发声需求的变化（40%）**：基准 50。`Δz = median(oral_open[高需求]) − median(oral_open[其余])`；需求—开口 Spearman ρ（n≥30）：`ρ≤−0.10 且 p<0.05` +16；若失配 ≥0.50 s 且 `Δz≤0.05` 另 +6–10；`ρ≥0.30 且 p<0.01` −12、`ρ≥0.15 且 p<0.05` −6。
+- **综合**：`S_oral = clip(0.60·S_open + 0.40·S_coupling, 5, 95)`；≥62「口腔开放度与洪亮发声不匹配」、56–61「口腔—发声开口弱疑点」、≤44「口腔开口与发声需求较匹配」、其余常见。只有 `S_oral≥56` 且失配 ≥0.50 s、占比 ≥10% 时生成 `for_ai` 证据（附事件 `time_ranges`）；`S_oral≤44` 时生成 `for_real` 弱支持（切片取发声需求峰值附近），不改分。
+
+**输出**：`av_sync.oral_state` 含 `available/applicable/verdict/label/tone/score/headline/summary/components/metrics/metrics_cards/events/time_ranges/explanations`；新增生理特征 `iaper`（写入 `frames` 序列供审计）。结果页 AV 区展示组件、指标卡、可疑事件表、证据与局限；打印报告新增口腔状态章节；技术页/科普页同步。
+
+**6 个历史视频样本工程实测（仅校准，不是准确率声明）**：
+
+| 样本 | 高需求失配占比 / 时长 | 开口变化 Δz | 需求—开口 ρ | 口腔指数 | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| 0b740（AI 假唱） | 2.6% / 0.10 s | +0.63 | +0.26 | 40.4 | 较匹配（不硬凑证据） |
+| 2146（AI） | 3.5% / 0.13 s | +1.08 | +0.38 | 38.0 | 较匹配 |
+| f5f5（疑似真人） | 7.0% / 0.27 s | +1.23 | +0.45 | 38.0 | 较匹配 |
+| 737b（直播） | 29.4% / 1.0 s | +0.17 | +0.23 | 57.2 | 弱疑点（2 个持续事件，约 0.6 s） |
+| ea22（AI） | 22.2% / 1.4 s | +0.10 | +0.16 | 57.2 | 弱疑点（4 个持续事件） |
+| fa2c（直播） | 24.8% / 1.9 s | +0.52 | +0.30 | 54.8 | 常见（整体有开口响应，回调后不进 AI 证据） |
+
+**失灵条件**：手持麦克风/手部遮挡下唇与下巴、侧脸、低头、胡须/口罩、美颜滤镜、低分辨率、15 fps 抽帧会低估开口度；闭口音（m/b/p）、轻声、假声/头声、哼鸣、快速咬字、说唱、镜头切换、伴奏/和声串入人声轨与整体音画偏移会造成假失配或漏检。片段太短、无脸或有效配对 <2.5 s 返回不可用。`tests/test_oral_state.py` 5 项覆盖失配、自然、无 blendshape、静音与无脸。
+
+### 5.14 v1.12 证据切片追溯（`core/evidence_clips.py` + `GET /api/jobs/{id}/evidence-clip`）
+
+- **切片元数据**：`attach_evidence_clips(result, job_id)` 遍历顶层 `explanations.for_ai/for_real` 与各辅助模块证据列表（`physiology/articulation/environment/prosody/av_sync/expression_dynamics/prosody_expression/affect_congruence/oral_state/visual/pitch`），为每条证据写入 `clip`：`start/end/duration/label/kind(is video|audio)/is_video/video_url/audio_url/poster_url/download_url`；顶层写入 `evidence_clips = {version, is_video, count, note}`。新任务在 `process_file` 存盘前写入；旧任务在 `_load_result_from_disk` 读取时自动补齐（不重算模型）。
+- **时间窗口 `pick_clip_window`**：优先取证据自带 `time_ranges`（口腔失配事件、多模型同窗一致时段、局部可疑段等），否则回退时间轴中融合 P(AI) 最高的 4.04 s 窗口（无时间轴时取音频峰值片段）。先取持续最长的一段前后各补 1.5 s；不足 5 s 时围绕锚点居中扩展（贴边时向另一侧补齐，素材本身更短则取全长）；超过 15 s 时截为 15 s；起止按 0.1 s 向下/向上取整，确保覆盖原证据区间。
+- **按需生成与缓存**：首次访问 `/api/jobs/{id}/evidence-clip?kind=...&start=...&end=...` 时由 FFmpeg 截取并写入 `data/jobs/<id>/clips/`：
+  - `kind=video`（仅视频任务）：`-ss start -i source -t dur -map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart`；
+  - `kind=audio`（音频/视频任务均可）：优先 `playback.mp3`，否则 `source`，`-vn -c:a libmp3lame -q:a 4`；
+  - `kind=poster`（仅视频任务）：取窗口中点 `-frames:v 1 -vf scale=720:-2 -q:v 4` 输出 JPG。
+  - 端点限制 `0.2 ≤ end−start ≤ 30 s`（UI 只用 5–15 s），拒绝负值/倒置范围与纯音频视频切片请求；缓存命中直接返回；视频/音频响应使用 Starlette `FileResponse`（实测 Range 请求返回 206），`download=1` 附 `Content-Disposition: attachment`。
+- **结果页交互**：每条带 `clip` 的证据下方渲染「证据切片 · 时间范围 · 时长」条，视频任务提供「▶ 播放视频切片 / ♪ 只听音频切片 / 下载视频切片」；纯音频提供「▶ 播放音频切片 / 下载音频切片」。点击在证据下方内联插入 `<video controls>` 或 `<audio controls>`；视频加载失败自动降级为音频切片；再次点击折叠。打印报告证据列表附「证据切片 时间范围：下载视频切片 · 听音频切片 · 关键帧」链接。
+- **实测**：0b740 全流程重跑 36 个证据条目全部带 `clip`，无缺失；TestClient 验证视频/音频/关键帧接口均 200、`Range: bytes=0-1023` 均返回 206 与正确 `Content-Range`、`download=1` 返回附件头；证据文本未变，综合分 87.5% 不变。`tests/test_evidence_clips.py` 9 项覆盖窗口补齐/截断/多区间/非法区间/贴边补齐与视频/音频 URL 元数据。
+
 ---
 
 ## 6. 实时麦克风路径
@@ -870,9 +912,12 @@ $$
 | `core/forensics.py` | 六维声学取证 + 质量评估 |
 | `core/pitch.py` | 修音检测：CREPE/librosa F0 跟踪、半音残差圆统计、平台/瞬跳/颤音检测、0–100 评分与证据链 |
 | `core/vision.py` | 视频画面 AI 检测：均匀抽帧、Smaug + CommunityForensics 融合、Haar 人脸复核、时序描述、联系表绘制 |
-| `core/av_sync.py` | v1.4 声画跨模态一致性：MediaPipe Face Landmarker 单例、478 点口型/表情序列、LPC F1/F2、音节同步/零延迟/元音匹配/表情提前量、保守 logit 调整建议、三联图与维度卡 |
-| `core/scoring.py` | 校准、融合、局部片段、置信度、判决与解释；v1.4 追加 `av_consistency` 维度与 logit 空间保守调整；v1.5 追加整曲 AI 音乐生成校准、跨模型同窗一致证据与声画 F1 负相关线索 |
-| `core/pipeline.py` | 全流程编排（路由/分离/模型/画面检测/取证/修音/声画一致性/频谱图/结果） |
+| `core/av_sync.py` | v1.4 声画跨模态一致性：MediaPipe Face Landmarker 单例、478 点口型/表情序列（含内唇开口面积 `iaper`）、LPC F1/F2、音节同步/零延迟/元音匹配/表情提前量、语气—表情、神态—歌声情绪、口腔状态接入、保守 logit 调整建议、三联图与维度卡 |
+| `core/affect.py` | v1.10 神态—歌声情绪一致性：静态笑意/紧绷 vs 声学情绪代理 + 控制张口度的笑意—歌声动态同步 |
+| `core/oral_state.py` | v1.12 口腔状态—发声开口一致性：发声需求帧、嘴几乎未张开判定、开口响应与需求耦合评分、失配事件与证据 |
+| `core/evidence_clips.py` | v1.12 证据切片：遍历全部证据列表、选取 5–15 s 主切片窗口并写入 `clip` URL 元数据 |
+| `core/scoring.py` | 校准、融合、局部片段、置信度、判决与解释；v1.4 追加 `av_consistency` 维度与 logit 空间保守调整；v1.5 追加整曲 AI 音乐生成校准、跨模型同窗一致证据与声画 F1 负相关线索；v1.12 接入口腔状态旁证 |
+| `core/pipeline.py` | 全流程编排（路由/分离/模型/画面检测/取证/修音/声画一致性/频谱图/证据切片元数据/结果） |
 | `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/技术页/历史/麦克风弹窗） |
 | `tools/recompute_jobs.py` | 按 job_id 原地重算历史任务（保留原任务目录、source 与 requested_mode） |
 | `scripts/run_pipeline_test.py` | 命令行端到端回归（绕过 Web 服务） |

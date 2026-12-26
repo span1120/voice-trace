@@ -340,6 +340,23 @@ button{cursor:pointer;border:none;background:none}
 .reason-title{font-size:13.5px;font-weight:700;line-height:1.55;margin:0 0 3px;color:var(--text)}
 .reason-detail{font-size:12.5px;color:var(--text-2);line-height:1.78;margin:0;word-break:break-word}
 .reason-empty{padding:16px 4px;color:var(--muted);font-size:13px}
+/* 证据切片：每条证据可回放/下载的视频或音频切片 */
+.ev-clip{margin-top:8px;border:1px solid var(--line-soft);border-radius:10px;background:rgba(11,20,31,.58);padding:7px 9px}
+.ev-clip-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.ev-clip-tag{flex-shrink:0;font-size:10.5px;font-weight:700;letter-spacing:.04em;color:var(--cyan);border:1px solid rgba(61,219,201,.32);background:rgba(61,219,201,.09);border-radius:6px;padding:1px 6px}
+.ev-clip-time{font-family:var(--font-mono);font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.ev-clip-btns{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
+.ev-clip-btn{font-size:11.5px;line-height:1.5;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.025);color:var(--text-2);transition:border-color .18s,color .18s,background .18s;white-space:nowrap}
+.ev-clip-btn:hover{border-color:rgba(61,219,201,.5);color:var(--cyan);background:rgba(61,219,201,.07)}
+.ev-clip-btn.ev-clip-primary{border-color:rgba(61,219,201,.4);background:rgba(61,219,201,.11);color:var(--cyan);font-weight:600}
+.ev-clip-link{font-size:11px;color:var(--muted);text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.ev-clip-link:hover{color:var(--cyan)}
+.ev-clip-player{margin-top:8px}
+.ev-clip-player video{width:100%;max-width:420px;max-height:440px;border-radius:9px;background:#000;display:block;border:1px solid var(--line-soft)}
+.ev-clip-player audio{width:100%;max-width:480px;height:36px;display:block}
+.ev-clip-note{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.5}
+.ev-clip-warn{font-size:11.5px;color:var(--amber);margin:0 0 6px}
+@media (max-width:640px){.ev-clip-btns{margin-left:0;width:100%}.ev-clip-player video{max-height:340px}}
 .limits-panel{padding:17px 18px;border-radius:16px;border:1px solid rgba(240,189,94,.22);background:linear-gradient(160deg,rgba(44,34,16,.32),rgba(11,17,26,.65))}
 .limits-panel h3{margin:0 0 10px;font-size:14.5px;display:flex;align-items:center;gap:8px;color:#f5d38f}
 .limits-panel ul{margin:0;padding-left:18px;color:var(--text-2);font-size:12.5px;line-height:1.8}

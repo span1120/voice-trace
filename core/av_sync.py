@@ -31,6 +31,7 @@ import numpy as np
 
 from .config import APP_VERSION, MODELS_DIR, ROOT
 from .affect import analyze_affect_congruence
+from .oral_state import analyze_oral_state, oral_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -50,6 +51,8 @@ AV_MIN_CONFIDENCE_FOR_FUSION = 45.0
 
 # 口周外轮廓（MediaPipe FaceMesh 478 点索引）
 _LIP_POLY = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146]
+# 内唇轮廓：围成“口腔可见开口”的 18 个点；用于估计内口腔开口面积（不含舌头关键点）
+_INNER_LIP_POLY = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 14, 178, 88, 95]
 
 _ROWS_NOTE = "MediaPipe Face Landmarker（478 点，视频模式）逐帧 15 fps，下采样到短边约 360 px 后推理"
 
@@ -189,10 +192,13 @@ def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any
     eye_r = _dist(P[386], P[374]) / max(1e-6, _dist(P[362], P[263]))
     # 眉眼间距：眉抬时眉 y 变小，eye_y - brow_y 变大 → 正值 = 抬眉
     brow = ((P[159][1] + P[386][1]) / 2.0 - (P[105][1] + P[334][1]) / 2.0) / iod
-    xs = [P[i][0] for i in _LIP_POLY]
-    ys = [P[i][1] for i in _LIP_POLY]
-    area = 0.5 * abs(sum(xs[i] * ys[(i + 1) % len(xs)] - xs[(i + 1) % len(xs)] * ys[i] for i in range(len(xs))))
-    marea = area / (fw * fw)
+    def _poly_area(idxs: list[int]) -> float:
+        xs = [P[i][0] for i in idxs]
+        ys = [P[i][1] for i in idxs]
+        return 0.5 * abs(sum(xs[i] * ys[(i + 1) % len(xs)] - xs[(i + 1) % len(xs)] * ys[i] for i in range(len(xs))))
+
+    marea = _poly_area(_LIP_POLY) / (fw * fw)
+    iaper = _poly_area(_INNER_LIP_POLY) / (fw * fw)
     roll = math.atan2(P[263][1] - P[33][1], P[263][0] - P[33][0])
     # 嘴角高度（几何笑脸线索）：嘴角相对内唇中心上移为正，按眼距归一；张嘴发“啊”时可能变负
     corner_y = (P[61][1] + P[291][1]) / 2.0
@@ -204,6 +210,7 @@ def _landmark_features(pts: list[Any], w: float, h: float, blendshapes: list[Any
         "ogap": round(outer_gap, 5),
         "lipw": round(lipw, 5),
         "marea": round(marea, 6),
+        "iaper": round(iaper, 6),
         "jaw": round(jaw, 5),
         "eye": round((eye_l + eye_r) / 2.0, 5),
         "brow": round(brow, 5),
@@ -1345,6 +1352,9 @@ def analyze_av_sync(
     bs_brow_down_v = vseries("bs_brow_down", 0.15)
     bs_brow_inner_v = vseries("bs_brow_inner", 0.15)
     smile_geo_v = vseries("smile_geo", 0.20)
+    # 口腔状态—发声开口一致性：内唇开口面积 + 下颌张开（blendshape）
+    iaper_v = vseries("iaper", 0.08)
+    jawopen_v = vseries("bs_jaw", 0.08)
 
     has_mouth = np.isfinite(gap_v) & np.isfinite(marea_v) & np.isfinite(mar_v)
     mouth_open = np.where(has_mouth, _z(_fill_nan(gap_v)) + _z(_fill_nan(marea_v)) + _z(_fill_nan(mar_v)), np.nan)
@@ -1666,6 +1676,22 @@ def analyze_av_sync(
                               "value": f"静态 {_acm.get('static_score', '—')} · 动态 {('—' if _adr is None else f'ρ={_adr:+.2f}')} · 指数 {affect_cong['score']:.0f}/100",
                               "hint": "持续笑意/紧绷 vs 歌声低沉/明亮（静态）+ 控制张口度后的笑意变化与歌声明暗/高低同步（动态）；仅旁证不改分"})
 
+    # 口腔状态—发声开口一致性：洪亮/高亮/高音时内口腔应打开；仅用可见开口近似（不含舌头关键点）
+    try:
+        oral_state = analyze_oral_state(
+            t_grid, fps, db_g, cent_g, midi_g, voiced_g,
+            gap_v, iaper_v, jawopen_v, A["noise_floor_db"],
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV oral state analysis failed")
+        oral_state = oral_unavailable(f"口腔状态分析异常：{type(e).__name__}: {e}")
+    if oral_state.get("available"):
+        metrics["oral_state"] = oral_state.get("metrics")
+        _osm = oral_state.get("metrics") or {}
+        metrics_cards.append({"label": "口腔状态—发声开口",
+                              "value": f"高需求失配 {_osm.get('mismatch_pct', 0):.1f}% · {_osm.get('mismatch_seconds', 0):.2f} s · 指数 {oral_state['score']:.0f}/100",
+                              "hint": "洪亮/高亮/高音需求帧中嘴几乎未张开的占比；内唇开口/下颌张开近似内口腔开放，不含舌头关键点，仅旁证不改分"})
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1692,6 +1718,7 @@ def analyze_av_sync(
         "expression_dynamics": expr_dyn,
         "prosody_expression": pros_expr,
         "affect_congruence": affect_cong,
+        "oral_state": oral_state,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

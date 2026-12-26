@@ -245,8 +245,12 @@ def build_explanations(
     for_ai: list[dict[str, Any]] = []
     for_real: list[dict[str, Any]] = []
 
-    def add(lst, title, detail, strength=0.0):
-        lst.append({"title": title, "detail": detail, "strength": round(float(strength), 2)})
+    def add(lst, title, detail, strength=0.0, **extra):
+        item = {"title": title, "detail": detail, "strength": round(float(strength), 2)}
+        for _k, _v in extra.items():
+            if _v is not None:
+                item[_k] = _v
+        lst.append(item)
 
     # —— 模型证据 ——
     # 说明：证据按模型自身 50% 判决边界归类，而不是只在 ≥62 / ≤38 时才显示，
@@ -303,7 +307,8 @@ def build_explanations(
                 f"{model_names} 在同一批 4.04 秒滑窗中，有 {len(both_half)}/{n_win} 个窗口同时 ≥50% 判 AI"
                 f"（占 {cov * 100:.0f}%），连续/重叠区间约 {span_txt}。这排除了“只有某一个模型或某一个高窗把平均分拉高”的解释："
                 "不同骨干在相同时段独立给出同向判断，是逐窗层面的交叉印证。",
-                min(0.78, 0.55 + 0.25 * cov))
+                min(0.78, 0.55 + 0.25 * cov),
+                time_ranges=[[float(a), float(b)] for a, b in spans[:6]])
     # —— 整曲 AI 音乐生成检测（独立第三视角，仅歌曲） ——
     mg = result.get("music_gen") or {}
     if mg.get("applicable") and mg.get("p_ai") is not None:
@@ -356,7 +361,7 @@ def build_explanations(
         add(for_ai, "时间轴呈局部高度可疑，而非全片均匀",
             f"可疑区间：{seg_txt}；全片最低窗口仅 {fusion['low_p']:.1f}%（{_fmt_time(fusion['low_time'])}）。"
             "同一文件内出现「极高—极低」的窗口断层，符合局部替换/拼接或分段生成，建议逐段回放。",
-            0.95)
+            0.95, time_ranges=[[float(s["start"]), float(s["end"])] for s in segs[:6]])
         low_p = float(fusion.get("low_p", 50.0))
         if low_p <= 38.0:
             add(for_real, f"时间轴存在明显低分区：最低窗口仅 {low_p:.1f}%（{_fmt_time(fusion['low_time'])}）",
@@ -526,6 +531,18 @@ def build_explanations(
             for item in (ac_exp.get("for_real") or [])[:1]:
                 add(for_real, f"神态—歌声情绪：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)))
+        # 口腔状态—发声开口一致性（洪亮/高亮/高音时内口腔应打开；仅旁证，不改分）
+        oral = av.get("oral_state") or {}
+        if oral.get("applicable"):
+            oral_exp = oral.get("explanations") or {}
+            for item in (oral_exp.get("for_ai") or [])[:2]:
+                add(for_ai, f"口腔状态：{item.get('title', '')}", item.get("detail", ""),
+                    0.62 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="oral_state")
+            for item in (oral_exp.get("for_real") or [])[:1]:
+                add(for_real, f"口腔状态：{item.get('title', '')}", item.get("detail", ""),
+                    0.42 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="oral_state")
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -625,6 +642,14 @@ def build_explanations(
             limitations.append(
                 "神态—歌声情绪一致性用面部笑意/紧绷动作单元与音区/明暗声学代理比较，不是情绪识别或读心术；"
                 "真人「营业微笑」、反讽/反差演绎、舞台风格、滤镜、遮挡、低分辨率、人声分离与 15 fps 抽帧都可能造成假失配或漏检；"
+                "该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率。"
+            )
+        _oral = av.get("oral_state") or {}
+        if _oral.get("applicable"):
+            limitations.append(
+                "口腔状态—发声开口一致性用内唇轮廓面积、内唇间距与下颌张开（jawOpen blendshape）近似可见口腔开口度，"
+                "MediaPipe 478 点不含舌头关键点，不能直接看见舌体或做构音诊断；"
+                "手持麦/手部遮挡、侧脸、闭嘴闭口音、轻声/假声/头声、哼鸣、快速咬字、镜头切换、伴奏/和声串入与 15 fps 抽帧都可能造成假失配或漏检；"
                 "该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率。"
             )
     if content.get("content_type") == "song":

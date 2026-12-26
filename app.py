@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -28,6 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import find_ffmpeg, run_cmd, write_wav
+from core.evidence_clips import attach_evidence_clips, find_source_file
 from core.config import (
     ACCESS_CODE,
     APP_NAME,
@@ -74,6 +76,8 @@ ALLOWED_EXT = {
 
 # 公开体验版运行约束（本地模式默认全部关闭/不限）
 _JOB_SLOT = threading.BoundedSemaphore(1)   # 全局串行占用 GPU：多任务排队，避免并发爆显存
+_CLIP_LOCKS: dict[str, threading.Lock] = {}
+_CLIP_LOCKS_GUARD = threading.Lock()
 _RATE_LOCK = threading.Lock()
 _RATE_HITS: dict[str, list[float]] = {}
 _ACCESS_TOKEN = hashlib.sha256(("vt-access:" + ACCESS_CODE).encode("utf-8")).hexdigest()[:32] if ACCESS_CODE else ""
@@ -282,6 +286,81 @@ def _ensure_playback(job_dir: Path, source: Path) -> Path:
     return source
 
 
+def _clip_lock(key: str) -> threading.Lock:
+    with _CLIP_LOCKS_GUARD:
+        lk = _CLIP_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _CLIP_LOCKS[key] = lk
+        return lk
+
+
+def _clip_cache_file(job_dir: Path, kind: str, start: float, end: float) -> Path:
+    ext = {"video": "mp4", "audio": "mp3", "poster": "jpg"}.get(kind, "bin")
+    return job_dir / "clips" / f"{kind}_{int(round(start * 10)):06d}_{int(round(end * 10)):06d}.{ext}"
+
+
+def _ensure_evidence_clip(job_dir: Path, source: Path, kind: str, start: float, end: float, is_video: bool) -> Path:
+    """按需用 FFmpeg 生成证据切片并缓存到 <job>/clips/。失败时抛出 RuntimeError。"""
+    out = _clip_cache_file(job_dir, kind, start, end)
+    if out.exists() and out.stat().st_size > 500:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    dur = max(0.2, float(end) - float(start))
+    ff = find_ffmpeg()
+    tmp = out.with_name(out.stem + f".tmp{out.suffix}")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+    except Exception:
+        pass
+    if kind == "video":
+        if not is_video:
+            raise RuntimeError("该任务不是视频文件，无法生成视频切片")
+        cmd = [
+            ff, "-y", "-v", "error", "-nostdin",
+            "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{dur:.3f}",
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+            "-movflags", "+faststart", "-avoid_negative_ts", "make_zero", str(tmp),
+        ]
+    elif kind == "poster":
+        if not is_video:
+            raise RuntimeError("该任务不是视频文件，无法提取关键帧")
+        mid = (float(start) + float(end)) / 2.0
+        cmd = [
+            ff, "-y", "-v", "error", "-nostdin",
+            "-ss", f"{mid:.3f}", "-i", str(source), "-frames:v", "1",
+            "-vf", "scale=720:-2", "-q:v", "4", str(tmp),
+        ]
+    elif kind == "audio":
+        pb = job_dir / "playback.mp3"
+        inp = pb if (pb.exists() and pb.stat().st_size > 1000) else source
+        cmd = [
+            ff, "-y", "-v", "error", "-nostdin",
+            "-ss", f"{start:.3f}", "-i", str(inp), "-t", f"{dur:.3f}",
+            "-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "4", str(tmp),
+        ]
+    else:
+        raise RuntimeError(f"不支持的切片类型：{kind}")
+    proc = run_cmd(cmd, timeout=240)
+    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size <= 300:
+        err = ""
+        try:
+            err = (proc.stderr or proc.stdout or "")[-400:]
+        except Exception:
+            pass
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        raise RuntimeError(f"FFmpeg 生成证据切片失败（{kind} {start:.1f}–{end:.1f} s）：{err.strip() or '未知错误'}")
+    os.replace(tmp, out)
+    return out
+
+
 def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: int):
     workdir = JOBS_DIR / job_id
     state = JOB_STATE[job_id]
@@ -312,9 +391,15 @@ def _load_result_from_disk(job_id: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        r = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
+    if isinstance(r, dict) and not r.get("evidence_clips"):
+        try:
+            attach_evidence_clips(r, job_id, JOBS_DIR / job_id, find_source_file(JOBS_DIR / job_id))
+        except Exception as e:  # noqa: BLE001
+            log.warning("attach clips for old job %s failed: %s", job_id, e)
+    return r
 
 
 def _summarize_job(result: dict[str, Any]) -> dict[str, Any]:
@@ -631,6 +716,63 @@ def job_audio(job_id: str):
     return FileResponse(str(out), media_type="application/octet-stream")
 
 
+@app.get("/api/jobs/{job_id}/evidence-clip")
+def job_evidence_clip(
+    job_id: str,
+    kind: str = Query("audio"),
+    start: float = Query(0.0),
+    end: float = Query(0.0),
+    download: int = Query(0),
+):
+    """按需生成并返回某条证据对应的视频切片 / 音频切片 / 关键帧。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    kind = (kind or "audio").lower()
+    if kind not in ("video", "audio", "poster"):
+        raise HTTPException(400, "kind 仅支持 video / audio / poster")
+    start_raw, end_raw = float(start), float(end)
+    if not (math.isfinite(start_raw) and math.isfinite(end_raw)) or start_raw < 0 or end_raw <= start_raw:
+        raise HTTPException(400, "无效的切片时间范围")
+    workdir = JOBS_DIR / job_id
+    source = find_source_file(workdir)
+    if source is None:
+        raise HTTPException(404, "源文件不存在，无法生成证据切片")
+    state = JOB_STATE.get(job_id)
+    r = (state.get("result") if state else None) or _load_result_from_disk(job_id) or {}
+    info = (r.get("audio") or {}).get("info") or {}
+    vid_exts = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts", ".3gp", ".mpg", ".mpeg"}
+    is_video = bool(info.get("is_video") or info.get("has_video") or source.suffix.lower() in vid_exts)
+    if kind in ("video", "poster") and not is_video:
+        raise HTTPException(400, "纯音频任务没有视频画面，只能生成音频切片")
+    try:
+        duration = float((r.get("audio") or {}).get("duration") or info.get("duration") or 0.0)
+    except Exception:
+        duration = 0.0
+    st = round(max(0.0, start_raw), 1)
+    en = round(max(st + 0.2, end_raw), 1)
+    if dur_cap := (duration if math.isfinite(duration) and duration > 0 else 0.0):
+        if st >= dur_cap - 0.05:
+            raise HTTPException(400, "切片起点超出音频时长")
+        en = min(en, round(dur_cap + 0.05, 1))
+    if en - st > 30.0:
+        en = round(st + 30.0, 1)
+    if en <= st:
+        raise HTTPException(400, "无效的切片时间范围")
+    lk = _clip_lock(f"{job_id}:{kind}:{st:.1f}:{en:.1f}")
+    with lk:
+        try:
+            path = _ensure_evidence_clip(workdir, source, kind, st, en, is_video)
+        except Exception as e:  # noqa: BLE001
+            log.warning("evidence clip failed for %s: %s", job_id, e)
+            raise HTTPException(500, f"证据切片生成失败：{e}") from e
+    media = {"video": "video/mp4", "audio": "audio/mpeg", "poster": "image/jpeg"}[kind]
+    fname = f"evidence-{kind}-{st:.1f}-{en:.1f}.{ {'video': 'mp4', 'audio': 'mp3', 'poster': 'jpg'}[kind] }"
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+    return FileResponse(str(path), media_type=media, headers=headers)
+
+
 @app.get("/api/jobs/{job_id}/spectrogram.png")
 def job_spectrogram(job_id: str):
     if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
@@ -918,8 +1060,30 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
         + f"</td><td class='mono'>{_esc(d.get('ai_score') if d.get('ai_score') is not None else '—')}</td></tr>"
         for d in dims
     )
-    reasons_ai = "".join(f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}</li>" for x in ex.get("for_ai", []))
-    reasons_real = "".join(f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}</li>" for x in ex.get("for_real", []))
+    def _clip_ref_html(x: dict[str, Any]) -> str:
+        c = x.get("clip") if isinstance(x, dict) else None
+        if not isinstance(c, dict):
+            return ""
+        parts = []
+        dl = c.get("download_url") or c.get("audio_url") or ""
+        if dl:
+            parts.append(f"<a href='{_esc(dl)}&amp;download=1'>下载{'视频' if c.get('is_video') else '音频'}切片</a>")
+        if c.get("is_video"):
+            if c.get("audio_url"):
+                parts.append(f"<a href='{_esc(c.get('audio_url'))}' target='_blank' rel='noopener'>听音频切片</a>")
+            if c.get("poster_url"):
+                parts.append(f"<a href='{_esc(c.get('poster_url'))}' target='_blank' rel='noopener'>关键帧</a>")
+        return (
+            f"<div class='clip-ref'>证据切片 {_esc(c.get('label', ''))}（{_esc(c.get('duration', '—'))} s）："
+            + " · ".join(parts) + "</div>"
+        )
+
+    reasons_ai = "".join(
+        f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_ai", [])
+    )
+    reasons_real = "".join(
+        f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_real", [])
+    )
     limits = "".join(f"<li>{_esc(x)}</li>" for x in ex.get("limitations", []))
     timeline = r.get("timeline") or []
     rows_windows = "".join(
@@ -1070,6 +1234,7 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     prosody_html = _aux_block_html("语气与共鸣动力学（短时反差 / 共鸣跳变候选 / 高低音换声区音色锁定）", r.get("prosody") or {}, "语气与共鸣异常指数")
     prosody_expr_html = _aux_block_html("语气—表情匹配（语气强度—眉眼响应 / 语气反差—表情幅度匹配）", (r.get("av_sync") or {}).get("prosody_expression") or {}, "语气—表情失配指数")
     affect_html = _aux_block_html("神态—歌声情绪一致性（持续笑意/紧绷 vs 歌声低沉/明亮；控制张口度的笑意—歌声动态同步）", (r.get("av_sync") or {}).get("affect_congruence") or {}, "神态—歌声情绪失配指数")
+    oral_html = _aux_block_html("口腔状态—发声开口一致性（洪亮/高亮发声时内唇开口面积、内唇间距与下颌张开度是否跟得上；不含舌头关键点）", (r.get("av_sync") or {}).get("oral_state") or {}, "口腔开口失配指数")
     physiology_html = ""
     if ph.get("available") and ph.get("applicable"):
         phs = float(ph.get("score") or 0)
@@ -1297,6 +1462,7 @@ body{{margin:0;background:#080c12;color:#dce7f3;font-family:"Microsoft YaHei UI"
 header{{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #1d2a38;padding-bottom:18px;margin-bottom:24px}}
 .brand{{font-size:22px;font-weight:800;letter-spacing:1px}} .brand span{{color:#38d6c4}}
 .muted{{color:#8194a8;font-size:12.5px}} .mono{{font-family:Consolas,"JetBrains Mono",monospace}}
+.clip-ref{{margin-top:5px;font-size:12px;color:#8fb4d6;line-height:1.7}} .clip-ref a{{color:#4f9cff;text-decoration:underline;text-underline-offset:2px}}
 .hero{{border:1px solid #223244;background:linear-gradient(135deg,#0f1823,#0b1119);border-radius:16px;padding:26px 28px;margin-bottom:22px}}
 .score{{font-size:58px;font-weight:900;color:{color};line-height:1.1}} .label{{display:inline-block;background:{color}22;color:{color};border:1px solid {color}66;border-radius:99px;padding:4px 14px;font-weight:700;margin:8px 0}}
 h2{{font-size:17px;margin:28px 0 12px;border-left:3px solid #38d6c4;padding-left:10px}}
@@ -1317,7 +1483,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
 <div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
-<h2>支持「疑似 AI」的证据</h2><ul>{reasons_ai or '<li>无</li>'}</ul>
+<h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
 <h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>
 <h2>多模型独立判别</h2><table><tr><th>模型</th><th>AI 概率</th><th>平均得分</th><th>阈值</th><th>判决</th><th>耗时</th></tr>{rows_models}</table>
 {dual_view_html}
@@ -1331,6 +1497,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {expression_html}
 {prosody_expr_html}
 {affect_html}
+{oral_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

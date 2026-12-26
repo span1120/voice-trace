@@ -993,6 +993,12 @@ def _process_after_routing(
     result["spectrogram_url"] = f"/api/jobs/{job_id}/spectrogram.png" if spec_ok else None
     result["audio_url"] = f"/api/jobs/{job_id}/audio"
     result["elapsed_seconds"] = round(time.time() - t_start, 2)
+    # 证据切片追溯：每条证据绑定视频/音频切片与关键帧 URL（切片文件按需生成）
+    try:
+        from .evidence_clips import attach_evidence_clips
+        attach_evidence_clips(result, job_id, workdir, input_path)
+    except Exception as e:  # noqa: BLE001
+        log.warning("attach evidence clips failed: %s", e)
     # 存盘
     try:
         caches = result.get("models", [])

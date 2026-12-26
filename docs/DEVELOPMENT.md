@@ -47,8 +47,10 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 | `core/forensics.py` | 六维声学取证：频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态/接缝、来源元数据 |
 | `core/pitch.py` | 修音（音高校正）检测：CREPE F0、半音量化、平台、阶梯瞬跳、颤音缺失 |
 | `core/vision.py` | 视频逐帧画面 AI 检测（Smaug + CommunityForensics + 人脸区域复核） |
-| `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点 + 52 项表情 blendshape）、表情微动态、语气—表情匹配、神态—歌声情绪接入、融合调整 |
+| `core/av_sync.py` | 声画跨模态一致性（MediaPipe 478 点 + 52 项表情 blendshape）、表情微动态、语气—表情匹配、神态—歌声情绪与口腔状态接入、融合调整；v1.12 新增内唇开口面积 `iaper` |
 | `core/affect.py` | v1.10 神态—歌声情绪一致性旁证（笑意/紧绷 vs 歌声低沉/明亮；控制张口度的动态同步；纯 numpy + scipy，复用 av_sync 特征） |
+| `core/oral_state.py` | v1.12 口腔状态—发声开口一致性旁证（发声需求前 30% 高需求帧 vs 内唇开口面积/内唇间距/jawOpen；开口响应 + 需求耦合；纯 numpy + scipy，可单测） |
+| `core/evidence_clips.py` | v1.12 证据切片元数据：遍历全部证据列表、选 5–15 s 切片窗口、生成 `clip` URL（实际切片由 app.py 端点在 `clips/` 按需缓存） |
 | `core/physiology.py` | 人声生理约束筛查（跨音区音色、大动态跨度下音色统一、音高—力量/明亮度、气口；`assess_dynamic_timbre` 纯逻辑可单测） |
 | `core/articulation.py` | 发音/咬字动力学旁证 |
 | `core/environment.py` | 录音环境/现场痕迹旁证 |
@@ -111,10 +113,24 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 - 综合分不参与概率、不改 AV 五分量；进入顶层证据权重 0.62/0.40；**不能**写成情绪识别/读心术/知道歌词；
 - 改动阈值须同步 `tests/test_affect.py` 并跑缓存 14 样本回归（至少确认真唱 db66、f5f5 不误报）。
 
+### v1.12 口腔状态与证据切片维护提醒
+
+`core/oral_state.py::analyze_oral_state`：
+
+- 输入是 15 fps 统一网格上的声学序列与口型序列（`gap`、`iaper`、`bs_jaw`）；高需求帧由 `0.45×z(响度)+0.30×z(log2 谱质心)+0.25×z(音高)` 前 30% 定义，“嘴几乎未张开”= `gap<0.035`、`jawOpen<0.18` 且 `iaper` 低于本人有声帧第 35 百分位；总失配 ≥0.50 s 才加分，并设“高需求时开口度整体明显更大”的保守回调。
+- **不得写成“检测舌头/构音诊断”**：MediaPipe 478 点没有舌头关键点；文案统一写“近似可见开口度，舌体拱起遮挡内口腔会表现为开口不足，但需排除遮挡/闭口音/假声”。只作旁证，不改 AV 五分量、声画置信度与综合概率。
+- 改阈值须同步 `tests/test_oral_state.py`，并至少用 0b740、2146、f5f5（不应触发）与 737b、ea22（弱疑点边界）复核，防止把闭口音/换气或遮挡误报成“口腔失联”。
+
+`core/evidence_clips.py` + `app.py::job_evidence_clip`：
+
+- 新任务在 `process_file` 存盘前调用 `attach_evidence_clips`；旧任务在 `_load_result_from_disk` 读取时自动补齐；若新增了证据列表字段，记得在 `_iter_evidence_lists` 注册，否则该列表证据不会带 `clip`。
+- 切片窗口 5–15 s：优先证据 `time_ranges`，否则时间轴融合 P(AI) 最高窗口。改变窗口策略时同步 `tests/test_evidence_clips.py`。
+- 端点只允许 `video/audio/poster`，校验 job_id 与时间范围（0.2–30 s），切片缓存在 `data/jobs/<id>/clips/`；删除任务会连同切片一起删除。不要将切片写入仓库或 `dist` 源码包。
+
 ## 5. 前端与 API 修改
 
 - 前端是纯原生 JS/CSS/HTML，无打包步骤；修改 `static/app.js` 后执行 `node --check static/app.js`。
-- 静态资源通过 `static/index.html` 的 `?v=1.11.0` 做缓存破坏；发版时同步更新版本号。
+- 静态资源通过 `static/index.html` 的 `?v=1.12.0` 做缓存破坏；发版时同步更新版本号。
 - API 字段尽量向后兼容；新增字段可加，不要无声删除旧字段（如 `score.consensus_calibration`、`explanations.formula`、`dual_view`）。
 - 公开模式相关逻辑在 `app.py`（`VOICETRACE_PUBLIC=1`、访问口令 Cookie、IP 限流、队列、上传大小/时长限制、过期清理）；修改安全默认值需按 `SECURITY.md` 评估。
 
@@ -125,7 +141,7 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe -m compileall -q app.py core scripts tests
 node --check static\app.js
 
-# 2) 无模型单元测试（CI 运行；当前 21 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7，需 numpy/scipy）
+# 2) 无模型单元测试（CI 运行；当前 35 项：test_calibration.py 7 + test_affect.py 7 + test_physiology.py 7 + test_oral_state.py 5 + test_evidence_clips.py 9，需 numpy/scipy）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 3) 模型就绪检查与 smoke

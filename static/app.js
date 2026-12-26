@@ -326,7 +326,8 @@ function renderHome() {
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
       ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
       ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型'],
-      ['06', '声画一致性 + 表情微动态 + 语气—表情', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应/幅度匹配'],
+      ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上'],
+      ['07', '每条证据可追溯切片', '每条证据绑定 1–15 s 原视频/原音频切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3），结果页内联播放、下载复核'],
       ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
@@ -1051,7 +1052,27 @@ function renderResult(r) {
   // 证据：后端按强度截取前 8 条，前端完整展示，避免新证据被旧的 6 条上限截掉
   const reasonsAi = (ex.for_ai || []).slice(0, 8);
   const reasonsReal = (ex.for_real || []).slice(0, 8);
-  const reasonList = (list, emptyText) => list.length ? list.map((x, i) => `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p></div></div>`).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
+  let reasonUid = 0;
+  const clipHtml = (x, key) => {
+    const c = x && x.clip;
+    if (!c) return '';
+    const label = esc(c.label || '');
+    const durTxt = c.duration != null ? ` · ${Number(c.duration).toFixed(1)} s` : '';
+    let btns = '';
+    if (c.is_video && c.video_url) {
+      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="video" data-clip-src="${esc(c.video_url)}" data-clip-poster="${esc(c.poster_url || '')}" data-clip-audio="${esc(c.audio_url || '')}" data-clip-label="${label}">▶ 播放视频切片</button>`;
+      btns += `<button type="button" class="ev-clip-btn" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-label="${label}">♪ 只听音频切片</button>`;
+      btns += `<a class="ev-clip-link" href="${esc(c.download_url || c.video_url)}&download=1" download>下载视频切片</a>`;
+    } else {
+      btns += `<button type="button" class="ev-clip-btn ev-clip-primary" data-clip-id="${key}" data-clip-kind="audio" data-clip-src="${esc(c.audio_url || '')}" data-clip-label="${label}">▶ 播放音频切片</button>`;
+      btns += `<a class="ev-clip-link" href="${esc(c.audio_url || '')}&download=1" download>下载音频切片</a>`;
+    }
+    return `<div class="ev-clip" data-clip-box="${key}"><div class="ev-clip-head"><span class="ev-clip-tag">证据切片</span><span class="ev-clip-time">${label}${durTxt}</span><span class="ev-clip-btns">${btns}</span></div><div class="ev-clip-player" data-clip-player="${key}" hidden></div></div>`;
+  };
+  const reasonList = (list, emptyText) => list.length ? list.map((x, i) => {
+    const key = `evclip-${++reasonUid}`;
+    return `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p>${clipHtml(x, key)}</div></div>`;
+  }).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
   const limits = (ex.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
   // 维度卡
   const dimsHtml = dims.map((d) => {
@@ -1468,6 +1489,29 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 神态—歌声情绪一致性的局限</h3><ul>${(ac.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const oralBlock = (() => {
+    const os = av.oral_state || {};
+    if (!(os.available && os.applicable)) return '';
+    const osTone = os.verdict === 'suspicious' ? 'ai' : (os.verdict === 'natural' ? 'real' : 'neutral');
+    const osComponentsHtml = (os.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const osMetricsHtml = (os.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const osForReal = (os.explanations?.for_real || []).slice(0, 2);
+    const osEvents = (os.events || []).slice(0, 6);
+    const osEventRows = osEvents.map((e) => `<tr><td>${Number(e.start || 0).toFixed(2)}–${Number(e.end || 0).toFixed(2)} s</td><td>${Number(e.duration || 0).toFixed(2)} s</td><td>${e.mean_db ?? '—'} dB</td><td>${e.mean_centroid_hz ?? '—'} Hz</td><td>MIDI ${e.mean_midi ?? '—'}</td><td>${e.mean_gap ?? '—'}</td><td>${e.mean_jaw_open ?? '—'}</td></tr>`).join('');
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 口腔状态—发声开口一致性：洪亮/高亮/高音时内口腔是否打开 <span class="chip ${osTone}" style="margin-left:8px">${esc(os.label || '')} · ${Number(os.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(os.headline || '')}。用内唇轮廓面积（iaper）、内唇间距/眼距与下颌张开（jawOpen）近似「可见口腔开口度」，再与发声需求（响度 45% + 明亮度 30% + 音高 25%）对照：洪亮/明亮/高音持续出现时，内口腔本应打开；若画面里嘴几乎不张、内唇开口面积偏小，提示口腔没有按发声需要打开（例如舌体拱起遮挡内口腔），或画面口型与音轨不同源。MediaPipe 478 点不含舌头关键点，本模块不能直接看见舌头；手持麦遮挡、闭口音、假声/头声、镜头切换与 15 fps 抽帧都可能造成假失配，须回放对应证据切片核对。只作旁证，不改 AV 五分量与综合分。</p>
+      <div class="pv-components">${osComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${osMetricsHtml}</section>
+      ${osEventRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>可疑区间</th><th>持续</th><th>人声中位</th><th>谱质心中位</th><th>音高中位</th><th>内唇间距</th><th>jawOpen 中位</th></tr></thead><tbody>${osEventRows}</tbody></table></div><p class="extra-note">上表为达到最小持续时长（≥0.20 s）的高需求—口腔闭合失配事件；完整可疑时间段与对应证据切片见上方分项证据。</p>` : ''}
+      ${reasonList((os.explanations?.for_ai || []).slice(0, 3), '洪亮/高亮发声时未检出口腔开口与发声需求持续不匹配；这不等于证明口腔状态一定自然。')}
+      ${osForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${osForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 口腔状态—发声开口一致性的局限</h3><ul>${(os.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -1490,6 +1534,7 @@ function renderResult(r) {
     ${expressionDynBlock}
     ${prosodyExprBlock}
     ${affectBlock}
+    ${oralBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -1688,6 +1733,51 @@ function renderResult(r) {
   window.scrollTo({ top: 0 });
 }
 function initResultInteractions(r, ctx) {
+  // 证据切片：点击按钮在证据下方内联播放视频/音频切片
+  $$('.ev-clip-btn').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.clipId;
+    const box = document.querySelector(`[data-clip-player="${id}"]`);
+    if (!box) return;
+    const kind = btn.dataset.clipKind || 'audio';
+    const src = btn.dataset.clipSrc || '';
+    const label = btn.dataset.clipLabel || '';
+    const already = box.dataset.open === kind && !box.hidden;
+    document.querySelectorAll('.ev-clip-player video, .ev-clip-player audio').forEach((m) => {
+      if (m.parentElement !== box) { try { m.pause(); } catch (e) {} }
+    });
+    if (already) { box.hidden = true; box.innerHTML = ''; box.dataset.open = ''; return; }
+    if (!src) { toast('该证据没有可用的切片地址', 'err'); return; }
+    if (kind === 'video') {
+      const v = document.createElement('video');
+      v.controls = true; v.autoplay = true; v.playsInline = true; v.preload = 'metadata'; v.src = src;
+      const poster = btn.dataset.clipPoster || ''; if (poster) v.poster = poster;
+      const audioUrl = btn.dataset.clipAudio || '';
+      v.addEventListener('error', () => {
+        if (audioUrl) {
+          box.innerHTML = '<p class="ev-clip-warn">视频切片加载失败，已切换为音频切片。</p>';
+          const a = document.createElement('audio'); a.controls = true; a.autoplay = true; a.src = audioUrl; box.appendChild(a);
+        } else {
+          box.innerHTML = '<p class="ev-clip-warn">切片加载失败，请稍后重试或下载原文件。</p>';
+        }
+      });
+      box.innerHTML = ''; box.appendChild(v);
+      const note = document.createElement('div'); note.className = 'ev-clip-note';
+      note.textContent = `视频原画面 + 原声音切片 · ${label}（首次播放需截取，可能等待 1–3 秒）`;
+      box.appendChild(note);
+      v.play().catch(() => {});
+    } else {
+      const a = document.createElement('audio');
+      a.controls = true; a.autoplay = true; a.preload = 'metadata'; a.src = src;
+      a.addEventListener('error', () => { box.innerHTML = '<p class="ev-clip-warn">音频切片加载失败，请稍后重试或下载原文件。</p>'; });
+      box.innerHTML = ''; box.appendChild(a);
+      const note = document.createElement('div'); note.className = 'ev-clip-note';
+      note.textContent = `原声音切片 · ${label}（首次播放需截取，可能等待 1–2 秒）`;
+      box.appendChild(note);
+      a.play().catch(() => {});
+    }
+    box.hidden = false; box.dataset.open = kind;
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }));
   // 导出 / 打印 / 复制
   const btnExport = $('#btnExportJson');
   if (btnExport) btnExport.addEventListener('click', () => {
@@ -1710,6 +1800,8 @@ function initResultInteractions(r, ctx) {
       extra.push(`声画一致性指数：${Number(av.score).toFixed(0)} / 100（${av.label || ''}；高=不一致，仅辅助）`);
       const edC = av.expression_dynamics || {};
       if (edC.available && edC.applicable) extra.push(`表情微动态指数：${Number(edC.score || 0).toFixed(0)} / 100（${edC.label || ''}；眨眼/上半脸参与/上下半脸协同，仅旁证，不改分）`);
+      const oralC = av.oral_state || {};
+      if (oralC.available && oralC.applicable) extra.push(`口腔状态—发声开口指数：${Number(oralC.score || 0).toFixed(0)} / 100（${oralC.label || ''}；洪亮/高亮发声时口腔是否打开，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
@@ -1890,6 +1982,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', '调音师会用压缩/限制器稳定音量；现场可能播放预录和声/垫音；PA 扩声本身有延迟，镜头切换也会打乱对齐。单个镜头对不上不等于整场假。', 'caution'],
     ],
     link: '声学取证 / 声画同步分项（辅助判断）',
+  },
+  {
+    num: '12', kind: 'eye', tag: '看 · 口腔',
+    title: '声音很洪亮、很亮、很高，内口腔却始终没打开',
+    lead: '嗓子听上去很用力，嘴却只裂开一条缝；高音、强声、亮音连续出现时，下巴和口腔内部没有跟着打开。',
+    rows: [
+      ['看什么', '洪亮、明亮或飙高音时，上下内唇之间应该露出更大的口腔空间，下颌更放松地打开。可疑的是：声音持续很响很亮，嘴却一直几乎不张，或只有嘴唇皮在动、口腔内部始终是黑的窄缝；如果舌体拱起或后缩挡住内口腔，本该洪亮的音也会发闷、发不出来。'],
+      ['为什么', '洪亮、明亮、高音需要更大的口腔空间、下颌张开与舌位配合；画面若只是小声哼鸣的嘴型，或口型与声音不同源，就会出现「声音很用力、口腔没打开」的脱节。简单口型驱动常只有开合幅度，缺少内口腔打开。'],
+      ['当场试', '用 0.5 倍速看副歌最响、最高的 3–5 秒：声音冲出来那一刻，上下内唇之间有没有明显空间？下颌有没有降下来？再和同一句轻声处对比，张口幅度是不是几乎一样。'],
+      ['别误判', '软件看不到舌头，只能看内唇开口面积、内唇间距与下颌张开度；手持麦遮住下唇/下巴、侧脸低头、闭口音（m/b/p）、假声/头声、哼鸣、快速咬字，以及训练有素的歌手嘴巴张得小，都可能造成假失配。不要只凭「嘴小」认定 AI，要回放切片看是否遮挡、是否持续。', 'caution'],
+    ],
+    link: '口腔状态—发声开口一致性（洪亮/明亮/高音需求帧 vs 内唇开口面积/下颌张开，仅旁证不改分）',
   },
 ];
 
@@ -2492,6 +2596,15 @@ function renderTech() {
         <tr><td><b>② 表情—歌声情绪同步（45%）</b></td><td>先把「笑意信号 = 0.65×微笑 blendshape + 0.35×几何嘴角上移」对张口度 mar 做最小二乘回归取残差，剔除「高音张嘴把嘴角拉平」的机械伪相关；再把残差笑意与歌声情绪代理（0.55×音高 z + 0.45×log2 谱质心 z）各做 0.8 s 平滑，仅在有效人脸且浊音帧上算 Spearman ρ 与 p（至少 4 秒、n≥60）。</td><td>显著反向（ρ≤−0.50 且 p&lt;0.001 得 72；ρ≤−0.35 且 p&lt;0.01 得 63；ρ≤−0.22 且 p&lt;0.05 得 56）说明「歌声变亮/升高时笑意反而收，或歌声变暗时笑意反而强」，神态与声音按两套节奏走。显著同向（ρ≥0.35 得 42、≥0.20 得 46）只作弱支持，不能证明真实。</td><td>表情幅度本身很小或歌声起伏不足时动态按中性 50；遮挡、滤镜、镜头仰俯、咬字与面部追踪抖动仍可能残留；15 fps 抽帧与低分辨率会削弱信号。</td></tr>
       </tbody></table>
       <p class="extra-note">档位与「语气—表情匹配」一致：≥62 明显失配 · 56–61 弱疑点 · ≤44 自然同向 · 其余常见。综合分 = 0.55×静态 + 0.45×动态。本机样本实测：AI 假唱 fdf940 56.6（弱疑点：持续笑意 48% 有效帧，静态与明亮歌声同向 44 分，但控制张口度后笑意与歌声走向显著相反 ρ=−0.505，p=1.6e−20，动态 72 分 → 进入顶层证据栏）；AI 08438、0b740、125416、144228、ea22、2146、67b3、23840、4322、9f1c 均 50–52.7 常见（不触发，不硬凑证据）；真人 f5f5 50.0、db66 50.0（db66 笑意帧 21% 低于阈值、V=−0.20 未达低沉阈值）不误报。样本少、片段短，只作工程校准；阈值仍偏保守，明确反例仍由人工听审复核。</p>
+    </section>
+    <section class="panel tech-block reveal reveal-d1">
+      <h2>${icon('visual', 19)} 口腔状态—发声开口一致性（视频，仅可见人脸，0–100 失配倾向，v1.12 新增）</h2>
+      <p class="extra-note" style="margin-top:0">针对「洪亮的声音应发出来时内口腔应该打开；若舌头拱起遮挡住内口腔，这个音也发不出来」：本模块用 MediaPipe 内唇轮廓面积（iaper）、内唇间距/眼距与下颌张开（jawOpen blendshape）近似可见口腔开口度，再与发声需求对照。<b>MediaPipe 478 点不含舌头关键点，本模块不能直接看见舌头或做构音诊断</b>；舌体拱起遮挡内口腔会表现为可见开口不足，但手持麦遮挡、闭口音、假声/头声等也会造成假失配，必须回放证据切片人工复核。只作旁证、不改 AV 五分量与综合概率。</p>
+      <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI/口型不同源</th><th>什么时候失灵</th></tr></thead><tbody>
+        <tr><td><b>① 洪亮发声时的口腔开口响应（60%）</b></td><td>仅在「有声 + 高于噪底 6 dB + 高于 −36 dB + 人脸可见」的配对帧上：发声需求 = 0.45×响度z + 0.30×log2谱质心z + 0.25×音高z，取前 30% 为高需求帧；“嘴几乎未张开” = 内唇间距/眼距 &lt; 0.035、jawOpen &lt; 0.18 且内唇开口面积低于本人有声帧第 35 百分位。失配需持续 ≥0.50 s 才计分：高需求帧失配占比 ≥45% +28、≥30% +20、≥18% +10、≥10% +4；其中 gap&lt;0.02 且 jawOpen&lt;0.08 的极端闭合 ≥0.40 s 再加 6；若高需求帧开口度明显大于其余帧，按保守规则回调 7–12 分。</td><td>洪亮、明亮、高音需要更大的口腔空间与下颌张开；声音持续很用力而画面口腔开口始终很小，说明口腔没有按发声需要打开（例如舌体拱起遮挡内口腔），或画面口型与音轨不同源。高需求帧中位响度/谱质心/音高与开口指标会一起写入报告，方便核对不是「安静片段」。</td><td>手持麦挡住下唇/下巴、手部动作、侧脸、低头、胡须/口罩、美颜滤镜、低分辨率、15 fps 抽帧都会低估开口度；闭口音（m/b/p）、轻声、假声/头声、哼鸣、说唱、镜头切换、伴奏/和声串入人声轨都会造成假失配。</td></tr>
+        <tr><td><b>② 开口度随发声需求的变化（40%）</b></td><td>把内唇间距、内唇开口面积与 jawOpen 标准化合成为可见开口度；比较高需求帧与其余有声帧中位开口度 Δz，并计算发声需求与开口度的 Spearman ρ/p（n≥30）。ρ≤−0.10 且 p&lt;0.05 加 16；高需求开口不增反降且 Δz≤0.05 加 6–10；ρ≥0.30 且 p&lt;0.01 减 12、≥0.15 且 p&lt;0.05 减 6。</td><td>真实演唱中响度/亮度/音高上升通常伴随更充分张口；若声音越洪亮、越亮、越高，口型反而越收，提示口腔动作与音轨需求脱节。</td><td>演唱风格克制、头声/假声、咬字很紧的歌手可能整体张口都小；镜头角度和遮挡会改变几何开口；短片段（有效配对 &lt; 2.5 s）不给结论。</td></tr>
+      </tbody></table>
+      <p class="extra-note">档位：≥62 明显不匹配 · 56–61 弱疑点 · ≤44 与发声需求较匹配 · 其余常见。综合分 = 0.60×开口响应 + 0.40×耦合。本机 6 个视频样本工程实测（仅校准，不是准确率）：0b740 失配 2.6%、Δz=+0.63 → 40.4 较匹配；2146 失配 3.5%、Δz=+1.08 → 38.0 较匹配；f5f5 失配 7.0%、Δz=+1.23 → 38.0 较匹配；737b 高需求帧 29.4% 嘴几乎未张开、累计约 1.0 s → 57.2 弱疑点；ea22 22.2%、约 1.4 s → 57.2 弱疑点；fa2c 虽有个别闭合事件但整体 Δz=+0.52、ρ=+0.30 → 54.8 常见（不硬凑证据）。阈值偏保守，高分需回放切片排除遮挡与闭口音，低分不能证明真人。</p>
     </section>
   </div>
 
