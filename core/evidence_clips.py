@@ -195,6 +195,7 @@ _SCOPE_LABELS = {
     "multivoice": "多声源—双声重叠/极速换声",
     "technique_state": "技巧—口颌状态",
     "consonant_posture": "辅音口型—声学失配",
+    "breath_capacity": "气口—长句长音生理一致性",
     "speech_song": "唱—说声学差异",
 }
 
@@ -223,6 +224,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
             ("preparation", av.get("preparation")),
             ("technique_state", av.get("technique_state")),
             ("consonant_posture", av.get("consonant_posture")),
+            ("breath_capacity", av.get("breath_capacity")),
         ):
             if not isinstance(sub, dict):
                 continue

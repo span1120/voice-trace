@@ -425,7 +425,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.23.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.24.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -542,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.23</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.24</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -2026,6 +2026,58 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 辅音口型—声学失配的局限</h3><ul>${(cs.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const breathBlock = (() => {
+    const bc = av.breath_capacity || {};
+    if (!(bc.available && bc.applicable)) return '';
+    const bcTone = (bc.verdict === 'suspicious' || bc.verdict === 'weak') ? 'ai' : (bc.verdict === 'natural' ? 'real' : 'neutral');
+    const bcComponentsHtml = (bc.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 疑点倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const bcMetricsHtml = (bc.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const bcStatus = {
+      no_breath_window: '段前无换气停顿', short_pause: '段前停顿/气口过短',
+      short_visual_breath: '画面吸气短促/偏浅', pause_no_visible_breath: '停顿短且未见张口吸气',
+      pause_video_unclear: '停顿短且画面气口不可辨', supported_visible_breath: '可见深吸气（有支撑）',
+      moderate_visual_breath: '可见中等吸气', unknown_start: '片段开头，无前文',
+    };
+    const bcNum = (v, d = 2) => (v == null || !isFinite(Number(v)) ? '—' : Number(v).toFixed(d));
+    const bKind = isVideo ? 'video' : 'audio';
+    const bcEvents = (bc.events || []).slice(0, 14);
+    const bcRows = bcEvents.map((e) => {
+      const a = Number((e.time_range || [0, 0])[0] || 0), b = Number((e.time_range || [0, 0])[1] || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${bKind}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const isMis = e.type === 'visual_gasp_audio_continuous' || e.type === 'audio_breath_no_visual';
+      let badge = '连续乐句', tip = '';
+      if (e.type === 'long_note') { badge = '持续单音'; tip = `中位 MIDI ${bcNum(e.pitch_median_midi, 1)} · 波动 ${bcNum(e.pitch_range_st, 1)} 半音`; }
+      else if (e.type === 'visual_gasp_audio_continuous') { badge = '张口但音频不断'; tip = `峰 ${bcNum(e.peak_exc, 1)}σ · 半宽 ${bcNum(e.half_width_s)} s · 内唇间距 ×${bcNum(e.peak_gap_ratio, 1)} · 音频凹陷仅 ${bcNum(e.audio_db_dip, 1)} dB（所在长音 ${bcNum(e.note_start, 1)}–${bcNum(e.note_end, 1)} s）`; }
+      else if (e.type === 'audio_breath_no_visual') { badge = '吸气声但口型闭合'; }
+      let supTxt = '';
+      if (!isMis) {
+        const sup = e.support || {}, vb = sup.video_breath || {};
+        supTxt = bcStatus[sup.status] || '—';
+        if (sup.pre_gap_s != null) supTxt += ` · 段前停顿 ${bcNum(sup.pre_gap_s)} s`;
+        if (sup.support_ratio_audio != null) supTxt += ` · 音频支撑比 ${bcNum(sup.support_ratio_audio, 0)}:1`;
+        if (sup.support_ratio_visual != null) supTxt += ` · 画面支撑比 ${bcNum(sup.support_ratio_visual, 0)}:1`;
+        if (vb.present) supTxt += ` · 可见吸气半宽 ${bcNum(vb.half_width_s)} s / ${bcNum(vb.peak_exc, 1)}σ`;
+        else if (vb.evaluated) supTxt += ' · 未见清晰吸气口型';
+        else supTxt += ' · 画面口型不可评估';
+      }
+      const tone = (e.suspicious || isMis) ? 'ai_soft' : 'neutral';
+      return `<tr><td><span class="chip ${tone}" style="padding:1px 6px;font-size:10.5px">${esc(badge)}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s（${bcNum(e.duration_s, 1)} s）<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(e.detail || '')}${tip ? `<br><small>${esc(tip)}</small>` : ''}</td><td>${esc(supTxt || '—')}</td></tr>`;
+    }).join('');
+    const bcForReal = (bc.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('wave', 16)} 气口—长句长音生理一致性：超长不换气、气口短促能否撑起随后的发声 <span class="chip ${bcTone}" style="margin-left:8px">${esc(bc.label || '')} · ${Number(bc.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(bc.headline || '')}。v1.24 从三个角度做联合旁证：① <b>超长连续演唱</b>——连续活跃浊音（可桥接 ≤60 ms 闭口）≥12 s 起疑、≥20 s 明显、≥30 s 极端；<b>持续单音</b>——同一音高（允许常见颤音）≥10 s 起疑、≥16 s 明显、≥24 s 极端；② <b>气口支撑</b>——超长段之前应有可换气停顿，若几乎没有停顿（&lt;0.10 s）、停顿/画面可见吸气过短过浅，或用「连续段时长 ÷ 前气口时长」算出的支撑比明显吃紧，则记为气口支撑可疑；③ <b>画面气口对应</b>——有视频时检查音频吸气噪声是否对应可见张口吸气、持续长音中画面疑似张口吸气而音频毫不中断。只作旁证：不改 AV 五分量、声画置信度与综合 AI 概率；口周张开不是肺活量测量，请回放切片人工核对。</p>
+      <div class="pv-components">${bcComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${bcMetricsHtml}</section>
+      ${bcRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>类型</th><th>时间范围 / 对应切片</th><th>音频/画面读数</th><th>气口与支撑</th></tr></thead><tbody>${bcRows}</tbody></table></div><p class="extra-note">上表按严重度/时长排列超长连续段与气口失配事件；每行都附原视频/音频切片，点击可直接回放核对「气口在哪里、有多短、后面的长音/长句有多长」。仅分析声画前 60 秒；片段开头的超长段因缺少前文不归责于无气口。</p>` : ''}
+      ${reasonList((bc.explanations?.for_ai || []).slice(0, 3), '未观察到足够强的超长不换气或气口失配旁证；这不等于证明尾音/气口一定自然。')}
+      ${bcForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${bcForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 气口—长句长音生理一致性的局限</h3><ul>${(bc.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -2052,6 +2104,7 @@ function renderResult(r) {
     ${prepBlock}
     ${techniqueBlock}
     ${consonantBlock}
+    ${breathBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -2088,6 +2141,7 @@ function renderResult(r) {
   if (av.preparation?.available && av.preparation?.applicable) chips.push(`<span class="chip ${av.preparation.verdict === 'suspicious' || av.preparation.verdict === 'weak' ? 'ai' : (av.preparation.verdict === 'natural' ? 'real' : 'neutral')}">预备动作 ${Number(av.preparation.score || 0).toFixed(0)} / 100 · ${esc(av.preparation.label || '')}</span>`);
   if (av.technique_state?.available && av.technique_state?.applicable) chips.push(`<span class="chip ${av.technique_state.verdict === 'suspicious' || av.technique_state.verdict === 'weak' ? 'ai' : (av.technique_state.verdict === 'natural' ? 'real' : 'neutral')}">技巧—口颌 ${Number(av.technique_state.score || 0).toFixed(0)} / 100 · ${esc(av.technique_state.label || '')}</span>`);
   if (av.consonant_posture?.available && av.consonant_posture?.applicable) chips.push(`<span class="chip ${av.consonant_posture.verdict === 'suspicious' || av.consonant_posture.verdict === 'weak' ? 'ai' : (av.consonant_posture.verdict === 'natural' ? 'real' : 'neutral')}">辅音口型 ${Number(av.consonant_posture.score || 0).toFixed(0)} / 100 · ${esc(av.consonant_posture.label || '')}</span>`);
+  if (av.breath_capacity?.available && av.breath_capacity?.applicable) chips.push(`<span class="chip ${av.breath_capacity.verdict === 'suspicious' || av.breath_capacity.verdict === 'weak' ? 'ai' : (av.breath_capacity.verdict === 'natural' ? 'real' : 'neutral')}">气口长音 ${Number(av.breath_capacity.score || 0).toFixed(0)} / 100 · ${esc(av.breath_capacity.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
@@ -2554,6 +2608,8 @@ function initResultInteractions(r, ctx) {
       if (techC.available && techC.applicable) extra.push(`技巧—口颌状态指数：${Number(techC.score || 0).toFixed(0)} / 100（${techC.label || ''}；强颤音时口唇/下颌可见微抖、高音用力时口颌/面部吃力反应，仅旁证，不改分）`);
       const consC = av.consonant_posture || {};
       if (consC.available && consC.applicable) extra.push(`辅音口型—声学失配指数：${Number(consC.score || 0).toFixed(0)} / 100（${consC.label || ''}；齿音/唇音/舌音可见口型体态在同期音频缺少对应辅音声学标记，${consC.metrics?.mismatch_total ?? 0}/${consC.metrics?.assessable_total ?? 0} 次失配，仅旁证，不改分）`);
+      const bcC = av.breath_capacity || {};
+      if (bcC.available && bcC.applicable) extra.push(`气口—长句长音生理一致性指数：${Number(bcC.score || 0).toFixed(0)} / 100（${bcC.label || ''}；最长连续 ${Number(bcC.metrics?.longest_run_s || 0).toFixed(1)} s、最长单音 ${Number(bcC.metrics?.longest_note_s || 0).toFixed(1)} s，气口支撑可疑 ${bcC.metrics?.support_suspicious_count ?? 0} 段，画面气口疑点 ${bcC.metrics?.visual_mismatch_count ?? 0} 次，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const mvC = r.multivoice || {};
@@ -2786,6 +2842,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', '正常发 i/e 等展唇元音、微笑、抿唇也会展唇或收唇；侧脸、低头、手持麦挡住嘴、美颜磨皮、低分辨率、15 fps 抽帧会让动作看不见；Demucs 分离、降噪、去齿音（de-esser）、压缩与混响会削弱甚至抹掉辅音声学痕迹。软件看到的“舌音”只是中性唇短暂收窄的可见代理，并不能看见舌头；必须回放切片并排除刻意对口型、无声默唱和滤镜干扰。', 'caution'],
     ],
     link: '辅音口型—声学失配（齿音/唇音/舌音可见口型代理 vs 同期音频能量凹陷/起音/高频擦音/非浊音噪声；仅旁证不改分，可回放对应切片）',
+  },
+  {
+    num: '15', kind: 'eye', tag: '看 · 气口与超长音',
+    title: '一口气超长不换气，段前却没看到像样的吸气；短促提气撑不起后面的长句/长音',
+    lead: '连续十多秒甚至二三十秒不换气，画面里要么看不到吸气，要么只短暂张一下嘴、吸得很浅；或者长音中途嘴像在吸气，声音却一点没断。',
+    rows: [
+      ['看什么', '挑出最长的连续乐句或持续最久的一个音，盯住它开始前的 1–2 秒：有没有可辨认的张口/下颌下降吸气动作，吸了多久、有多深？和后面的连续时长相比是否明显不够？再看长音中段：嘴是否突然像“换气”一样张开、甚至肩膀/胸口也动了一下，但音高和音量完全没有断开或凹陷。'],
+      ['为什么', '人的肺活量与耗气速度有限，持续发声必须换气；合格的换气通常需要可见的吸气动作与一定时长支撑。AI 假唱不会疲倦，可能无气口连唱、拖出超出常见生理常模的超长句或单音，或靠嘴型门控在长音里张嘴“演吸气”却不让音频中断。需要注意：肺活量个体差异很大，训练有素的歌手、特殊呼吸技巧（循环呼吸等）也可能比常人更久；反过来，鼻子吸气、浅气或镜头没拍到不代表没换气。'],
+      ['当场试', '用 0.5 倍速回放最长的一句/一个长音，从段前 2 秒看到段后 2 秒：① 先只听，卡住换气停顿和最长不换气时长；② 遮住声音只看嘴、看肩颈，记下吸气动作出现多久；③ 合起来对照：气口与停顿是否对得上、短促浅吸气后是否接到超长不中断发声。再把长音中段的“疑似张口吸气”单独循环，听声音有没有哪怕 0.1 秒的气口或变弱。'],
+      ['别误判', '口周张开只是可见代理，不等于真实肺活量或胸腹呼吸；侧脸、遮挡、低头、鼻吸、美颜滤镜、15 fps 抽帧、伴奏/和声串入、人声分离/降噪/混响、剪辑拼接与片段从中间开始都会造成误判或漏检。连续 10 秒以上的长音也可能是编曲尾音、延音效果或特殊技巧，必须回放原文件切片核实，不能单凭“看不到吸气”指控。', 'caution'],
+    ],
+    link: '气口—长句长音生理一致性（超长连续乐句/持续单音 + 段前气口缺失或短促 + 画面气口与音频是否对应；仅分析前 60 秒，仅旁证不改分，可回放对应切片）',
   },
 ];
 
@@ -4096,6 +4164,18 @@ function renderTech() {
       <tr><td><b>② 无气口极速双音色交替（40%）</b></td><td>RMS（1024/160）求活跃帧（&gt;max(−42 dB, 峰值−38 dB) 且谱平坦度 &lt;0.35）；MFCC 13 维（n_fft=512、hop=160、48 mel、fmin 60、fmax=min(7600, sr/2−100)）平滑 7 帧；YIN 基频；连续浊音内部非浊音 ≤4 帧（40 ms）桥接、最少 1.4 s；2.4 s 局部滑窗、0.8 s 步进，逐窗 z-score 后用 SVD 第一主成分 20/80 分位初始化做确定性 2-means（20 次迭代），要求簇距 d≥1.25、簇内离散 ≤0.72；3 帧多数滤波后 RLE，要求单段 0.12–0.60 s、连续 ≥4 个短段（≥3 次切换），且 2.2 s 内最多切换 ≥3 次；重叠候选合并后在合并区间重新聚类细化，要求内部最长非浊音间隙 ≤50 ms。同时给出同音高匹配 MFCC 距离（两簇各有 ≥8 个音高差 ≤1 半音匹配帧时）与两簇中位音高差。</td><td>真人换音色需要切换发声位置/共鸣腔，通常伴随换气、喉位调整或可闻过渡；在几乎无气口（内部非浊音 ≤50 ms）的连续浊音里，两套音色在 0.1–0.6 s 内反复来回切换，更像两套音源被快速拼接/交替触发，或 AI 把双人声线极短间隔无缝切换，而不是单人的自然演唱。</td><td>约德尔/真假声/头声胸声快速交替、口技/Beatbox、花腔、角色音模仿、哭腔/笑腔颤音、强烈颤音与快速咬字都可能造成两个 MFCC 簇而无长气口，从而误报；有换气/清音间隙（&gt;50 ms）的切换本模块不视为“无气口”；同一人前后音色本就多变或音高相差很大时，MFCC 差异不一定是两个人；Demucs 分离、压缩、混响与麦克风染色也会改变 MFCC。</td></tr>
     </tbody></table>
     <p class="extra-note">评分与档位：两项均未检出 → 38/100「未见双声重叠或极速换声」。同时双声重叠：dual_score = 56 + 38×ev，其中 ev = clip(0.50×min(1, 累计秒/1.0) + 0.20×min(1, 最长段/0.8) + 0.15×min(1, (段数−1)/2) + 0.15×min(1, 最大残差谐波占比/0.35), 0..1)；<b>累计双声 &lt;0.85 s 的短碎片只给弱疑点、分数封顶 63</b>，防和声垫音/混响/分离伪影误判强。极速换声：switch_score = 56 + 38×ev_sw（持续、切换次数、2.2 s 峰值、簇距等合成）；<b>仅检出极速换声时综合分向 50 收缩并封顶 63，不单独判强</b>。两项都检出 → 综合 = 0.60×dual_score + 0.40×switch_score。档位：≥64 且存在双声重叠 →「疑似多声源（双声重叠/极速换声·弱旁证）」；≥58 →「多声源迹象（弱疑点）」；≤42 →「未见双声重叠或极速换声」；其余常见。所有事件给出起止时间、时域切片范围与详细读数（主/次基频、音程、残差谐波占比；切换次数、单段中位 ms、簇距 d、内部最长非浊音间隙），可在证据切片区点击回放核对。画面只提供“是否持续检出主要人脸”的弱参考（无法判断现场人数，不能排除画外和声/双人合唱）。本模块不进入概率融合；阈值是小样本工程设定，仅用合成信号与历史样本做过初步校准，还需要真实双人合唱、约德尔、口技与更多 AI 双声样本系统评估。</p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 气口—长句长音生理一致性：超长不换气、气口短促能否撑起随后的连续发声（视频/音频，0–100 疑点倾向，v1.24 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「AI 假唱无气口、超长一句话或超长单音超出常见人类生理常模；视频里的气口与音频停顿不对应，或气口短促压根撑不起随后的超长音」：在能量/浊音连续段上寻找超长连续乐句与持续单音，并对照段前换气停顿、可见吸气口型与支撑比；有视频时再检查长音中疑似张口吸气但音频不断、音频有吸气声但画面闭口。<b>边界：只分析声画前 60 秒；肺活量个体差异大，训练有素歌手、特殊呼吸技巧、录音剪辑/拼接可能突破常模；口周张开只是可见代理，不是胸腹呼吸或肺活量测量，支撑比不是呼吸生理测量；尚无确认 AI 阳性样本校准强/弱门槛。只作旁证，不改 AV 五分量、声画置信度与综合 AI 概率。</b></p>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 气口失配</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 超长连续乐句 / 持续单音（45%）</b></td><td>活跃帧 = 浊音占比 &gt;0.5 且响度高于 <span class="mono">max(底噪+6 dB, −42 dB)</span>；桥接 ≤60 ms 闭口，段内间隙 ≤80 ms、活跃占比 ≥80%。<b>连续乐句</b> ≥12 s 起疑、≥20 s 明显、≥30 s 极端；<b>持续单音</b> ≥10 s 起疑、≥16 s 明显、≥24 s 极端：20 Hz 步长、0.31 s 平滑后音高 5–95% 跨度 ≤2.2 半音且最大偏离中位 ≤1.6 半音（保留 4–8 Hz 常见颤音）。原始分 <span class="mono">raw = 54 + 38×clip((最长 − 10)/20, 0, 1)</span>（单音基线 8 s、跨度 16 s），按最长的乐句/单音取较高者；没有 ≥10 s 连续段且无 ≥8 s 单音时本分量与整体不适用。</td><td>正常人持续发声需要换气；AI 假唱不会疲倦，可生成超出常见肺活量与耗气速度的超长乐句或无限延长单音。连续活跃浊音超过 10–12 秒仍未出现可辨停顿，属于偏离常模的保守疑点。</td><td>训练有素的歌手、循环呼吸/特殊技巧、长尾音混响、延音效果器、伴奏/和声串入会把短停顿填平；快速说唱、人声分离/降噪会改变能量与浊音；片段只有前 60 秒，长歌后段不分析。</td></tr>
+      <tr><td><b>② 气口—超长段支撑（35%）</b></td><td>在超长段开始前 1.5 s 内寻找停顿/非浊音换气窗口。前气口 &lt;0.10 s → 无换气窗口；0.10–0.30 s → 短停顿；0.30–0.42 s 且段 ≥14 s → 短停顿。<b>有视频时</b>用口周/下颌代理 <span class="mono">openness = z(gap) + 0.55×z(jawOpen)</span> 找可见吸气：幅度 ≥1.2σ、半宽 ≥0.08 s、内唇间距 ≥1.15 倍基线；深长吸气 ≥2.0σ、半宽 ≥0.30 s、≥1.25 倍；短浅 = 半宽 ≤0.22 s 或 &lt;1.8σ 或 &lt;1.25 倍。<b>支撑比</b> = 连续段时长 ÷ max(前气口或可见吸气半宽, 0.12 s)；35:1 起算偏紧、100:1 明显吃紧。片段从 0 s 起唱因无前文不归责；充分深长吸气给反证。</td><td>换气需要时间：很短的停顿或浅吸气很难支撑随后十几秒以上的连续发声。若超长段前几乎无停顿、或画面只看到短促张口就立刻接超长强声，提示声源不需要真实换气，或口型只是在演换气。</td><td>肺活量个体差异大；鼻吸、侧脸、遮挡、低头、15 fps 抽帧、美颜滤镜会让可见吸气漏检；手持麦挡住口周；停顿可能是句间伴奏/压缩造成；支撑比不是呼吸流量测量。</td></tr>
+      <tr><td><b>③ 画面气口—音频对应（20%）</b></td><td>① <span class="mono">audio_breath_no_visual</span>：音频前气口 0.08–0.70 s 内检出吸气样噪声，但画面口型 clear_absent（基本闭合），且后接超长段 ≥10 s；② <span class="mono">visual_gasp_audio_continuous</span>：持续长音内出现疑似张口吸气峰（局部峰 ≥2.8σ、内唇间距 ≥1.6 倍基线、峰 gap ≥0.15、半宽 0.08–0.45 s，相邻 ≤0.8 s 合并、每段最多 5 次），同期音频仍持续活跃（active ≥0.90）且能量无 &gt;2.0 dB 凹陷。每类失配带 <span class="mono">time_range</span> 并进入证据切片。</td><td>真实吸气通常同时有音频气口与可见口型；若声音在吸气而嘴不动，或长音中嘴明显张开吸气而声音毫不断开、毫无能量凹陷，提示音频与画面可能不同源（嘴型门控/对口型）。</td><td>鼻子吸气、闭嘴/微张口吸气、镜头切走、遮挡、低分辨率与 15 fps 会让真实吸气看不见；音响扩声、混响/延迟、分离伪影可在能量上补平短凹陷；只检查口周不是胸腹呼吸。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分公式：三分量各得 0–100 原始倾向分（50 = 中性），按 0.45/0.35/0.20 加权；不可用分量自动剔除并重新归一（无视频时仅前两项，置信度 ×0.85）。基础置信度 0.72 + 0.16（有可视分量）+ 时长/事件增益，clamp 在 0.72–1.0；<span class="mono">score = 50 + (raw − 50)×conf</span>。档位：≥64 且满足独立强门槛（证据点 ≥3 且连续段 ≥14 s 或单音 ≥12 s）→ 强疑点；≥56 且满足弱门槛（连续段 ≥12 s 或单音 ≥10 s 或画面失配 ≥2 次）→ 弱疑点；≤42 → 未见异常；其余封顶 55/63.5。没有 ≥10 s 连续段、≥8 s 单音且画面失配 &lt;2 次时返回「不适用」，不显示也不计分。所有事件都带起止时间，自动进入顶部证据链、悬浮窗旁注与可回放切片。</p>
+    <p class="extra-note"><b>工程校准（不是准确率声明）：</b>从 16 个历史视频任务缓存中按音频去重得到 12 段唯一真人视频，最长连续演唱 2.57–7.11 s、最长同音高单音 1.1–3.3 s，全部低于起疑线并返回「不适用」（无误报、不计分）；历史任务 <span class="mono">24087f542c30</span> 重跑完整流水线，本模块可用但不适用（最长连续 3.97 s），AV 分与综合概率不变。合成场景（25 s 连续同音 + 0.2 s 停顿/浅吸气 → strong ~77.9；14 s 连续段 + 0.2 s 前气口无可见吸气 → weak ~63.0；充分深吸气 → neutral ~56.0）用于验证门槛与防误报逻辑。<b>尚未获得确认 AI 阳性样本用于校准强/弱门槛</b>，欢迎社区贡献带标签的 AI 无气口/超长音样本与真人长气口反例。</p>
   </section>
 
   <section class="panel tech-block reveal" style="margin-top:16px">

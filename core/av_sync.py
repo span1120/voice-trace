@@ -35,6 +35,7 @@ from .oral_state import analyze_oral_state, oral_unavailable
 from .preparation import analyze_preparation, preparation_unavailable
 from .technique_state import analyze_technique_state, technique_unavailable
 from .consonant_posture import analyze_consonant_posture, consonant_posture_unavailable
+from .breath_capacity import analyze_breath_capacity, breath_capacity_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -1850,6 +1851,33 @@ def analyze_av_sync(
             ),
         })
 
+    # v1.24 气口—超长句/超长音生理一致性：检测超常连续演唱、气口缺失/短促与画面气口不对应
+    try:
+        breath_capacity = analyze_breath_capacity(
+            A, rows, meta,
+            audio_source=audio_src,
+            duration_s=analyze_s,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV breath capacity analysis failed")
+        breath_capacity = breath_capacity_unavailable(f"气口—长句长音生理一致性分析异常：{type(e).__name__}: {e}")
+    if breath_capacity.get("available") and breath_capacity.get("applicable"):
+        metrics["breath_capacity"] = breath_capacity.get("metrics")
+        _bcm = breath_capacity.get("metrics") or {}
+        metrics_cards.append({
+            "label": "气口—长句长音",
+            "value": (
+                f"最长连续 {float(_bcm.get('longest_run_s') or 0):.1f} s · "
+                f"最长单音 {float(_bcm.get('longest_note_s') or 0):.1f} s · "
+                f"最长支撑比 {_bcm.get('support_ratio_max') if _bcm.get('support_ratio_max') is not None else '—'} "
+                f"· 指数 {breath_capacity['score']:.0f}/100"
+            ),
+            "hint": (
+                "连续演唱超常/持续单音 + 段前气口缺失或短促 + 画面可见吸气与音频停顿/连续长音是否对应；"
+                "只在无换气超长段或气口明显失配时启用，画面只看口周张开/下颌代理，仅旁证不改分"
+            ),
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1880,6 +1908,7 @@ def analyze_av_sync(
         "preparation": preparation,
         "technique_state": technique_state,
         "consonant_posture": consonant_posture,
+        "breath_capacity": breath_capacity,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

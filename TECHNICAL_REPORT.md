@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.23.0（2026-12-26；v1.23.0 为可见人脸视频新增旁证「齿音/唇音/舌音口型—声学失配」：在持续演唱的 15 fps 人脸网格上找 1–6 帧（约 0.04–0.44 s）短时闭唇、展唇窄口露齿与中性唇收窄事件，分唇音 40% / 齿音 35% / 舌音可见口型代理 25%，并检查同期 100 Hz 音频的能量凹陷、起音峰值、3–8 kHz 高频擦音或非浊音噪声；齿音只认可擦音/噪声或带高频变化的爆破，画面有明确辅音体态而音频完全无对应标记时记失配并附可回放视频切片；只作旁证，不改 AV 五分量、声画置信度与综合概率。不新增模型权重，不改变单文件综合概率融合公式、评分阈值、同曲五维复现一致度与判定；保留 v1.22 同曲分轨拼合/逐窗人声切片/全站单播放、v1.21 歌唱技巧—口颌状态/唱—说声学差异、v1.20 互动辨假、v1.19 证据切片悬浮窗、v1.18 算力分离、v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定等全部既有模块。详见 §5.26）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
+**版本**：1.24.0（2026-12-26；v1.24.0 新增视频/音频旁证「气口—长句长音生理一致性」：在活跃浊音连续段上检测 ≥12 s 超长连续乐句与 ≥10 s 持续单音（保留 4–8 Hz 常见颤音），检查段前 ≥0.10 s 换气停顿是否缺失、停顿或画面可见吸气是否短促过浅、支撑比是否吃紧；有视频时检查音频吸气噪声是否对应可见张口、持续长音中画面疑似张口吸气而音频是否连续不断，全部事件附可回放切片。仅分析前 60 秒，口周张开只是可见代理而非肺活量测量，尚无 AI 阳性样本校准；只作旁证，不改 AV 五分量、声画置信度与综合 AI 概率。不新增模型权重，不改变单文件综合概率融合公式、评分阈值、同曲五维复现一致度与判定；保留 v1.23 辅音口型—声学失配、v1.22 同曲分轨拼合/逐窗人声切片/全站单播放、v1.21 歌唱技巧—口颌状态/唱—说声学差异、v1.20 互动辨假、v1.19 证据切片悬浮窗、v1.18 算力分离、v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定等全部既有模块。详见 §5.27）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1048,6 +1048,39 @@ $$
 **（6）接入**：`av_sync.py` 在 `technique_state` 后调用 `analyze_consonant_posture`，传入 `t_grid/fps/gap/lipw/jawopen/bs_pucker/tissue/cavity` 与 100 Hz 音频 `t/db/voiced/flat/cent/onset/hf_ratio`；`scoring.py` 在 av 分支把 `consonant_posture.for_ai[:2]` ×0.58×strength 加入支持疑似 AI、`for_real[:1]` ×0.38×strength 加入反证（均 `source_key="consonant_posture"`、带 `time_ranges`），limitations 追加边界说明；`evidence_clips.py` 新增 `_SCOPE_LABELS["consonant_posture"]="辅音口型—声学失配"` 并遍历该子块生成切片；`static/app.js` 增加 `consonantBlock`、chip、复制文本、科普页第 14 条与技术原理 v1.23 面板；`app.py` 打印报告加 `cons_html` 与最多 16 条事件表（视频切片链接）。
 
 **工程验证（不是准确率声明）**：`tests/test_consonant_posture.py` 8 项（合成自然对照 8/8 匹配、平滑元音全失配并达强疑点、暗腔展唇不算齿音、圆唇不算舌音代理、静音上下文不评估、短输入/全 NaN/不可用助手、相对局部基线收窄可检出且只达弱疑点、阈值权重和为 1 且 JSON 可序列化）；全套 **108 项** Python 单测通过（约 8 s，无需 GPU/权重）；`compileall` 与 `node --check static/app.js` 通过。10 段历史有脸真人演唱视频缓存特征回归：7 段适用（4–14 次可评估事件），失配指数 30.4–41.5，全部「较匹配/自然」，失配率 0–22%，未触发弱/强疑点；3 段仅 2–3 次动作返回「不适用」。历史任务 `9f1a2b89314a` 重跑完整 `analyze_av_sync` 约 7.7 s：`available/applicable=True`、natural 41.5，5 次事件（唇音 2 全匹配、齿音 1 失配、舌音代理 2 全匹配），AV 分与综合概率不变。**尚无确认的阳性 AI 样本校准强/弱门槛**，阈值与分类仍需带标签数据评估。
+
+### 5.27 v1.24 气口—长句长音生理一致性（`core/breath_capacity.py` → `av_sync.breath_capacity`，视频/音频旁证，不改综合概率）
+
+**定位与问题**：针对「AI 假唱不仅无气口或超长一句话/超长一个音，已经超出常见人类生理常模；视频里的气口与音频停顿不对应，或气口短促压根撑不起随后的超长连续发声」。AI 不疲倦，可以生成超长不换气乐句或持续单音；真人持续发声受肺活量与耗气速度约束，通常需要可辨的换气停顿与可见/可闻的吸气。模块在活跃浊音连续段上寻找超长连续乐句与持续单音，并检查段前气口支撑和画面气口对应，输出 `av["breath_capacity"]` 与 `metrics["breath_capacity"]`（仅 `available and applicable`），并作为 av 子块进入证据链和证据切片；**只作旁证，不改 AV 五分量、声画置信度与综合 AI 概率**。仅分析声画前 60 秒（`max_analysis_s`）。
+
+**（1）活跃帧与连续段**：活跃帧 = `voiced > 0.5` 且 `db > max(noise_floor_db + 6, −42 dB)`；相邻活跃帧间隔 ≤60 ms 桥接为同一连续段，段内间隙 ≤80 ms 允许保留、活跃帧占比需 ≥80%；不做超过 60 ms 的桥接。超过 8 Hz 的快速颤动不会被当成换气（但保留 4–8 Hz 颤音）。
+
+**（2）超长连续乐句与持续单音**：
+- **超长连续乐句**：连续段时长 ≥10 s 才进入评估（`eval_run_s`），`phrase_suspect_s = 12`、`phrase_mid_s = 20`、`phrase_extreme_s = 30`。原始分 `run_raw = 54 + 38×clip((dur − 10)/20, 0, 1)`；≥20 s 给额外档位提示，≥30 s 记极端；无前文（从片段 0 s 开始）不归责无气口。
+- **持续单音**：取连续段中 `note_step_frames = 5`（100 Hz 下 20 Hz 步长、每 0.05 s 一个窗）的窗，平滑 0.31 s（约 31 帧）；要求 `p95 − p5 ≤ 2.2` 半音且 `max|midi − median| ≤ 1.6` 半音（保留 4–8 Hz 常见颤音，换旋律/滑音不算）。≥8 s 才评估（`eval_note_s`），`note_suspect_s = 10`、`note_mid_s = 16`、`note_extreme_s = 24`；`note_raw = 52 + 40×clip((dur − 8)/16, 0, 1)`。连续段内嵌套的短滑音按最长持续单音计。
+- `long_run_raw = max(run_raw, note_raw)`；最强候选 `longest_run_s`、`longest_note_s` 决定分量①。
+
+**（3）气口—超长段支撑**：对每个超长候选（段 ≥12 s 或单音 ≥10 s）检查段前 `pre_gap_max_s = 1.5 s` 内的音频停顿/非浊音换气窗口：`no_gap_s = 0.10` 以下记 `no_breath_window`（无换气窗口）；0.10–0.30 s（`short_gap_s`）记 `short_pause`（停顿/气口过短）；0.30–0.42 s（`brief_pause_s`）仅当连续段 ≥14 s 或单音 ≥12 s 时记 `short_pause`；超过 0.42 s 的停顿视为“有换气窗口”，继续看可见吸气。
+- **有视频时**用 15 fps 有效人脸行构造 `openness = z(gap) + 0.55×z(bs_jaw)`（`gap` 为内唇间距/眼距，`bs_jaw` 为下颌张开 blendshape，均以本人中位数和稳健尺度标准化）。在停顿/起唱前的窗口内寻找局部峰：**可见吸气** = 局部峰高于基线 ≥1.2σ、半宽 ≥0.08 s、内唇间距峰值 ≥1.15 倍基线（`present`）；**深长吸气** = ≥2.0σ 且半宽 ≥0.30 s 且 ≥1.25 倍；**短浅吸气** = 半宽 ≤0.22 s 或 <1.8σ 或 <1.25 倍。状态优先级：`supported_visible_breath`（深长吸气给出 `support_raw = 46` 的反证，不参与支撑可疑计数）> `short_visual_breath`（短浅）> `moderate_visual_breath`（中等）> `pause_no_visible_breath`（停顿短且画面清晰未张口）> `pause_video_unclear`（画面不可评估）；无前文片段起点记 `unknown_start`。
+- **支撑比** = 连续段时长 ÷ max(前气口时长或可见吸气半宽, 0.12 s)。无视频时用前气口时长；有视频且可见吸气用可见吸气半宽（对肩部/口周可见吸气的时间要求更符合“吸气时间→可支撑发声时间”）。35:1 起算偏紧（`support_ratio_tight = 35`）、100:1 明显吃紧；支撑比 >120 时该分量原始分接近满分。支撑可疑的判定只在存在超长候选时生效；支撑充分不直接判自然，只作为反证/降低疑点。
+- 原始分 `support_raw = 50 + 42×clip((support_ratio_max − 35)/65, −1, +1)`，上限 92；被支持的长音候选若无数值支撑比则取 46（略低于中性 50，作为轻微反证）。
+
+**（4）画面气口—音频对应（20%，仅视频）**：
+- `audio_breath_no_visual`：段前气口 0.08–0.70 s 内音频检出明显吸气噪声（非浊音段内有高频/噪声能量跳升，且非静音），但视频 `clear_absent`（口型基本闭合、无张口吸气代理），且后接超长段 ≥10 s。单次记疑点。
+- `visual_gasp_audio_continuous`：在持续长音内部寻找疑似张口吸气峰：局部 `openness` 峰 ≥2.8σ、内唇间距峰值 ≥1.6 倍基线、peak `gap ≥ 0.15`、半宽 0.08–0.45 s；同时要求同期音频持续活跃（active ≥0.90）且能量无 >2.0 dB 凹陷（避免把真实短暂气口当成画面失配）。相邻峰间隔 ≤0.8 s 合并，每段最多 5 次。出现 ≥1 次即计画面失配。
+
+**（5）评分、权重与疑点门槛**：三分量权重 `long_run_weight = 0.45`、`breath_support_weight = 0.35`、`visual_consistency_weight = 0.20`；不可用分量（无视频时的画面分量、无有效视频口型时的支撑视觉项）剔除后权重重新归一，仅剩音频单模态时乘 `single_modality_shrink = 0.85`。
+- 加权原始分 `raw = Σ wᵢ·rawᵢ / Σ wᵢ`；基础置信度 `conf = 0.72 + 0.16×(有可视分量) + min(0.08, 0.02×(最强候选秒数 − 10)/10) + min(0.06, 0.02×画面失配数)`，clamp 0.72–1.0；`score = 50 + (raw − 50)×conf`，`score_raw = raw`。
+- 档位：`strong_score = 64`、`weak_score = 56`、`normal_cap = 42`、`neutral_cap = 55`、`weak_cap = 63.5`。
+- **弱门槛**：存在 ≥12 s 连续段，或 ≥10 s 持续单音，或画面失配 ≥2 次；
+- **强门槛**：证据点 ≥3 且（连续段 ≥14 s 或持续单音 ≥12 s）；证据点由超长时长档位（≥20 s/≥16 s 加 1、≥30 s/≥24 s 再加 1）、支撑可疑（短气口/短浅吸气等加 1–2）、画面失配（每次 +1）相加；
+- `score ≥ 64` 且达强门槛 → 「疑似超出常见生理常模（气口—长音强疑点）」；`score ≥ 56` 且达弱门槛 → 「气口/长音弱疑点」；否则若 `score ≥ 56` 但未达门槛封顶 63.5；`score ≤ 42` 且未见可疑 → 「未见超长不换气或气口失配」；其余封顶 55（中性）。若无任何超长候选且画面失配 <2 次，`applicable=False`，不显示不计分。
+
+**（6）输出**：`available/applicable/verdict/label/tone/headline/summary/score/score_raw/confidence/components/events/mismatch_events/matched_events/metrics/metrics_cards/explanations{for_ai,for_real,caveats}/elapsed_seconds`。事件含 `type`（`long_phrase`/`long_note`/`visual_gasp_audio_continuous`/`audio_breath_no_visual`）、`time_range`、`duration_s`、`suspicious`、`support{status, pre_gap_s, support_ratio_audio, support_ratio_visual, video_breath{present, evaluated, half_width_s, peak_exc, ratio}, support_raw}`、音高读数与画面 gasp 读数。`explanations.for_ai` 每条带 `time_ranges`，由 `evidence_clips.py` 生成可回放切片；`for_real` 仅在正常档且存在充分可见吸气时给 `breath_supported`。
+
+**（7）接入**：`av_sync.py` 在 `consonant_posture` 后以 `analyze_breath_capacity(A, rows, meta, audio_source=audio_src, duration_s=analyze_s)` 调用，仅 `available and applicable` 时写 `metrics["breath_capacity"]` 与「气口—长句长音」metrics 卡；`scoring.py` 的 av 分支把 `for_ai[:3]` ×0.64×strength 加入支持疑似 AI、`for_real[:1]` ×0.40×strength 加入反证（`source_key="breath_capacity"`、带 `time_ranges`），limitations 追加 v1.24 边界；`evidence_clips.py` 新增 `_SCOPE_LABELS["breath_capacity"]="气口—长句长音生理一致性"` 并遍历该子块；`static/app.js` 新增 `breathBlock`（三分量条、指标卡、事件表与切片链接、for_ai/for_real/局限）、顶部 chip、复制结论，科普页第 15 条「看 · 气口与超长音」，技术原理 v1.24 面板；`app.py` 打印报告追加 `breath_html` 与最多 16 条事件表（切片 kind 自动按视频/音频选择）。
+
+**（8）校准、工程验证与边界（不是准确率声明）**：从 16 个历史视频任务缓存（`_bc_cal`，15 fps 人脸 + 100 Hz 音频）按音频去重得到 12 段唯一真人视频，最长连续演唱 2.57–7.11 s、最长同音高单音 1.1–3.3 s，全部 <10 s 返回 `applicable=False`（无误报、不计分）；历史任务 `24087f542c30` 重跑完整流水线 55.5 s，`av_sync.breath_capacity` 可用但不适用（最长连续 3.97 s），AV 分与综合概率不变。合成场景（`tests/test_breath_capacity.py` 11 项）：25 s 连续同音 + 0.2 s 短停顿/浅吸气 → strong ~77.9；14 s 连续段 + 0.2 s 前气口无可见吸气 → weak ~63.0；12 s 长音 + 深吸气 + 2 次长音内疑似张口 → weak ~57.5；25 s 连续同音 + 充分深长吸气 → strong ~64.3；16 s + 充分深吸气 → neutral ~56.0；正常 7 s 短句 → 不适用。全套 **119 项**单测通过（约 8.4 s，无需 GPU/权重）。**边界**：仅分析前 60 秒；人类肺活量个体差异大，训练有素歌手、循环呼吸等特殊技巧、录音剪辑/拼接可能突破常模；片段开头无前文不归责无气口；伴奏/和声串入、Demucs 分离/降噪/混响会填补真实气口或制造假气口；鼻子吸气、侧脸/遮挡/低头/麦克风挡嘴、低分辨率、15 fps 抽帧、美颜滤镜都会让可见吸气代理漏检；口周张开不能测量胸腹呼吸或真实吸气量，支撑比不是呼吸流量测量；强/弱疑点门槛**尚未用确认的 AI 阳性样本校准**，必须回放切片人工核对，不能作为公开指控依据。该模块不修改模型权重、综合概率融合公式、AV 五分量、评分阈值、同曲判定与算力节点协议。
 
 ---
 

@@ -2159,6 +2159,65 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             "<table><tr><th>类型 / 判定</th><th>时间范围 / 证据切片</th><th>画面口型体态读数</th><th>同期音频辅音标记</th></tr>"
             + "".join(_cs_rows) + "</table></div>"
         )
+    breath_html = _aux_block_html("气口—长句长音生理一致性（≥12 s 超长连续乐句 / ≥10 s 持续单音 + 段前气口缺失或短促 + 画面气口与音频是否对应；仅分析前 60 秒，口周张开不是肺活量测量，仅旁证不改分）", (r.get("av_sync") or {}).get("breath_capacity") or {}, "气口—长句长音旁证指数")
+    _bc = (r.get("av_sync") or {}).get("breath_capacity") or {}
+    if _bc.get("available") and _bc.get("applicable") and (_bc.get("events") or []):
+        _bc_info = (r.get("audio") or {}).get("info") or {}
+        _bc_video = bool(_bc_info.get("is_video") or _bc_info.get("has_video"))
+        _bc_kind = "video" if _bc_video else "audio"
+        _bc_status = {
+            "no_breath_window": "段前无换气停顿", "short_pause": "段前停顿/气口过短",
+            "short_visual_breath": "画面吸气短促/偏浅", "pause_no_visible_breath": "停顿短且未见张口吸气",
+            "pause_video_unclear": "停顿短且画面气口不可辨", "supported_visible_breath": "可见深吸气（有支撑）",
+            "moderate_visual_breath": "可见中等吸气", "unknown_start": "片段开头，无前文",
+        }
+        _bc_rows = []
+        for _e in (_bc.get("events") or [])[:16]:
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else [0, 0]
+            _a, _b = float(_tr[0] or 0), float(_tr[1] or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind={_bc_kind}&start={_a:.1f}&end={_b:.1f}"
+            _etype = _e.get("type") or ""
+            _is_mis = _etype in ("visual_gasp_audio_continuous", "audio_breath_no_visual")
+            if _etype == "long_note":
+                _badge = "持续单音"
+                _aud = f"{_e.get('detail', '')}（中位 MIDI {_e.get('pitch_median_midi', '—')}，波动 {_e.get('pitch_range_st', '—')} 半音）"
+            elif _etype == "visual_gasp_audio_continuous":
+                _badge = "持续长音中画面疑似张口吸气，但音频毫不中断"
+                _aud = f"{_e.get('detail', '')}（能量凹陷仅 {_e.get('audio_db_dip', '—')} dB）"
+            elif _etype == "audio_breath_no_visual":
+                _badge = "音频有吸气声，但画面口型基本闭合"
+                _aud = str(_e.get("detail") or "")
+            else:
+                _badge = "超长连续乐句"
+                _aud = str(_e.get("detail") or "")
+            _sup_txt = "—"
+            if not _is_mis:
+                _sup = _e.get("support") or {}
+                _vb = _sup.get("video_breath") or {}
+                _parts = [_bc_status.get(_sup.get("status"), "气口支撑可疑")]
+                if _sup.get("pre_gap_s") is not None:
+                    _parts.append(f"段前停顿 {float(_sup.get('pre_gap_s') or 0):.2f} s")
+                if _sup.get("support_ratio_audio") is not None:
+                    _parts.append(f"音频支撑比 {float(_sup.get('support_ratio_audio') or 0):.0f}:1")
+                if _sup.get("support_ratio_visual") is not None:
+                    _parts.append(f"画面支撑比 {float(_sup.get('support_ratio_visual') or 0):.0f}:1")
+                if _vb.get("present"):
+                    _parts.append(f"可见吸气半宽 {_vb.get('half_width_s', '—')} s / {_vb.get('peak_exc', '—')}σ")
+                elif _vb.get("evaluated"):
+                    _parts.append("未见清晰吸气口型")
+                else:
+                    _parts.append("画面口型不可评估")
+                _sup_txt = " · ".join(_parts)
+            _bc_rows.append(
+                f"<tr><td><b>{_esc(_badge)}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s（{float(_e.get('duration_s') or 0):.1f} s）<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>{_esc(_aud)}</td><td>{_esc(_sup_txt)}</td></tr>"
+            )
+        breath_html += (
+            "<div class='card'><b>气口—长句长音事件表（每条均附原视频/音频切片，点击回放核对气口与长音）</b>"
+            "<table><tr><th>类型</th><th>时间范围 / 证据切片</th><th>音频/画面读数</th><th>气口与支撑</th></tr>"
+            + "".join(_bc_rows) + "</table></div>"
+        )
     ss_html = _aux_block_html("唱—说声学差异（同段里的候选唱段 vs 说段：混响尾音/底噪、MFCC 音色分布与谱质心、响度；自动分段非语音识别，仅旁证不改分）", r.get("speech_song") or {}, "唱—说声学断层指数")
     _mv = r.get("multivoice") or {}
     if _mv.get("available") and _mv.get("applicable") and (_mv.get("events") or []):
@@ -2489,6 +2548,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {prep_html}
 {tech_html}
 {cons_html}
+{breath_html}
 {mv_html}
 {ss_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
