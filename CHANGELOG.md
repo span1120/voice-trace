@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.22.0] — 2026-12-26
+
+### 新增
+
+- **同曲鉴定「拼合试听 · 人声/伴奏分轨」（`core/same_song_mix.py`；人工听审/波形级旁证，不改同曲五维分数与单文件综合概率）**：复用同曲流程已有 Demucs `htdemucs` 人声分离（`vocals_44k_mono.wav`）与原曲 `trim.wav`，按 `metrics.offset_a/offset_b` 有效演唱起点对齐，生成 8 条 MP3 产物——4 条拼合轨 `mix_both`（原曲拼合）、`vocals_both`（人声拼合）、`accomp_both`（伴奏拼合，伴奏 = 原曲 − 人声）、`vocal_diff`（B 人声反相后与 A 相叠）与 A/B 单轨 `a_vocals/b_vocals/a_accomp/b_accomp`（原曲单轨复用 `/audio/a|b`）；`_overlay_pair` 各自 RMS 归一后相加，`_difference_pair` 归一后相减，`soundfile` 写 PCM16 WAV 后由 FFmpeg `libmp3lame -q:a 4` 转 MP3。单段分离失败时保留 `mix_both` 与成功侧单轨、不生成跨段拼合/反相与一致性读数；`duplicate_file` 路径不生成跨段对比。
+- **人声一致性读数（`vocal_difference_stats()`）**：截取两侧有效演唱起点起最多 30 s 有效人声降采样到 16 kHz，FFT 互相关在 ±120 ms 内搜索最佳时移，输出归一化最大相关 `max_corr`、`best_lag_ms`、反相残留 `residual_db`；参考分档 ≥0.975 `near_identical`「几乎一模一样（同录音级）」、≥0.90 `very_similar`「高度相似（疑似同模板）」、≥0.72 `similar`「较相似」、否则 `different`「差异明显」。只作听审旁证：低相似不能反推真人（AI 换模型/参数/随机种子），高相似也受分离误差、伴奏残留、重编码、响度归一与轻微时移影响；不能当作司法级消音鉴定。
+- **结果页新面板与逐窗「▶ 人声切片」**：`renderSameResult` 新增 `#sameStemSection`——单播放器 `#sameMixAudio` 切换 4 种拼合模式（保留当前时间，播放中切换则续播）；`stem_audio.vocal_identity` 人声一致性卡（最大相关%、反相残留 dB、分档与阈值说明）；A/B 两列分轨标签页（人声/原曲/伴奏）配 `#sameTrackA/B`、同步播放/暂停/回到开头按钮与提示；每个 5 s 窗 / 2.5 s 步长窗口卡片新增「▶ 人声切片」按钮（`.same-win-vocal`），点击后 A/B 同时切到「人声」并从该窗对应时间同步播放，到窗末自动暂停并清除高亮（`sliceGuardUntil` 防止切换分轨触发的 `pause` 事件误清切片）；复制结论文本增加人声一致性旁证行；原窗口主体点击行为保留（原曲/视频同步跳转）。
+- **全站单播放互斥（`static/app.js`）**：新增 `vtExclusivePlayback` / `vtAttachPlaybackCoordinator`，在 `document` 捕获阶段监听所有 `play` 事件，把页面 `audio/video` 与时间轴 detached `new Audio`（已注册/注销）统一协调：除同曲 A/B 原曲或视频对（`data-vt-sync-group="same-ab"`）与 A/B 分轨对照对（`"same-track-ab"`）两个同步组内部允许并发外，任意时刻只允许一个播放器或切片发声；两个同步组之间、与拼合播放器、证据悬浮窗、时间轴音频、示例音频之间均互斥；抢播 `#demoAudio` 时同时重置示例按钮并清空状态。
+- **接口与远程算力**：`app.py` 本机同曲线程调用 `build_same_song_mix` 并写 `result["stem_audio"]`，新增 `GET /api/same-song/{id}/compare/{track}`（白名单、ID 正则校验）；`core/same_song_runner.py`（节点）同样生成并写入；`core/compute_node.py` 同曲产物白名单返回 `compare/*.mp3` 并新增 `GET /api/v1/compute/same-song/{id}/artifacts/{name}`；`core/compute_client.py` 新增 `download_same_artifact`，主软件远程分支下载分轨并把 URL 改写为本地 `/api/same-song/{local_id}/compare/{key}`，节点无可用分轨时本地降级生成；进度增加 `stage: stem_mix`。
+
+### 测试与验证
+
+- 新增 `tests/test_same_song_mix.py`（5 项）：完全相同人声 `near_identical`、30 ms 延迟可对齐且反相残留低、不同人声 `different`、完整生成 8 轨及元数据、单段 fallback 只保留 `mix_both` + 成功侧单轨且 identity 不可用；全套 **100 项** Python 单测通过（约 8 s，无需 GPU/权重）；`compileall` 与 `node --check static/app.js` 通过。
+- RTX 5060 Ti 真实 Demucs 同曲任务 `555520d4c8d4`（A 12 s；B 加 0.8 s 静音 + 同源 0.1–11.9 s + atempo=1.02 + equalizer + volume −1.5 dB）：8 轨全部可用，`vocal_identity` 最大相关 53.6% / 最佳时移 55.3 ms / 反相残留 −0.37 dB / `different`；8 个 compare URL 均 HTTP 200 `audio/mpeg`，非法 key 400。内置浏览器真实点击验收：原曲 A/B 成对同步；切到人声反相差异播放时原曲 A/B 自动暂停；两个窗口「人声切片」分别从 7.37/7.99 s 起播并在窗末自动暂停（第二个短窗到文件末尾停止）；分轨对照对与原始 A/B 对互斥；单文件结果页悬浮窗视频播放时启动时间轴使悬浮窗暂停，启动新悬浮窗切片使时间轴停住且按钮图标复位。
+
+### 边界
+
+- 本版不新增模型权重，不修改模型、融合公式、阈值、单文件综合概率与同曲鉴定判定；分轨拼合/人声一致性/人声切片只是人工听审线索，不能单独定性或作为公开指控依据；分档阈值来自合成变体与 1 个真实变体的工程校准，尚需真实多场景大样本校准。
 ## [1.21.0] — 2026-12-26
 
 ### 新增

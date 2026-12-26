@@ -28,6 +28,60 @@ const state = {
   computeModeDraft: null,
 };
 
+/* ==========================================================================
+   全局单播放协调器（v1.22）
+   任意时刻只允许一个媒体在播；唯一例外是带相同 data-vt-sync-group 的「同曲成对对照」
+   （原曲 A/B 同步、分轨 A/B 同步）。点击/播放其它音频或视频时，会自动暂停其余全部媒体。
+   ========================================================================== */
+const VT_SYNC_GROUP_KEY = 'data-vt-sync-group';
+const vtDetachedMedia = new Set();
+function vtAllMedia() {
+  const list = Array.from(document.querySelectorAll('audio, video'));
+  vtDetachedMedia.forEach((m) => { if (!list.includes(m)) list.push(m); });
+  return list;
+}
+function vtSyncGroupOf(m) {
+  if (!m || typeof m.getAttribute !== 'function') return '';
+  return m.getAttribute(VT_SYNC_GROUP_KEY) || '';
+}
+function vtExclusivePlayback(current) {
+  if (!current) return;
+  const group = vtSyncGroupOf(current);
+  vtAllMedia().forEach((m) => {
+    if (m === current) return;
+    if (group && vtSyncGroupOf(m) === group) return;
+    try {
+      if (!m.paused) {
+        m.pause();
+        // 示例音频被其它播放器抢走播放权时，同步恢复示例按钮的图标与状态
+        if (m.id === 'demoAudio') {
+          if (typeof resetDemoButtons === 'function') resetDemoButtons();
+          state.demoAudioId = null;
+        }
+      }
+    } catch (e) {}
+  });
+}
+function vtRegisterDetachedMedia(media) {
+  if (!media) return media;
+  vtDetachedMedia.add(media);
+  media.addEventListener('play', () => vtExclusivePlayback(media));
+  return media;
+}
+function vtUnregisterDetachedMedia(media) {
+  if (!media) return;
+  vtDetachedMedia.delete(media);
+}
+function vtAttachPlaybackCoordinator() {
+  if (window.__vtPlaybackCoordinator) return;
+  window.__vtPlaybackCoordinator = true;
+  // capture 阶段监听所有 DOM 媒体元素的 play，先暂停别的媒体，再让本次播放继续
+  document.addEventListener('play', (e) => {
+    const m = e.target;
+    if (m && typeof m.tagName === 'string' && /^(AUDIO|VIDEO)$/.test(m.tagName)) vtExclusivePlayback(m);
+  }, true);
+}
+
 const MODEL_COLORS = { fused: '#f2f7ff', aasist4: '#ff7d7d', spectra: '#f6b756', ast_spoof: '#6ea8ff', sofia: '#c084fc' };
 const isPublicMode = () => !!(state.publicConfig && state.publicConfig.public);
 const maxUploadMb = () => Number(state.publicConfig?.max_upload_mb) || 600;
@@ -371,7 +425,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.21.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.22.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -488,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.21</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.22</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -632,7 +686,7 @@ async function runDemo(id) {
 function toggleDemo(id) {
   const audio = $('#demoAudio');
   const btn = $(`#demoList [data-play="${id}"]`);
-  if (state.demoAudioId === id && !audio.paused) { audio.pause(); return; }
+  if (state.demoAudioId === id && !audio.paused) { audio.pause(); resetDemoButtons(); state.demoAudioId = null; return; }
   const d = state.demos.find((x) => x.id === id);
   if (!d) return;
   resetDemoButtons();
@@ -2474,7 +2528,7 @@ function initResultInteractions(r, ctx) {
   });
   // Sparkline 重绘
   if (ctx.audioSrc) {
-    const audio = new Audio(ctx.audioSrc); audio.preload = 'metadata';
+    const audio = vtRegisterDetachedMedia(new Audio(ctx.audioSrc)); audio.preload = 'metadata';
     let audioReady = false, audioFailed = false;
     const bigPlay = $('#bigPlay'), scrub = $('#audioScrub'), fill = $('#audioFill'), thumb = $('#audioThumb'), nowEl = $('#audioNow'), durEl = $('#audioDur');
     let chart = null;
@@ -2506,7 +2560,7 @@ function initResultInteractions(r, ctx) {
     const loop = () => { if (chart) chart.setPlayhead(audio.currentTime || 0); updateBar(audio.currentTime || 0); if (!audio.paused) raf = requestAnimationFrame(loop); };
     audio.addEventListener('play', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); });
     // 清理
-    state._audioCleanup = () => { try { audio.pause(); audio.src = ''; } catch (e) {} cancelAnimationFrame(raf); };
+    state._audioCleanup = () => { try { audio.pause(); audio.src = ''; } catch (e) {} vtUnregisterDetachedMedia(audio); cancelAnimationFrame(raf); };
     // 图例切换
     $$('#tlLegend .legend-toggle').forEach((btn) => btn.addEventListener('click', () => {
       const layer = btn.dataset.layer; if (!chart) return;
@@ -4639,10 +4693,91 @@ function samePlayerMediaTag(which, f) {
   const id = state.same.resultId || state.same.result?.id || '';
   const url = `/api/same-song/${encodeURIComponent(id)}/media/${which}`;
   const W = which.toUpperCase();
+  // 同曲页面允许 A/B 成对同步对照；其它媒体播放时会自动暂停这一组
   if (f && f.browser_video) {
-    return `<video id="sameMedia${W}" controls playsinline preload="metadata" src="${url}"></video>`;
+    return `<video id="sameMedia${W}" data-vt-sync-group="same-ab" controls playsinline preload="metadata" src="${url}"></video>`;
   }
-  return `<audio id="sameMedia${W}" controls preload="metadata" src="${url}"></audio>`;
+  return `<audio id="sameMedia${W}" data-vt-sync-group="same-ab" controls preload="metadata" src="${url}"></audio>`;
+}
+const SAME_MIX_MAIN_KEYS = ['mix_both', 'vocals_both', 'accomp_both', 'vocal_diff'];
+function sameStemPanelHtml(r) {
+  const meta = r.stem_audio;
+  if (!meta || typeof meta !== 'object' || meta.available === false || !meta.tracks) {
+    const reason = (meta && (meta.reason || (meta.vocal_identity && meta.vocal_identity.reason)))
+      || '本次结果没有拼合试听与分轨数据（可能是旧版本生成的结果，或拼合音频编码失败）。重新运行一次同曲鉴定即可生成人声/伴奏分轨、拼合试听与逐窗人声切片。';
+    return `<div class="same-stem-unavailable">${icon('info', 15)}<div><b>本次没有可用的拼合试听 / 人声伴奏分轨</b><p>${esc(reason)}</p></div></div>`;
+  }
+  const tracks = meta.tracks || {};
+  const mainAvailable = SAME_MIX_MAIN_KEYS.filter((k) => tracks[k] && tracks[k].available);
+  const firstMain = mainAvailable[0] || '';
+  const chips = SAME_MIX_MAIN_KEYS.map((k) => {
+    const tr = tracks[k] || {};
+    const dis = !tr.available;
+    const title = dis ? (tr.reason || '该音轨不可用') : (tr.hint || tr.label || '');
+    return `<button type="button" class="same-mix-chip${dis ? ' is-disabled' : ''}" data-mix-key="${k}"${dis ? ' disabled' : ''} title="${esc(title)}">${esc(tr.short || tr.label || k)}</button>`;
+  }).join('');
+  const mainHint = firstMain ? (tracks[firstMain].hint || '') : '没有可用的拼合音轨（请检查 FFmpeg 与磁盘空间）。';
+  const ident = meta.vocal_identity || {};
+  let identHtml = '';
+  if (ident.available) {
+    const corrPct = Number(ident.max_corr) * 100;
+    const tone = ['ai', 'warn', 'neutral', 'real'].includes(ident.tone) ? ident.tone : 'neutral';
+    identHtml = `<div class="same-ident tone-${tone}">
+      <div class="same-ident-head">
+        <b>${icon('wave', 15)} 人声一致性：${esc(ident.label || '')}</b>
+        <span>波形最大相关 ${Number.isFinite(corrPct) ? corrPct.toFixed(1) : '—'}% · 反相残留 ${ident.residual_db ?? '—'} dB</span>
+      </div>
+      <p>${esc(ident.summary || '')}</p>
+      <p class="same-ident-note">搜索范围：有效人声开头 ${ident.compared_seconds ?? '—'} s，允许 ±120 ms 时移；分档参考：≥97.5% 同录音级 · ≥90% 高度相似 · ≥72% 较相似。${ident.best_lag_ms !== undefined ? `最佳对齐时移 ${ident.best_lag_ms} ms。` : ''}该指标仅作波形级旁证，不是 AI 概率。</p>
+    </div>`;
+  } else {
+    identHtml = `<div class="same-ident tone-neutral"><div class="same-ident-head"><b>${icon('wave', 15)} 人声一致性不可用</b></div><p>${esc(ident.reason || '至少一段未能分离人声，无法计算波形相关与反相残留。')}</p></div>`;
+  }
+  const sideTabs = (side) => {
+    const kinds = [
+      ['vocals', '人声', tracks[`${side}_vocals`]],
+      ['original', '原曲', { available: true, hint: '未分离的原始混音试听（保留原时间轴）' }],
+      ['accomp', '伴奏', tracks[`${side}_accomp`]],
+    ];
+    return kinds.map(([kind, label, tr]) => {
+      const dis = !tr || !tr.available;
+      const title = dis ? ((tr && tr.reason) || '该分轨不可用') : (tr.hint || '');
+      return `<button type="button" class="same-track-tab${dis ? ' is-disabled' : ''}" data-side="${side}" data-kind="${kind}"${dis ? ' disabled' : ''} title="${esc(title)}">${esc(label)}</button>`;
+    }).join('');
+  };
+  const anyVocal = !!(tracks.a_vocals && tracks.a_vocals.available && tracks.b_vocals && tracks.b_vocals.available);
+  return `
+    <div class="same-stem-wrap">
+      <div class="same-stem-block">
+        <div class="same-stem-head"><b>${icon('layers', 14)} 双歌拼合试听</b><span>按有效演唱起点对齐，两段同时播放；可切换为人声/伴奏叠加或人声反相差异</span></div>
+        <div class="same-mix-chips" id="sameMixChips">${chips}</div>
+        <audio id="sameMixAudio" controls preload="metadata"></audio>
+        <p class="same-mix-hint" id="sameMixHint">${esc(mainHint)}</p>
+      </div>
+      ${identHtml}
+      <div class="same-stem-block">
+        <div class="same-stem-head"><b>${icon('headphone', 14)} 分轨对照播放器（A / B 同步）</b><span>分别选择 A、B 的人声/伴奏/原曲；成对同步播放，切换到其它播放器时自动暂停旧声音</span></div>
+        <div class="same-stem-grid">
+          <div class="same-stem-col">
+            <div class="same-stem-col-head"><b>A 段分轨</b><span id="sameTrackKindA">—</span></div>
+            <div class="same-track-tabs" data-track-side="a">${sideTabs('a')}</div>
+            <audio id="sameTrackA" data-vt-sync-group="same-track-ab" controls preload="metadata"></audio>
+          </div>
+          <div class="same-stem-col">
+            <div class="same-stem-col-head"><b>B 段分轨</b><span id="sameTrackKindB">—</span></div>
+            <div class="same-track-tabs" data-track-side="b">${sideTabs('b')}</div>
+            <audio id="sameTrackB" data-vt-sync-group="same-track-ab" controls preload="metadata"></audio>
+          </div>
+        </div>
+        <div class="same-sync-row">
+          <button class="btn btn-primary btn-sm" id="sameTrackPlayBoth" type="button">${icon('play', 14)} 同步播放 A/B 当前分轨</button>
+          <button class="btn btn-ghost btn-sm" id="sameTrackPauseBoth" type="button">${icon('pause', 14)} 暂停两段</button>
+          <button class="btn btn-ghost btn-sm" id="sameTrackBackBoth" type="button">回到开头</button>
+          <span class="same-sync-tip" id="sameTrackHint">${anyVocal ? '默认选择「人声」；点击下方切片的「人声切片」会从这里的对应时间同步播放并在切片末尾自动停止。' : '当前缺少至少一段分离人声，分轨播放器仅提供原曲试听。'}</span>
+        </div>
+      </div>
+      <p class="same-stem-limits">${esc((meta.limits || []).slice(0, 3).join(' '))}</p>
+    </div>`;
 }
 function sameMetricChips(comp) {
   const pick = SAME_COMP_METRICS[comp.key] || [];
@@ -4685,13 +4820,20 @@ function renderSameResult(r) {
       ${c.note ? `<p class="note">${esc(c.note)}</p>` : ''}
     </div>`;
   }).join('');
-  const winHtml = windows.length ? windows.map((w) => {
+  const stemTracks = (r.stem_audio && r.stem_audio.available && r.stem_audio.tracks) ? r.stem_audio.tracks : {};
+  const canVocalSlice = !!(stemTracks.a_vocals && stemTracks.a_vocals.available && stemTracks.b_vocals && stemTracks.b_vocals.available);
+  const winHtml = windows.length ? windows.map((w, idx) => {
     const hot = w.is_suspicious || Number(w.local_similarity) >= 85;
     const ls = Number(w.local_similarity);
-    return `<button class="same-win ${hot ? 'hot' : ''}" type="button" data-win-a="${Number(w.a_start) || 0}" data-win-b="${Number(w.b_start) || 0}" title="点击让两段自动跳到这个时间并播放">
-      <span class="same-win-score">${Number.isFinite(ls) ? ls.toFixed(0) : '—'}</span>
-      <span class="same-win-body"><b>A ${fmtTimeShort(w.a_start)}–${fmtTimeShort(w.a_end)} ↔ B ${fmtTimeShort(w.b_start)}–${fmtTimeShort(w.b_end)}</b><span>音高偏差 ${w.pitch_dev_cents ?? '—'} 音分 · 音色距离 ${w.mfcc_distance ?? '—'} · 响度差 ${w.rms_diff_db ?? '—'} dB</span></span>
-    </button>`;
+    const aS = Number(w.a_start) || 0, aE = Number(w.a_end) || (aS + 5);
+    const bS = Number(w.b_start) || 0, bE = Number(w.b_end) || (bS + 5);
+    return `<div class="same-win ${hot ? 'hot' : ''}" data-win-a="${aS}" data-win-a-end="${aE}" data-win-b="${bS}" data-win-b-end="${bE}">
+      <button class="same-win-main" type="button" data-win-a="${aS}" data-win-b="${bS}" title="点击让上方两段原曲/视频跳到这个时间并同步播放">
+        <span class="same-win-score">${Number.isFinite(ls) ? ls.toFixed(0) : '—'}</span>
+        <span class="same-win-body"><b>A ${fmtTimeShort(aS)}–${fmtTimeShort(aE)} ↔ B ${fmtTimeShort(bS)}–${fmtTimeShort(bE)}</b><span>音高偏差 ${w.pitch_dev_cents ?? '—'} 音分 · 音色距离 ${w.mfcc_distance ?? '—'} · 响度差 ${w.rms_diff_db ?? '—'} dB</span></span>
+      </button>
+      ${canVocalSlice ? `<button class="same-win-vocal" type="button" data-win-idx="${idx}" data-win-a="${aS}" data-win-a-end="${aE}" data-win-b="${bS}" data-win-b-end="${bE}" title="用分离人声试听这一窗：A/B 人声同时播放，到切片末尾自动暂停">${icon('play', 12)} 人声切片</button>` : ''}
+    </div>`;
   }).join('') : `<p class="muted">本次没有生成局部窗口（有效演唱不足或无法对齐）。</p>`;
   const explainHtml = (r.explanations || []).map((e) => `<div class="same-explain kind-${esc(e.kind || 'content')}"><b>${esc(e.title || '')}</b><p>${esc(e.detail || '')}</p></div>`).join('');
   const limitsHtml = (r.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
@@ -4739,7 +4881,7 @@ function renderSameResult(r) {
     </div>
 
     <div class="same-section">
-      <div class="same-section-title"><h3>${icon('headphone', 17)} 两段对照试听</h3><span>点下方任意局部窗口，会让两段同时跳到对应时间</span></div>
+      <div class="same-section-title"><h3>${icon('headphone', 17)} 两段原曲 / 视频对照试听</h3><span>同曲页面允许 A/B 成对同步对照；点击下方切片主体可让两段原曲同时跳到对应时间</span></div>
       <div class="same-players">
         <div class="same-player">
           <div class="same-player-head"><b>A · ${esc(fa.filename || '第一段')}</b><span>${fa.duration ? fmtTime(fa.duration) : ''}</span></div>
@@ -4760,6 +4902,11 @@ function renderSameResult(r) {
       </div>
     </div>
 
+    <div class="same-section" id="sameStemSection">
+      <div class="same-section-title"><h3>${icon('layers', 17)} 拼合试听 · 人声/伴奏分轨</h3><span>把两首歌拼在一起听，分离人声与伴奏，量化人声是否几乎一模一样</span></div>
+      ${sameStemPanelHtml(r)}
+    </div>
+
     <div class="same-section">
       <div class="same-section-title"><h3>${icon('layers', 17)} 情境条件与差异解释</h3><span>情绪、疲惫、嗓子、环境、设备的更换都会影响发挥</span></div>
       ${contextPanel}
@@ -4771,7 +4918,7 @@ function renderSameResult(r) {
     </div>
 
     <div class="same-section">
-      <div class="same-section-title"><h3>${icon('clock', 17)} 局部时间窗口（5 秒窗 / 2.5 秒步长）</h3><span>${windows.length} 个窗口，其中 ${hotCount} 个 ≥85 分（异常一致）</span></div>
+      <div class="same-section-title"><h3>${icon('clock', 17)} 人声一致性差异切片（5 秒窗 / 2.5 秒步长）</h3><span>${windows.length} 个窗口，其中 ${hotCount} 个 ≥85 分；点窗口主体播原曲对照，点「人声切片」听该窗分离人声</span></div>
       <div class="same-wins">${winHtml}</div>
     </div>
 
@@ -4803,6 +4950,11 @@ function buildSameCopyText(r) {
   lines.push(`复现一致度：${Number(r.reproduction_score || 0).toFixed(1)} / 100（不是 AI 概率，是两次录音细节相似度）`);
   lines.push(`置信度：${r.confidence !== undefined ? Number(r.confidence).toFixed(0) + '%' : '—'}`);
   lines.push(`同曲内容匹配：${Number((r.same_song || {}).content_similarity || 0).toFixed(1)}% · 移调 ${(r.same_song || {}).key_shift_semitones ?? '—'} 半音`);
+  const ident = r.stem_audio && r.stem_audio.vocal_identity;
+  if (ident && ident.available) {
+    lines.push(`人声一致性旁证：${ident.label || ''}（波形最大相关 ${(Number(ident.max_corr) * 100).toFixed(1)}%，反相残留 ${ident.residual_db} dB）`);
+    if (ident.summary) lines.push(ident.summary);
+  }
   lines.push(`结论说明：${v.detail || ''}`);
   lines.push('分项：' + (r.components || []).map((c) => `${c.label} ${c.score ?? '不可用'}`).join(' · '));
   if (ctx.any_changed) lines.push(`条件变化：${(ctx.changed_labels || []).join('、')}`);
@@ -4831,13 +4983,19 @@ function sameExportJson(r) {
   toast('已导出 JSON 结果文件', 'ok');
 }
 function bindSameResult(r) {
+  const sid = r.id || state.same.resultId || '';
   const mediaA = $('#sameMediaA'), mediaB = $('#sameMediaB');
-  const pauseAll = () => { try { mediaA && mediaA.pause(); } catch (e) {} try { mediaB && mediaB.pause(); } catch (e) {} };
+  const pauseOriginal = () => {
+    try { mediaA && mediaA.pause(); } catch (e) {}
+    try { mediaB && mediaB.pause(); } catch (e) {}
+  };
   const playFrom = (ta, tb) => {
     if (!mediaA || !mediaB) return;
-    pauseAll();
+    pauseOriginal();
     try { if (Number.isFinite(ta)) mediaA.currentTime = Math.max(0, ta); } catch (e) {}
     try { if (Number.isFinite(tb)) mediaB.currentTime = Math.max(0, tb); } catch (e) {}
+    // 先同步暂停同曲分轨/拼合播放器，再成对起播（原曲 A/B 属于同一个同步组）
+    vtExclusivePlayback(mediaA);
     const p1 = mediaA.play(), p2 = mediaB.play();
     if (p1 && p1.catch) p1.catch(() => toast('浏览器阻止了自动播放，请点播放器上的播放键', 'err'));
     if (p2 && p2.catch) p2.catch(() => {});
@@ -4845,11 +5003,221 @@ function bindSameResult(r) {
   const playBtn = $('#samePlayBoth');
   if (playBtn) playBtn.addEventListener('click', () => { playFrom(mediaA ? mediaA.currentTime : 0, mediaB ? mediaB.currentTime : 0); });
   const pauseBtn = $('#samePauseBoth');
-  if (pauseBtn) pauseBtn.addEventListener('click', pauseAll);
+  if (pauseBtn) pauseBtn.addEventListener('click', pauseOriginal);
   const backBtn = $('#sameBackBoth');
-  if (backBtn) backBtn.addEventListener('click', () => { pauseAll(); try { if (mediaA) mediaA.currentTime = 0; if (mediaB) mediaB.currentTime = 0; } catch (e) {} });
-  $$('.same-win').forEach((btn) => btn.addEventListener('click', () => {
-    // 先滚回播放器附近，再跳转并同步播放
+  if (backBtn) backBtn.addEventListener('click', () => { pauseOriginal(); try { if (mediaA) mediaA.currentTime = 0; if (mediaB) mediaB.currentTime = 0; } catch (e) {} });
+
+  /* ---------------- 拼合试听 / 人声伴奏分轨 / 逐窗人声切片 ---------------- */
+  const stemMeta = (r.stem_audio && r.stem_audio.available && r.stem_audio.tracks) ? r.stem_audio : null;
+  const tracks = stemMeta ? stemMeta.tracks : {};
+  const mixAudio = $('#sameMixAudio');
+  const trackA = $('#sameTrackA'), trackB = $('#sameTrackB');
+  const trackState = { a: '', b: '', playing: '' };
+  const kindLabel = { vocals: '人声', original: '原曲', accomp: '伴奏' };
+  let sliceStop = { active: false, endA: 0, endB: 0, card: null, idx: -1 };
+  let sliceStarting = false;
+  let sliceGuardUntil = 0;
+  let sliceTimer = 0;
+  const clearSliceTimer = () => { if (sliceTimer) { clearTimeout(sliceTimer); sliceTimer = 0; } };
+  const clearSliceStop = () => {
+    clearSliceTimer();
+    if (sliceStop.card) sliceStop.card.classList.remove('is-active');
+    sliceStop = { active: false, endA: 0, endB: 0, card: null, idx: -1 };
+  };
+  const stopTrackPair = (finished) => {
+    const card = sliceStop.card;
+    const wasActive = sliceStop.active;
+    clearSliceTimer();
+    sliceStop.active = false;
+    try { trackA && trackA.pause(); } catch (e) {}
+    try { trackB && trackB.pause(); } catch (e) {}
+    if (card) card.classList.remove('is-active');
+    if (finished && wasActive) {
+      const hint = $('#sameTrackHint');
+      if (hint) hint.textContent = '本段人声切片播放完毕；可继续点击其它「人声切片」，或切换人声/伴奏/原曲继续对照。';
+    }
+    sliceStop = { active: false, endA: 0, endB: 0, card: null, idx: -1 };
+  };
+  const mediaReady = (m) => new Promise((resolve) => {
+    if (!m || m.readyState >= 1) { resolve(); return; }
+    let done = false;
+    const fin = () => { if (done) return; done = true; m.removeEventListener('loadedmetadata', fin); resolve(); };
+    m.addEventListener('loadedmetadata', fin);
+    setTimeout(fin, 1500);
+  });
+
+  // 1) 双歌拼合试听（单播放器切换原曲 / 人声 / 伴奏 / 人声反相差异）
+  let activeMixKey = '';
+  const setMixMode = (key) => {
+    if (!mixAudio) return;
+    const tr = tracks[key];
+    if (!tr || !tr.available || !tr.url) return;
+    const wasPlaying = !mixAudio.paused;
+    const oldT = Number.isFinite(mixAudio.currentTime) ? mixAudio.currentTime : 0;
+    activeMixKey = key;
+    $$('#sameMixChips .same-mix-chip').forEach((b) => {
+      const on = b.dataset.mixKey === key;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const hint = $('#sameMixHint');
+    if (hint) hint.textContent = tr.hint || tr.label || '';
+    if (mixAudio.dataset.mixKey === key && mixAudio.getAttribute('src')) return;
+    mixAudio.dataset.mixKey = key;
+    mixAudio.src = tr.url;
+    try { mixAudio.load(); } catch (e) {}
+    if (oldT > 0.05) {
+      mixAudio.addEventListener('loadedmetadata', () => {
+        try { mixAudio.currentTime = Math.min(oldT, Number.isFinite(mixAudio.duration) ? mixAudio.duration : oldT); } catch (e) {}
+      }, { once: true });
+    }
+    if (wasPlaying) {
+      const p = mixAudio.play();
+      if (p && p.catch) p.catch(() => {});
+    }
+  };
+  if (stemMeta && mixAudio) {
+    const firstMix = SAME_MIX_MAIN_KEYS.find((k) => tracks[k] && tracks[k].available) || '';
+    if (firstMix) setMixMode(firstMix);
+    $$('#sameMixChips .same-mix-chip').forEach((btn) => btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      clearSliceStop();
+      setMixMode(btn.dataset.mixKey);
+    }));
+  }
+
+  // 2) A/B 分轨对照播放器
+  const trackUrlFor = (side, kind) => {
+    if (kind === 'original') return `/api/same-song/${encodeURIComponent(sid)}/audio/${side}`;
+    if (kind === 'vocals') return (tracks[`${side}_vocals`] && tracks[`${side}_vocals`].url) || '';
+    if (kind === 'accomp') return (tracks[`${side}_accomp`] && tracks[`${side}_accomp`].url) || '';
+    return '';
+  };
+  const refreshKindLabels = () => {
+    const la = $('#sameTrackKindA'), lb = $('#sameTrackKindB');
+    if (la) la.textContent = trackState.a ? `当前：${kindLabel[trackState.a]}` : '—';
+    if (lb) lb.textContent = trackState.b ? `当前：${kindLabel[trackState.b]}` : '—';
+  };
+  const setTrackKind = (side, kind, opts = {}) => {
+    const media = side === 'a' ? trackA : trackB;
+    if (!media) return false;
+    const url = trackUrlFor(side, kind);
+    if (!url) return false;
+    if (trackState[side] === kind && media.getAttribute('src')) return true;
+    const wasPlaying = !media.paused;
+    const oldT = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+    trackState[side] = kind;
+    $$(`.same-track-tab[data-side="${side}"]`).forEach((b) => {
+      const on = b.dataset.kind === kind;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    refreshKindLabels();
+    media.src = url;
+    try { media.load(); } catch (e) {}
+    if (oldT > 0.05) {
+      media.addEventListener('loadedmetadata', () => {
+        try { media.currentTime = Math.min(oldT, Number.isFinite(media.duration) ? media.duration : oldT); } catch (e) {}
+      }, { once: true });
+    }
+    if (wasPlaying || opts.play) {
+      const p = media.play();
+      if (p && p.catch) p.catch(() => {});
+    }
+    return true;
+  };
+  if (stemMeta && trackA && trackB) {
+    const defaultKind = (side) => (trackUrlFor(side, 'vocals') ? 'vocals' : 'original');
+    setTrackKind('a', defaultKind('a'));
+    setTrackKind('b', defaultKind('b'));
+    $$('.same-track-tab').forEach((btn) => btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      clearSliceStop();
+      setTrackKind(btn.dataset.side, btn.dataset.kind);
+      const hint = $('#sameTrackHint');
+      if (hint) hint.textContent = `已切换分轨：A 当前「${kindLabel[trackState.a] || '—'}」 / B 当前「${kindLabel[trackState.b] || '—'}」；点击「同步播放 A/B 当前分轨」成对试听。`;
+    }));
+    const pauseTracksBtn = $('#sameTrackPauseBoth');
+    if (pauseTracksBtn) pauseTracksBtn.addEventListener('click', () => {
+      clearSliceStop();
+      try { trackA.pause(); } catch (e) {}
+      try { trackB.pause(); } catch (e) {}
+    });
+    const backTracksBtn = $('#sameTrackBackBoth');
+    if (backTracksBtn) backTracksBtn.addEventListener('click', () => {
+      clearSliceStop();
+      try { trackA.pause(); trackA.currentTime = 0; } catch (e) {}
+      try { trackB.pause(); trackB.currentTime = 0; } catch (e) {}
+    });
+    const playTracksBtn = $('#sameTrackPlayBoth');
+    if (playTracksBtn) playTracksBtn.addEventListener('click', () => {
+      clearSliceStop();
+      vtExclusivePlayback(trackA);
+      const p1 = trackA.play(), p2 = trackB.play();
+      if (p1 && p1.catch) p1.catch(() => toast('浏览器阻止了自动播放，请点播放器上的播放键', 'err'));
+      if (p2 && p2.catch) p2.catch(() => {});
+      const hint = $('#sameTrackHint');
+      if (hint) hint.textContent = '正在成对同步播放 A/B 当前所选分轨；切换分轨或点击「人声切片」会从对应位置继续。';
+    });
+
+    // 切片回放到头自动暂停（timeupdate 精准触发 + 定时器兜底）
+    const checkSliceEnd = (media, which) => {
+      if (!sliceStop.active || sliceStarting) return;
+      const end = which === 'a' ? sliceStop.endA : sliceStop.endB;
+      if (Number.isFinite(end) && media.currentTime >= end - 0.03) stopTrackPair(true);
+    };
+    trackA.addEventListener('timeupdate', () => checkSliceEnd(trackA, 'a'));
+    trackB.addEventListener('timeupdate', () => checkSliceEnd(trackB, 'b'));
+    const onTrackPause = () => {
+      if (performance.now() < sliceGuardUntil) return;
+      if (sliceStop.active && !sliceStarting) {
+        clearSliceStop();
+        try { trackA.pause(); } catch (e) {}
+        try { trackB.pause(); } catch (e) {}
+      }
+    };
+    trackA.addEventListener('pause', onTrackPause);
+    trackB.addEventListener('pause', onTrackPause);
+
+    const playVocalSlice = async (card) => {
+      const aS = Number(card.dataset.winA) || 0;
+      const aE = Number(card.dataset.winAEnd) || (aS + 5);
+      const bS = Number(card.dataset.winB) || 0;
+      const bE = Number(card.dataset.winBEnd) || (bS + 5);
+      sliceStarting = true;
+      sliceGuardUntil = performance.now() + 600;
+      const okA = setTrackKind('a', 'vocals');
+      const okB = setTrackKind('b', 'vocals');
+      if (!okA || !okB) { sliceStarting = false; toast('当前结果没有同时可用的 A/B 双人声分轨，无法播放人声切片', 'err'); return; }
+      clearSliceStop();
+      try {
+        await Promise.all([mediaReady(trackA), mediaReady(trackB)]);
+        try { trackA.currentTime = Math.max(0, aS); } catch (e) {}
+        try { trackB.currentTime = Math.max(0, bS); } catch (e) {}
+        sliceStop = { active: true, endA: aE, endB: bE, card, idx: Number(card.dataset.winIdx) || -1 };
+        card.classList.add('is-active');
+        vtExclusivePlayback(trackA);
+        const p1 = trackA.play(), p2 = trackB.play();
+        if (p1 && p1.catch) p1.catch(() => { sliceStarting = false; clearSliceStop(); toast('浏览器阻止了自动播放，请再点一次「人声切片」', 'err'); });
+        if (p2 && p2.catch) p2.catch(() => {});
+        const dur = Math.max(0.25, Math.min(Math.max(0.2, aE - aS), Math.max(0.2, bE - bS)));
+        sliceTimer = setTimeout(() => { if (sliceStop.active) stopTrackPair(true); }, dur * 1000 + 500);
+        const hint = $('#sameTrackHint');
+        if (hint) hint.textContent = `正在播放人声切片 A ${fmtTimeShort(aS)}–${fmtTimeShort(aE)} ↔ B ${fmtTimeShort(bS)}–${fmtTimeShort(bE)}（到切片末尾自动暂停）`;
+      } finally {
+        sliceStarting = false;
+      }
+      const sec = $('#sameStemSection');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    $$('.same-win-vocal').forEach((btn) => btn.addEventListener('click', () => {
+      const card = btn.closest('.same-win');
+      if (card) playVocalSlice(card);
+    }));
+  }
+
+  // 点击窗口主体：原曲 / 视频同步跳到该窗口
+  $$('.same-win-main').forEach((btn) => btn.addEventListener('click', () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     playFrom(parseFloat(btn.dataset.winA) || 0, parseFloat(btn.dataset.winB) || 0);
   }));
@@ -4863,6 +5231,7 @@ function bindSameResult(r) {
    初始化
    ========================================================================== */
 function startApp() {
+  vtAttachPlaybackCoordinator();
   bindMicModal();
   $('#topMicBtn').addEventListener('click', openMic);
   window.addEventListener('hashchange', route);

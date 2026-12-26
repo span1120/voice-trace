@@ -25,6 +25,7 @@ from typing import Any, Callable
 import requests
 
 from .compute_config import normalize_api_url
+from .same_song_mix import SAME_MIX_ARTIFACT_NAMES
 
 log = logging.getLogger("voicetrace.compute_client")
 
@@ -175,6 +176,33 @@ class RemoteComputeClient:
 
     def delete_job(self, job_id: str, timeout: float = 10.0) -> None:
         self._request("DELETE", f"/api/v1/compute/jobs/{job_id}", timeout=(3.0, timeout))
+
+    def download_same_artifact(self, same_id: str, name: str, dest: Path, timeout: float = 180.0) -> Path:
+        """下载同曲鉴定节点回传的拼合试听/分轨音频（v1.22+；旧节点不会返回这些产物名）。"""
+        if name not in SAME_MIX_ARTIFACT_NAMES:
+            raise ComputeClientError(f"不支持的同曲分轨产物名：{name}")
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            with self._request(
+                "GET", f"/api/v1/compute/same-song/{same_id}/artifacts/{name}",
+                timeout=(3.0, timeout), stream=True,
+            ) as resp:
+                with open(tmp, "wb") as f:
+                    for chunk in resp.iter_content(1024 * 256):
+                        if chunk:
+                            f.write(chunk)
+            if not tmp.exists() or tmp.stat().st_size <= 1000:
+                raise ComputeClientError(f"远程同曲分轨 {name} 为空")
+            os.replace(tmp, dest)
+            return dest
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
 
     def submit_same_song(self, source_a: Path, source_b: Path, filename_a: str, filename_b: str,
                          conditions: dict[str, Any] | None = None) -> dict[str, Any]:

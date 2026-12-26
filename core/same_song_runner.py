@@ -202,6 +202,17 @@ def run_same_song_compare(
     result["files"] = files
     result["stems"] = stems
     result["compare_seconds_limit"] = float(MAX_COMPARE_SECONDS)
+    try:
+        from .same_song_mix import build_same_song_mix
+        emit({"type": "progress", "stage": "stem_mix", "pct": 86,
+              "label": "生成双歌拼合试听、人声/伴奏分轨与人声反相差异音频…"})
+        result["stem_audio"] = build_same_song_mix(
+            same_dir=workdir, result=result, source_a=src_a, source_b=src_b, emit=emit,
+            max_seconds=float(MAX_COMPARE_SECONDS),
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("same-song stem mix failed: %s", e)
+        result["stem_audio"] = {"available": False, "reason": f"拼合试听生成失败：{type(e).__name__}: {e}"}
     tmp = workdir / "result.json.tmp"
     tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, workdir / "result.json")

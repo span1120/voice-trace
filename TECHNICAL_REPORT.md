@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.21.0（2026-12-26；v1.21.0 新增纯前端「互动辨假」页面 `#/interact`：四档技术路线对照、六层互动漏斗 6 层 / 20 项测试 T01–T20、六个高频破绽专题、12 行应对分支表、四条收敛规则与逐层记录器（本机浏览器 `localStorage` 保存，可按 0 异常/单层/跨 2 层/跨 ≥3 独立层分级提示，不输出真人或假唱判决）；不运行新模型、不改变模型权重、综合概率融合公式、评分阈值与同曲鉴定判定；互动记录只作疑点线索、不能单独证明声音是 AI 合成，也不能作为公开指控依据。保留 v1.19.0 证据切片悬浮窗 + 同切片疑点/反证旁注、v1.18 算力分离、v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定、v1.14 美颜干扰门控、v1.13 口腔空腔像素检测与 v1.12 切片追溯。详见 §5.23）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
+**版本**：1.22.0（2026-12-26；v1.22.0 为同曲鉴定新增「拼合试听 · 人声/伴奏分轨」与全站单播放协调：复用 Demucs `htdemucs` 人声分离，按有效演唱起点对齐导出原曲/人声/伴奏拼合与人声反相差异 4 条拼合轨、A/B 人声/伴奏/原曲 6 条单轨，给出 ±120 ms 时移搜索的波形最大相关/最佳时移/反相残留 dB 作为人声一致性旁证，并为每个 5 s 窗（2.5 s 步长）新增可回放并在窗末自动停止的「▶ 人声切片」；全站任意时刻只允许一个切片或播放器发声（仅同曲 A/B 原曲对与分轨对照对可成对同步）。不新增模型权重，不改变单文件综合概率融合公式、评分阈值、同曲五维复现一致度与判定；保留 v1.21 歌唱技巧—口颌状态/唱—说声学差异、v1.20 互动辨假、v1.19 证据切片悬浮窗、v1.18 算力分离、v1.17 多声源旁证、v1.16 预备动作、v1.15 同曲鉴定、v1.14 美颜门控、v1.13 口腔空腔像素检测与 v1.12 切片追溯。详见 §5.25）　　**日期**：2026-12-26　　**运行环境**：Windows + NVIDIA RTX 5060 Ti 16 GB（CUDA 12.8）
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -975,6 +975,43 @@ $$
 - **边界**：自动分段不是语音识别，说唱/念白/戏腔/清唱/耳语/舞台效果器/换麦/Demucs 分离伪影都会影响分段与读数；持续长音尾音不能冒充底噪，因此没有停顿帧时 `room` 不可测并被闸门封顶；两类以上同时偏高只代表「值得回放核对」，不代表已证实 AI。只作旁证，不改综合概率；全部 `explanations` 带 caveats，`scoring.py` 同步补入两条 limitations 文案。
 - **工程验证（不是准确率声明）**：`tests/test_technique_state.py`（4 项）与 `tests/test_speech_song.py`（4 项）覆盖合成分支与防误报闸门；全套 **95 项** Python 单测通过；`compileall` 与 `node --check static/app.js` 通过；历史真实短视频任务 `9f1a2b89314a`（15.5 s）端到端回归：`technique_state available=True applicable=True normal 49.2`（强颤音 7 段、可见微抖 2/7；高音可评 3 段、通过 2；for_ai 5/for_real 2，未误报），`speech_song available=True applicable=True natural 34.6`（候选唱段 10.2 s / 说段 6.0 s，响度差 +0.1 dB、MFCC 距离 0.43，尾音/底噪不可测被闸门封顶，未误报）。两项均为小样本工程校准，尚无带真值的大规模视频—音频配对数据集评测。
 
+### 5.25 v1.22 同曲分轨拼合、逐窗人声切片与全站单播放（`core/same_song_mix.py` + 同曲接口与远程算力回传 + `static/app.js`）
+
+**定位**：属于同曲鉴定的「人工听审 / 波形级旁证」，写入结果新字段 `result["stem_audio"]`，不修改同曲五维评分（音高 32% / 节奏 28% / 音色 20% / 动态 12% / 波形 8%）、复现一致度、判定或单文件综合概率；在线网页版仍不提供。
+
+**（1）分轨与拼合产物（`core/same_song_mix.py`）**
+
+- **复用 Demucs 分离**：同曲流水线在 `workdir/a`、`workdir/b` 各自已有 `vocals_44k_mono.wav`（Demucs `htdemucs` 分离人声）与 `trim.wav`（截取后的原曲混音，通常 44.1 kHz 单声道），伴奏按 `accomp = original − vocals` 得到；不新增模型、不增加显存。
+- **起点对齐**：按同曲比较给出的 `metrics.offset_a` / `metrics.offset_b`（有效演唱起点）确定 A/B 各自有效人声起点，拼合轨把两侧有效段按起点对齐、长度取共同可用部分（最长受 `max_seconds=240` 限制），单轨保留原时间轴以便逐窗定位。
+- **8 条 MP3 产物（`SAME_MIX_TRACK_ORDER` / `SAME_MIX_ARTIFACT_NAMES`）**：
+  - 拼合 4 轨：`mix_both`（原曲拼合）、`vocals_both`（人声拼合）、`accomp_both`（伴奏拼合）、`vocal_diff`（B 人声反相后与 A 人声相叠，即 A−B）；
+  - A/B 单轨 6 条：`a_vocals`、`b_vocals`、`a_accomp`、`b_accomp`（另有原曲单轨直接复用 `/api/same-song/{id}/audio/{a|b}`，不重复生成文件），界面按 A/B、「人声 / 原曲 / 伴奏」两列三标签选择并成对同步播放。
+- **信号处理**：`_overlay_pair` 先对两段各自 RMS 归一后相加；`_difference_pair` 归一后相减（B 反相）；`soundfile` 写临时 PCM16 WAV，再由 FFmpeg `libmp3lame -q:a 4` 编码 MP3。输入为同一份文件（`duplicate_file`）时不生成拼合/反相，仅保留 `mix_both` 或明确 `available=False` 原因。
+- **单段分离失败的降级**：仅一侧有人声分轨时保留 `mix_both` 与该侧可用单轨，不生成跨段拼合/反相与人声一致性读数；两侧都没有时 `stem_audio.available=False` 并写原因。
+
+**（2）人声一致性读数（`vocal_difference_stats(vocals_a, vocals_b, sr, offset_a, offset_b, max_seconds=30)`）**
+
+- 截取两侧从有效起点开始、最多 30 s 的有效人声，降采样到 16 kHz；以 A 为参考，对 B 在 ±120 ms（±1920 样本）内用 FFT 互相关搜索最大归一化相关 `max_corr`，记录最佳时移 `best_lag_ms`；再按该时移对齐、归一后相减，计算反相残留能量相对原人声的能量比 `residual_db = 10·log10(‖A−B_shift‖² / ‖A‖²)`（越低越接近静音）。
+- **分档参考（`level` / `label` / `tone`）**：`max_corr ≥ 0.975` → `near_identical`「几乎一模一样（同录音级）」；`≥ 0.90` → `very_similar`「高度相似（疑似同模板）」；`≥ 0.72` → `similar`「较相似」；否则 `different`「差异明显」。阈值为工程校准参考（合成同源/变体对照与少量真实样本），不是概率或司法阈值；输出 `summary`、`thresholds` 与 `scope: "有效人声开头，最多 30 秒，±120 ms 时移搜索"`。
+- **解释边界**：分离误差、伴奏残留、重编码/有损压缩、响度归一与轻微时移都会改变相关值和反相残留；低相似不能反推一定是真人（AI 换模型/参数/情绪提示/随机种子也可产生差异明显的版本）；相减残留不能当作司法级消音鉴定；人声一致性只在拼合试听与逐窗人声切片中作听审旁证，不参与任何分数。
+
+**（3）逐窗「▶ 人声切片」**
+
+- 同曲结果页每个 5 s 窗 / 2.5 s 步长窗口卡片（`.same-win`，带 `data-win-a/a-end/b/b-end`）保留原「窗口主体」（点击让上方两段原曲/视频跳到该时间同步播放），并在 `a_vocals` 与 `b_vocals` 均可用时新增「▶ 人声切片」（`.same-win-vocal`）。
+- 点击后 `playVocalSlice()` 把 A/B 分轨切到「人声」，等待 `loadedmetadata`，把 `trackA.currentTime` 设为该窗 `a_start`、`trackB.currentTime` 设为 `b_start`，在互斥协调器登记后同时 `play()`；`timeupdate` 在任一侧到达窗末（`end − 0.03 s`）即 `stopTrackPair(true)` 暂停两轨并清除高亮，另有 `duration + 500 ms` 定时器兜底；播放期间窗口高亮 `is-active`，结束后提示可继续点击其它人声切片。`sliceGuardUntil`（600 ms）与 `sliceStarting` 防止切换分轨/重新 `load()` 触发的 `pause` 事件误清除切片状态；窗长不足或第二窗很短时到窗末/文件末尾提前正常停止。
+- 结果页 `renderSameResult` 在五维与窗口之间插入 `#sameStemSection`（「拼合试听 · 人声/伴奏分轨」）：单播放器 `#sameMixAudio` + 4 个模式 chip（`.same-mix-chip`）与 `#sameMixHint`；人声一致性卡 `.same-ident.tone-*` 显示 label、最大相关百分比、反相残留 dB、summary、搜索范围/最佳时移/阈值说明；A/B 两列分轨（`.same-track-tab[data-side][data-kind]`、`#sameTrackA/B`、`#sameTrackPlayBoth/#sameTrackPauseBoth/#sameTrackBackBoth`、`#sameTrackHint`，带 `data-vt-sync-group="same-track-ab"`）；底部列局限摘要。复制结论文本增加「人声一致性旁证」行。
+
+**（4）接口与远程算力节点**
+
+- 本机 `app.py`：同曲任务在 `result["stems"]` 后、写 `result.json` 前调用 `build_same_song_mix(...)`，进度推送 `stage: stem_mix`（90% / 92%）；新增 `GET /api/same-song/{same_id}/compare/{track}`，`same_id` 校验 `[a-f0-9]{6,20}`、`track` 必须在 `SAME_MIX_TRACK_ORDER`，否则 400/404，成功返回 `compare/{track}.mp3`（`audio/mpeg`）。
+- 远程模式：`core/same_song_runner.py`（无界面节点执行器）在写 `result.json` 前调用 `build_same_song_mix` 并写入 `stem_audio`；`core/compute_node.py` 的 `_artifact_names_for("same_song")` 返回节点 `workdir/compare/` 中存在的白名单 MP3，并新增 `GET /api/v1/compute/same-song/{same_id}/artifacts/{name}`（Bearer 鉴权、白名单校验、`audio/mpeg`）；`core/compute_client.py` 新增 `download_same_artifact` 流式下载。主软件远程分支从 `status_payload["artifact_names"]` 下载 `SAME_MIX_ARTIFACT_NAMES` 到本地 `workdir/compare/`，把 `stem_audio.tracks[*].url` 改写为本地 `/api/same-song/{local_id}/compare/{key}`；若节点没有可用分轨，则在本地调用 `build_same_song_mix` 降级（无分离人声时仅 `mix_both`）。节点协议其余字段不变。
+
+**（5）全站单播放协调器（`static/app.js`）**
+
+- `vtAttachPlaybackCoordinator()` 在 `startApp()` 开头调用，在 `document` 捕获阶段监听所有媒体 `play` 事件；`vtAllMedia()` 汇总页面 `audio/video` 与 `vtDetachedMedia`（时间轴 `new Audio(ctx.audioSrc)` 经 `vtRegisterDetachedMedia` 注册、离开页面 `_audioCleanup` 注销）。`vtExclusivePlayback(current)` 暂停所有不属于同一同步组（`data-vt-sync-group`）的媒体；同组内允许并发；若抢播的是 `#demoAudio`，同时 `resetDemoButtons()` 并清空 `state.demoAudioId`。`toggleDemo` 手动暂停时重置按钮与状态。
+- 同步组只有两个，且均限同曲页：`same-ab`（A/B 原曲或视频对照，`samePlayerMediaTag`）与 `same-track-ab`（A/B 分轨对照）。两组之间仍互斥（如分轨对播放时点原曲「同步播放」会暂停两轨，反之亦然）；同曲拼合单播放器 `#sameMixAudio` 无组，任何一方开始播放都会暂停另一对；证据悬浮窗 `.ev-float-video/.ev-float-audio`、时间轴 detached audio、示例音频均无组，互相与同曲所有播放互斥。原 `openClipFloat` 的“暂停所有媒体”逻辑保留并纳入统一协调。
+
+**工程验证（不是准确率声明）**：`tests/test_same_song_mix.py` 5 项（完全相同人声 `near_identical`、30 ms 延迟可对齐且反相残留低、不同人声 `different`、完整生成 8 轨及元数据、单段 fallback 仅保留 `mix_both` + 成功侧单轨且 identity 不可用），全套 **100 项** Python 单测通过（8 s，无需 GPU/权重）；`compileall` 与 `node --check static/app.js` 通过。RTX 5060 Ti 真实 Demucs 同曲任务 `555520d4c8d4`（A 12 s、B 加 0.8 s 静音 + 0.1–11.9 s 同源 + atempo=1.02 + equalizer + volume −1.5 dB）：`separated={a:true,b:true}`，8 轨全部可用（拼合轨约 4.6 s，单轨 12.0 / 12.4 s），`vocal_identity` 最大相关 53.6%、最佳时移 55.3 ms、反相残留 −0.37 dB、`different`，2 个局部窗口；8 个 `/api/same-song/555520d4c8d4/compare/{key}` 均 HTTP 200 `audio/mpeg`，非法 key 400。内置浏览器真实点击验收：原曲 A/B 成对同步；切到人声反相差异后 `sameMixAudio` 播放且原曲 A/B 自动暂停；点击第一个窗口「人声切片」两轨分别从 7.37 s / 7.99 s 起播并在窗末自动暂停（提示「本段人声切片播放完毕」、高亮清除），第二个短窗同样到文件末尾自动停止；分轨对照对与原始 A/B 对互相抢占；单文件结果页悬浮窗视频播放时启动时间轴 → 悬浮窗暂停且时间轴推进，随后启动新悬浮窗切片 → 时间轴停在 00:05 且图标复位。以上为合成同曲变体的工程验收，不是准确率评估；真实世界同曲同模板/强修音的读数与阈值仍需社区大样本校准。
 ---
 
 ## 6. 实时麦克风路径
@@ -1159,6 +1196,7 @@ $$
 15. **证据切片悬浮窗与旁注的边界（v1.19）**：本版只改结果页证据切片的播放与旁注，不新增检测维度、不改变任何模型权重、综合概率、置信度或阈值。`time_ranges` 仍是各上游模块（口腔、表情、多声源、预备动作等）的启发式定位，受遮挡、美颜滤镜、抽帧、整体音画偏移等原有限制；悬浮窗的「正在命中」只表示播放位置进入该证据给出的时间范围，不等于已证实该时刻为 AI。无独立 `time_ranges` 的证据（如整曲生成检测、部分模型总分）只能按时间轴高疑窗回放，界面明确标注「无独立时间点」，不会伪造精确命中。`0.35 s` 同切片集合只依据时间窗接近，同组可能同时包含支持 AI 与支持真实的条目，旁注以红/琥珀/绿/蓝灰立场色标全部保留。跨模块去重键为 `side + detail`，说明文字完全相同的条目会合并并以首条（综合解释优先）显示；若两条不同来源证据恰好使用完全相同的 detail，会损失来源区分。浏览器真实点击验证基于单个历史视频任务（`24087f542c30`）与窄视口内置浏览器；桌面大屏、Safari/Firefox、超大注释列表滚动性能与多个并发悬浮窗（设计上同一时间仅保留一个）尚未做跨浏览器矩阵测试。
 16. **互动辨假的边界（v1.20）**：`#/interact` 是纯前端知识库与本地浏览器记录器，不是检测模型，不接收文件、不调用后端、不输出 AI 概率、置信度或「真人/假唱」判决，也不改变任何已有分数与阈值。四档技术路线是按典型架构的教学分类，价格≠架构，无法覆盖所有产品，也不点名评价任何品牌；高配端到端 AI 可能通过多数常规互动，真人受链路延迟、声卡压限、房间混响、遮挡、侧脸、美颜滤镜、紧张与听错影响也可能出现单层异常。页面反复强调：单层异常=观察点，同机制重复 2 次=稳定线索，跨 3 个独立层（且涉及第 2–4 层）=强线索，但全部通过不证明真人、互动异常也不能单独证明声音是 AI 合成；预录真人原唱对口型也是假唱，真唱也可能使用实时修音/变声。记录器只存在本机 `localStorage`（`vt_interact_record_v1`，无服务端同步，清理浏览器数据即丢失，可复制文本自行保存）；隐私模式或配额不足时保存可能静默失败。页面测试均为工程验收（87 项 Python 单测不变、内置浏览器 509×585 窄视口），**不是新增的准确率验证或大样本现场试验**；尚未在桌面大屏、Safari/Firefox 或真实直播场景做跨浏览器与跨架构现场验证，也不提供官方在线网页版。
 17. **技巧—口颌状态与唱—说声学差异的边界（v1.21）**：`core/technique_state.py` 只用 MediaPipe 478 点可见口颌/口唇/下颌与面部 blendshape 作喉部、声带与构音状态的代理，**不能看到舌头、软腭或声带**；喉部主导颤音、闭口音、假声/弱唱、抒情面无表情、遮挡、侧脸、15 fps 抽帧、美颜磨皮与整体音画偏移都可能让真人缺少可见微抖/吃力反应，AI 也可学会张颌与表情表演；分数低不证明真唱，分数高也不能单独定性。`core/speech_song.py` 的唱/说分段不是语音识别，说唱、念白、戏腔、清唱、耳语、舞台效果器、换麦、Demucs 分离伪影与长段持续音（无停顿帧而无法估计底噪/混响尾音）都会影响读数；只有混响/底噪断层可测且音色/响度等至少两类同时偏高时才允许升级，否则封顶保持中性；结果只作旁证，不进入 AV 五分量或综合概率。两项阈值均来自合成样本校准与 1 段真实历史短视频的工程回归（95 项 Python 单测），尚无带真值的大规模多场景数据集评估，不能当作准确率声明。
+18. **同曲分轨拼合、人声切片与全站单播放的边界（v1.22）**：`core/same_song_mix.py` 只是人工听审/波形级旁证，不进入同曲五维复现一致度（音高 32% / 节奏 28% / 音色 20% / 动态 12% / 波形 8%）、复现判定或单文件综合概率，不能单独定性；「伴奏 = 原曲 − Demucs 分离人声」依赖分离质量，分离误差、伴奏残留、重编码/有损压缩（MP3 q4）、响度归一、起点偏移估计误差与轻微时移都会改变最大相关与反相残留 dB。分档阈值（97.5% / 90% / 72%）来自合成同源/延迟/不同内容变体的工程校准与 1 个真实同曲变体样本，尚未在带真值的大规模「真人对同一首歌多次演唱 vs AI 多次生成/复制」数据集上验证，不能当作同模板/同录音的司法级认定。低相关不能反推真人（AI 换模型/参数/情绪提示/随机种子可能产生明显差异），高相关也不能单独证明假唱（同一人同编曲、同伴奏、强修音或同一录音的转码/二次上传都可能偏高）；人声反相差异越接近静音只说明波形越像同一条模板/同一录音，仍须结合原文件、单文件检测与人工听审。每段最多 30 s 有效人声、每分钟 5 s 窗 / 2.5 s 步长窗口；duplicate_file 或单侧分离失败时只生成部分产物，界面明确说明不可用/降级原因。全站单播放互斥覆盖页面内 `audio/video`、时间轴 detached `new Audio()`、示例音频与同曲新播放器；同步组只允许同曲 A/B 原曲或视频对（`same-ab`）与分轨对（`same-track-ab`），两者之间仍互斥；浏览器自动播放策略会阻止无用户手势的首次 `play()`（此时提示再点一次播放器），关闭/刷新页面即释放所有声音；未做 Safari/Firefox/移动端跨浏览器矩阵测试与多标签页之间的静音协调。
 
 ---
 
@@ -1208,7 +1246,8 @@ $$
 | `core/evidence_clips.py` | v1.12–v1.19 证据切片：遍历全部证据列表、选取 5–15 s 主切片窗口并写入 `clip` URL 元数据；v1.19 `EVIDENCE_CLIPS_VERSION=3` 按起止各差 ≤0.35 s 聚合同切片集合（G1/G2…，仅复用文件与聚合旁注，不再按组播放），每条证据 `clip.member_id=E1…`，成员含 `id/scope/side/side_label/title/detail/time_ranges/has_time_ranges/anchor`；前端悬浮窗独立播放并按 `side+detail` 归纳同切片疑点/反证，随进度高亮（详见 §5.22）；v1.21 新增 `technique_state`（技巧—口颌状态）与 `speech_song`（唱—说声学差异）scope 与遍历 |
 | `core/scoring.py` | 校准、融合、局部片段、置信度、判决与解释；v1.4 追加 `av_consistency` 维度与 logit 空间保守调整；v1.5 追加整曲 AI 音乐生成校准、跨模型同窗一致证据与声画 F1 负相关线索；v1.12 接入口腔状态旁证；v1.16 接入预备动作—协同发音旁证（0.60/0.40×强度）；v1.17 接入多声源旁证（双声 0.62× / 极速换声 0.54×，逐片段绑定切片）；v1.21 接入 `technique_state`（av 分支）与 `speech_song`（顶层）for_ai/for_real 解释与 limitations |
 | `core/pipeline.py` | 全流程编排（路由/分离/模型/画面检测/取证/修音/声画一致性/频谱图/证据切片元数据/结果）；v1.21 文件与麦克风路径接入 `speech_song` |
-| `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/同曲鉴定/听看辨别/互动辨假 `#/interact`（v1.20）/算力设置/技术页/历史/麦克风弹窗）；互动辨假为纯前端常量与本地记录器，详见 §5.23；v1.21 新增 `techniqueBlock`（技巧—口颌状态）与 `speechSongBlock`（唱—说声学差异）、chips 与复制文案，详见 §5.24 |
+| `core/same_song_mix.py` | v1.22 同曲分轨拼合：读取现有 Demucs `vocals_44k_mono.wav` 与原曲 `trim.wav`，按有效起点对齐导出 `mix_both/vocals_both/accomp_both/vocal_diff` 与 `a_vocals/b_vocals/a_accomp/b_accomp` 8 条 MP3；`vocal_difference_stats()` 计算最大波形相关/最佳时移/反相残留 dB；`SAME_MIX_TRACK_ORDER`/`SAME_MIX_ARTIFACT_NAMES` 白名单；远程节点同曲分轨回传适配（详见 §5.25） |
+| `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/同曲鉴定/听看辨别/互动辨假 `#/interact`（v1.20）/算力设置/技术页/历史/麦克风弹窗）；互动辨假为纯前端常量与本地记录器，详见 §5.23；v1.21 新增 `techniqueBlock`（技巧—口颌状态）与 `speechSongBlock`（唱—说声学差异）、chips 与复制文案，详见 §5.24；v1.22 新增全局播放协调器（`vtExclusivePlayback`/`vtAttachPlaybackCoordinator`，除 `same-ab`/`same-track-ab` 同步组外全站单播放）、同曲「拼合试听 · 人声/伴奏分轨」面板与逐窗「人声切片」（`#sameStemSection`、`playVocalSlice`、`.same-win-vocal`，详见 §5.25） |
 | `tools/recompute_jobs.py` | 按 job_id 原地重算历史任务（保留原任务目录、source 与 requested_mode） |
 | `scripts/run_pipeline_test.py` | 命令行端到端回归（绕过 Web 服务） |
 | `scripts/eval_samples.py` | 批量模型对比与 AST 审计对照 |

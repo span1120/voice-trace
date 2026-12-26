@@ -45,6 +45,7 @@ from .config import (
     MAX_UPLOAD_MB as DEFAULT_MAX_UPLOAD_MB,
 )
 from .same_song import MAX_COMPARE_SECONDS, SameSongError
+from .same_song_mix import SAME_MIX_ARTIFACT_NAMES
 from .same_song_runner import run_same_song_compare
 
 log = logging.getLogger("voicetrace.compute_node")
@@ -356,9 +357,17 @@ def create_node_app(
         raise HTTPException(404, "任务不存在或已过期清理")
 
     def _artifact_names_for(workdir: Path, kind: str = "file") -> list[str]:
-        if kind != "file":
-            return []
         out = []
+        if kind != "file":
+            # v1.22：同曲鉴定回传拼合试听/人声/伴奏/反相差异 MP3（文件位于 compare/ 下）
+            for name in SAME_MIX_ARTIFACT_NAMES:
+                try:
+                    p = workdir / "compare" / name
+                    if p.exists() and p.stat().st_size > 1000:
+                        out.append(name)
+                except Exception:
+                    pass
+            return out
         for name in SUPPORTED_ARTIFACTS:
             try:
                 p = workdir / name
@@ -670,6 +679,19 @@ def create_node_app(
         if st.get("kind") != "same_song":
             raise HTTPException(404, "同曲鉴定任务不存在")
         return _status_payload(st)
+
+    @app.get("/api/v1/compute/same-song/{same_id}/artifacts/{name}", dependencies=[auth])
+    def same_song_artifact(same_id: str, name: str):
+        """同曲鉴定拼合试听/分轨 MP3 产物（v1.22+）。"""
+        st = _get_state(same_id)
+        if st.get("kind") != "same_song":
+            raise HTTPException(404, "同曲鉴定任务不存在")
+        if name not in SAME_MIX_ARTIFACT_NAMES:
+            raise HTTPException(404, "不支持的同曲分轨产物")
+        p = Path(st["workdir"]) / "compare" / name
+        if not p.exists() or p.stat().st_size <= 1000:
+            raise HTTPException(404, "同曲分轨产物不存在")
+        return FileResponse(str(p), media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=600"})
 
     @app.get("/api/v1/compute/same-song/{same_id}/result", dependencies=[auth])
     def same_song_result(same_id: str):

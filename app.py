@@ -64,6 +64,11 @@ from core.same_song import (
     compare_takes,
     MAX_COMPARE_SECONDS as SAME_SONG_MAX_SECONDS,
 )
+from core.same_song_mix import (
+    SAME_MIX_ARTIFACT_NAMES,
+    SAME_MIX_TRACK_ORDER,
+    build_same_song_mix,
+)
 from core.config import AASIST4_THRESHOLD, AASIST4_T, SPECTRA_THRESHOLD, SPECTRA_T
 from core.compute_config import (
     ComputeSettingsError,
@@ -570,6 +575,16 @@ def _same_song_thread(same_id: str) -> None:
                     remote_sid, on_event=lambda ev: _same_event(same_id, ev))
                 _same_event(same_id, {"type": "progress", "stage": "playback", "pct": 88,
                                       "label": "远程结果已取回，正在本机生成本地试听音频…"})
+                # v1.22：节点若附带拼合试听/人声/伴奏分轨（MP3），先下载到本机 compare/ 目录。
+                downloaded_compare: set[str] = set()
+                for name in (status_payload.get("artifact_names") or []):
+                    if name not in SAME_MIX_ARTIFACT_NAMES:
+                        continue
+                    try:
+                        client.download_same_artifact(remote_sid, name, workdir / "compare" / name)
+                        downloaded_compare.add(name)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("远程同曲分轨下载失败 %s/%s: %s", remote_sid, name, e)
                 info_a = probe_media(src_a)
                 info_b = probe_media(src_b)
                 if not info_a.get("audio_codec") and not info_a.get("duration"):
@@ -598,6 +613,37 @@ def _same_song_thread(same_id: str) -> None:
                     _ensure_same_playback(workdir / "b", src_b, SAME_TRIM_SECONDS)
                 except Exception as e:  # noqa: BLE001
                     log.warning("same-song playback failed: %s", e)
+                # 拼合试听/分轨元数据：节点已回传则校正本地是否存在，否则本地降级生成（无分离人声时仅原曲拼合）。
+                saved_mix = result.get("stem_audio")
+                saved_ok = False
+                if isinstance(saved_mix, dict) and isinstance(saved_mix.get("tracks"), dict):
+                    for key, entry in saved_mix["tracks"].items():
+                        if not isinstance(entry, dict) or not entry.get("available"):
+                            continue
+                        fn = f"{key}.mp3"
+                        if fn in downloaded_compare and (workdir / "compare" / fn).exists():
+                            entry["url"] = f"/api/same-song/{same_id}/compare/{key}"
+                        else:
+                            entry["available"] = False
+                            entry["url"] = None
+                            entry["reason"] = "远程节点未回传该分轨文件（请将算力节点升级到 v1.22+）"
+                    main_keys = ("mix_both", "vocals_both", "accomp_both", "vocal_diff")
+                    saved_ok = any(bool((saved_mix["tracks"].get(k) or {}).get("available")) for k in main_keys)
+                    if saved_ok:
+                        saved_mix["available"] = True
+                        result["stem_audio"] = saved_mix
+                if not saved_ok:
+                    try:
+                        _same_event(same_id, {"type": "progress", "stage": "stem_mix", "pct": 90,
+                                              "label": "远程节点未回传分轨，正在本机生成原曲拼合试听…"})
+                        result["stem_audio"] = build_same_song_mix(
+                            same_dir=workdir, result=result, source_a=src_a, source_b=src_b,
+                            emit=lambda ev: _same_event(same_id, ev),
+                            max_seconds=float(SAME_SONG_MAX_SECONDS),
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("remote same-song local stem mix fallback failed: %s", e)
+                        result["stem_audio"] = {"available": False, "reason": f"拼合试听生成失败：{type(e).__name__}: {e}"}
                 tmp = workdir / "result.json.tmp"
                 tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
                 os.replace(tmp, workdir / "result.json")
@@ -718,6 +764,17 @@ def _same_song_thread(same_id: str) -> None:
             result["files"] = files
             result["stems"] = stems
             result["compare_seconds_limit"] = float(SAME_SONG_MAX_SECONDS)
+            _same_event(same_id, {"type": "progress", "stage": "stem_mix", "pct": 90,
+                                  "label": "生成双歌拼合试听、人声/伴奏分轨与人声反相差异音频…"})
+            try:
+                result["stem_audio"] = build_same_song_mix(
+                    same_dir=workdir, result=result, source_a=src_a, source_b=src_b,
+                    emit=lambda ev: _same_event(same_id, ev),
+                    max_seconds=float(SAME_SONG_MAX_SECONDS),
+                )
+            except Exception as e:  # noqa: BLE001
+                log.warning("same-song stem mix failed: %s", e)
+                result["stem_audio"] = {"available": False, "reason": f"拼合试听生成失败：{type(e).__name__}: {e}"}
             tmp = workdir / "result.json.tmp"
             tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, workdir / "result.json")
@@ -1543,6 +1600,20 @@ def same_song_audio(same_id: str, which: str):
     if pb.exists() and pb.stat().st_size > 1000:
         return FileResponse(str(pb), media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=1800"})
     raise HTTPException(404, "试听音频尚未生成")
+
+
+@app.get("/api/same-song/{same_id}/compare/{track}")
+def same_song_compare_track(same_id: str, track: str):
+    """同曲拼合试听/人声伴奏分轨/反相差异音频（v1.22）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
+        raise HTTPException(400, "invalid same-song id")
+    track = (track or "").lower()
+    if track not in SAME_MIX_TRACK_ORDER:
+        raise HTTPException(400, "不支持的同曲分轨名称")
+    p = SAME_SONG_DIR / same_id / "compare" / f"{track}.mp3"
+    if not (p.exists() and p.stat().st_size > 1000):
+        raise HTTPException(404, "该拼合/分轨音频不存在或人声分离不可用")
+    return FileResponse(str(p), media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=1800"})
 
 
 @app.get("/api/jobs/{job_id}/spectrogram.png")

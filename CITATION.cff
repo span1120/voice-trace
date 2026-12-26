@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "如果你在研究、报道或教学中使用声鉴 VoiceTrace，请引用本软件，并同时引用所使用模型的上游论文/模型卡。"
 title: "声鉴 VoiceTrace: AI 假唱与合成语音取证台"
 type: software
-version: 1.21.0
+version: 1.22.0
 date-released: 2026-12-26
 license: MIT
 authors:
