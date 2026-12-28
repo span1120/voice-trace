@@ -1,4 +1,4 @@
-**版本**：1.32.0（2026-12-28；v1.32.0 为「Windows 一键整合安装包 + 多镜像断点续传安装器」发行体验升级，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增约 76 MB 的 `VoiceTrace-OneClick-Setup.zip`（完整源码 + SOFIA/MediaPipe 小模型 + 安装脚本），自动安装到 `D:\VoiceTrace` 并创建桌面快捷方式；重写 `scripts/fast_download.py`（多镜像并发探测、8 MB 分块并发、块级断点续传、签名过期自动换源、`.download_manifest.json` 尺寸校验）；修复 `setup_models.py` 下载成功仍报缺失；SOFIA/MediaPipe 优先取发行版引导包；Python/pip/FFmpeg 多源回退；详见 §5.35。v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
+**版本**：1.33.0（2026-12-28；v1.33.0 新增「真假切换分段 + 真唱版 / 假唱版双版本独立复检」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `core/segment_review.py` 与结果页分段色带、切换点、预览切片；混合任务把两类候选段分别拼接为独立文件并各自重跑完整检测，生成两份独立报告与各自悬浮窗切片；新增分段查询/生成 API、打印报告章节与 `tests/test_segment_review.py` 12 项 + `tests/test_segment_api.py` 4 项，详见 §5.36。v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1537,7 +1537,8 @@ v1.31.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 | `core/same_song_mix.py` | v1.22 同曲分轨拼合：读取现有 Demucs `vocals_44k_mono.wav` 与原曲 `trim.wav`，按有效起点对齐导出 `mix_both/vocals_both/accomp_both/vocal_diff` 与 `a_vocals/b_vocals/a_accomp/b_accomp` 8 条 MP3；`vocal_difference_stats()` 计算最大波形相关/最佳时移/反相残留 dB；`SAME_MIX_TRACK_ORDER`/`SAME_MIX_ARTIFACT_NAMES` 白名单；远程节点同曲分轨回传适配（详见 §5.25） |
 | `core/mechanical_feel.py` | v1.28 廉价 AI 声学机械感旁证（音频，由 `pipeline.py` 调用并写入顶层 `mechanical_feel`，实时麦克风同步）：声码器式高频谐波纹理 40% / 音高·颤音机械规整 34% / 力度·包络机械规整 26%；纯 numpy/scipy/librosa，事件带切片，仅旁证不改分；高级 AI 可伪装，未检出不能反推真人（详见 §5.31） |
 | `core/stage_effort.py` | v1.27 舞台动作—气息稳定性与高音表情旁证（视频，由 `av_sync.py` 调用）：大幅动作 × 气息异常稳定 45% / 高难段动作不收敛 30% / 高音区眉眼—面颊—口颌多通道协同 25%；复用 MediaPipe 478 点与 100 Hz 音高/响度，通道可用性门控防磨皮/侧脸误报，事件带切片；不改 AV 五分量与概率（详见 §5.30） |
-| `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/同曲鉴定/听看辨别/互动辨假 `#/interact`（v1.20）/算力设置/技术页/历史/麦克风弹窗）；互动辨假为纯前端常量与本地记录器，详见 §5.23；v1.21 新增 `techniqueBlock`（技巧—口颌状态）与 `speechSongBlock`（唱—说声学差异）、chips 与复制文案，详见 §5.24；v1.23 新增 `consonantBlock`（辅音口型—声学失配）、chip、复制文本、科普页第 14 条与技术原理 v1.23 面板；v1.22 新增全局播放协调器（`vtExclusivePlayback`/`vtAttachPlaybackCoordinator`，除 `same-ab`/`same-track-ab` 同步组外全站单播放）、同曲「拼合试听 · 人声/伴奏分轨」面板与逐窗「人声切片」（`#sameStemSection`、`playVocalSlice`、`.same-win-vocal`，详见 §5.25） |
+| `core/segment_review.py` | v1.33 真假切换分段审阅：读取 4.04 s 窗 / 1 s 步长时间轴并投影到 1 Hz，带滞回状态机划分 `ai` / `live` / `uncertain` 候选段；`mixed` 需双向累计 ≥8 s、单段 ≥6 s、均值差 ≥20pp、峰值/谷值门槛并交替；生成切换点（±2 s 不确定）、单段 ≤10 s 预览切片与完整边界说明；不修改任何评分或主证据链（详见 §5.36） |
+| `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/同曲鉴定/听看辨别/互动辨假 `#/interact`（v1.20）/算力设置/技术页/历史/麦克风弹窗）；互动辨假为纯前端常量与本地记录器，详见 §5.23；v1.21 新增 `techniqueBlock`（技巧—口颌状态）与 `speechSongBlock`（唱—说声学差异）、chips 与复制文案，详见 §5.24；v1.23 新增 `consonantBlock`（辅音口型—声学失配）、chip、复制文本、科普页第 14 条与技术原理 v1.23 面板；v1.22 新增全局播放协调器（`vtExclusivePlayback`/`vtAttachPlaybackCoordinator`，除 `same-ab`/`same-track-ab` 同步组外全站单播放）、同曲「拼合试听 · 人声/伴奏分轨」面板与逐窗「人声切片」（`#sameStemSection`、`playVocalSlice`、`.same-win-vocal`，详见 §5.25）；v1.33 新增分段审阅模块（色带、切换点、版本卡片、轮询、独立分组悬浮窗旁注与子报告横幅，详见 §5.36） |
 | `tools/recompute_jobs.py` | 按 job_id 原地重算历史任务（保留原任务目录、source 与 requested_mode） |
 | `scripts/run_pipeline_test.py` | 命令行端到端回归（绕过 Web 服务） |
 | `scripts/eval_samples.py` | 批量模型对比与 AST 审计对照 |
@@ -1573,6 +1574,32 @@ v1.32.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 - `.github/workflows/release.yml` 在 push `v*` 标签时从上游 Github/Google 下载 5 个必需小模型到 Ubuntu runner 的 `models/`，构建并上传 `VoiceTrace-OneClick-Setup.zip(.sha256)`、`VoiceTrace-Bootstrap-Assets.zip(.sha256)`，与源码包、算力套件一并发布。
 - 新增 `tests/test_fast_download.py` 5 项离线回归测试（本地 Range HTTP 服务）：`Content-Range` 解析、分块范围、坏镜像自动回退与清单跳过、截断旧文件重下、`fetch_url` 多 URL 续传；全套 **184 项** 单测通过，PowerShell 语法解析、`node --check`、`setup_models.py --check` 与整合包内容校验通过。
 - 边界：依赖与约 6 GB 大模型首次安装仍需联网；完整离线便携版约 11.8 GB，超过 GitHub 单附件 2 GiB 与 Gitee 单附件 100 MB 限制，不直接上传平台，仍通过文件夹拷贝/网盘分享或本机 `build_portable.ps1` 重建。
+
+### 5.36 v1.33 真假切换分段与双版本独立复检（不改整片评分）
+
+#### 5.36.1 分段算法（`core/segment_review.py`）
+
+1. **输入与投影**：只读取 `result["timeline"]` 既有 4.04 s 重叠窗的 `t / p_ai`，按 1 Hz 采样点取覆盖该秒的窗口均值投影为序列 `x[t]`；无时间轴、时长过短或核心窗口不足时返回 `available=false` 并说明原因。
+2. **滞回状态机**：使用四阈值避免边界抖动——进入假唱候选 `HIGH_ENTER=62`、保持 `HIGH_STAY=50`；进入真唱候选 `LOW_ENTER=38`、保持 `LOW_STAY=50`。状态在 `ai / live / uncertain` 间转移；`uncertain` 中按上下阈值分别进入候选类，回到中间带即退出。相邻同类段间隙 ≤`MERGE_GAP_S=2 s` 时合并；片段两端各留 `EDGE_UNCERTAINTY_S=2 s` 边界不确定性（4.04 s 窗 ≈ ±2.02 s）。
+3. **混合判定**：同时满足 `ai` 与 `live` 候选段总时长各 ≥`MIN_TOTAL_S=8 s`、单段最长 ≥`MIN_SEG_S=6 s`、两类均值差 ≥`MIN_CONTRAST_PP=20` 个百分点、高疑段峰值 ≥68%、低疑段谷值 ≤32%、两类段数均 ≥1 且按时间顺序至少交替一次，才输出 `mixed=true`。保证 `segment_review` 诊断信息（runs、stats、阈值）随结果落库，旧任务按需计算。
+4. **输出**：`segments[]`（`id/label/start/end/duration/mean/min/max/windows/preview/preview_url`，预览切片 ≤10 s）、`runs[]`（带状态的连续段）、`switch_events[]`（相邻异类候选段中点、`uncertainty_s=2.0` 与前后标签）、`switch_count`、`versions` 两版初始卡（`live` / `ai`，预估覆盖率与时长）、`headline/summary/label/tone/caveats/not_scoring/note/stats`；预览切片通过既有 `/api/jobs/{job_id}/evidence-clip?...` 按需生成，纯音频仅音频 URL，视频同时含视频 URL。
+5. **不改分**：`pipeline.py` 在 `attach_evidence_clips(...)` 后调用 `attach_segment_review(result, job_id)`，不触碰 `p_ai/score/verdict/confidence/av_score/same_song/explanations`。
+
+#### 5.36.2 双版本独立复检（`app.py`）
+
+1. **接口**：`GET /api/jobs/{job_id}/segment-review` 返回 `{"job_id","segment_review"}` 并在运行中附带版本 `progress`；`POST /api/jobs/{job_id}/segment-review/run` 接收 `{"force": bool}`，未检出 `mixed` 返回 400，任务正忙/整片未完成返回 409，`force` 时清理旧子版本后重建。私有部署（非 `PUBLIC_MODE`）在整片完成后自动启动后台双版本；公开体验版默认不自动跑、可手动点击。
+2. **媒体拼接**：`_build_segment_version_media` 按原顺序收集该类候选段，用 FFmpeg `trim/atrim` + `concat` 拼接；视频输出 H.264/AAC MP4，纯音频输出 44.1 kHz 立体声 WAV；返回实际片段列表、裁剪后时长与被丢弃的边界秒数。
+3. **独立子任务**：`_segment_worker` 依次为 `live` / `ai` 创建独立子任务目录（12 位 hex ID），写入 `segment_version_of={parent_job_id, version, source_segments, ...}`，调用完整 `process_file`（或远程算力 `run_remote_file_job`）重跑全部模型与旁证，写出独立 `result.json`、报告与证据切片；不复制父任务分数。
+4. **状态机与持久化**：`_SEGMENT_GUARD` / `_SEGMENT_ACTIVE` 管理活跃父任务，线程启动前登记、异常或结束回收；父结果 `_persist_job_result` 在 Windows 并发读占用下对 `os.replace` 做最多 30 次短退避重试，失败清理 `.tmp` 后抛错；`_segment_review_for_client` 优先将非活跃父任务中残留 `queued/building/running` 的子版本标为中断错误（提示重新生成），`_segment_worker` 外层异常把所有未完成版本收尾为 `error`，防止永远显示生成中。
+5. **视图与清理**：父 `result.json` 每个版本写入 `view`（子任务 ID、报告/JSON URL、`p_ai/confidence/verdict/summary`、最多 5 条高亮 `highlights[]` 与完整 `evidence_clips`、`highlight_count/suspicious_windows/window_count/segment_count/engine/note`）；`list_jobs` 过滤 `segment_version_of` 子任务；`delete_job` 检查子任务目录并级联删除；子结果不显示嵌套分段模块。
+
+#### 5.36.3 前端、打印报告与边界
+
+- **结果页**：`renderResult` 在 `quickReviewHtml` 后插入 `#segReviewSection` 并在报告目录增加「真假切换 / 分段审阅」；色带按时长比例绘制可点击片段（调用既有 `openClipFloat` 悬浮窗），显示统计卡、切换点、候选段明细与两张版本卡（pending/queued/building/running/done/error 与进度条、重试/重新生成）。轮询每 1.5 s 局部替换模块，离开路由清理定时器。
+- **独立分组悬浮窗**：`window.__vtOpenClipFloat` 打开统一悬浮窗，`window.__vtRegisterSegmentGroups` 按 `${key}::${group.id}` 将两版 `evidence_clips.groups` 注册进 `evGroupMap`，旁注只使用该版本自己的时间轴与证据组，不与父报告 G1/G2 冲突；全站单播放协调器继续生效。
+- **子报告与打印**：子版本结果含 `segment_version_of`，结果页顶部显示来源横幅和「返回父报告」链接且不嵌套分段审阅；`_render_report_html` 新增「真假切换分段审阅（v1.33）」「双版本独立复检」章节（分段表、切换事件、各版独立结论、高亮切片、独立报告链接与完整局限）。打印样式隐藏交互模块，服务端打印报告保持完整章节。
+- **边界**：分段是统计性定位与复核入口，不构成司法鉴定；4.04 s 窗与 1 s 步长决定切换边界仅能定位到约 ±2 s；低疑段不等于已证实真人真唱（高级 AI 可规避、清唱不等于真唱），高疑段也不等于平台处罚依据；拼接版本在拼接口可能有窗边界、节奏、混响跳变，不等同连续现场原声；所有子版本切片时间轴为子版本内部时间。整片 P(AI)、置信度、判决、主证据链、模型权重、阈值、AV 五分量与同曲判定全部不变。
+- **验证**：`tests/test_segment_review.py` 12 项（交替切换、滞回、短尖峰忽略、低对比差与中性波动不拆、短素材不可用、预览切片位于段内、纯音频无视频 URL、不确定性字段与边界文案）与 `tests/test_segment_api.py` 4 项（真实 FFmpeg 音频拼接、空片段拒绝、双版本独立生成/独立分组/隐藏子任务、重启遗留状态识别）通过；真实 GPU 端到端使用 34 s 视频构造混合时间轴，后台顺序完成两版独立报告与切片、独立分组悬浮窗旁注、返回父报告、打印报告与级联删除均通过（测试临时任务与脚本已清理）。
 
 复现端到端命令行：
 

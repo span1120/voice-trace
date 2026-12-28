@@ -1113,6 +1113,12 @@ def _process_after_routing(
         attach_evidence_clips(result, job_id, workdir, input_path)
     except Exception as e:  # noqa: BLE001
         log.warning("attach evidence clips failed: %s", e)
+    # v1.33 真假切换分段审阅（只做定位与独立复检入口，不改分、不改判决）
+    try:
+        from .segment_review import attach_segment_review
+        attach_segment_review(result, job_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("attach segment review failed: %s", e)
     # 存盘
     try:
         caches = result.get("models", [])

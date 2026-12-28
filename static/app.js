@@ -26,6 +26,7 @@ const state = {
   mic: null,
   same: { fileA: null, fileB: null, conditions: {}, job: null, pollTimer: null, result: null, resultId: null },
   computeModeDraft: null,
+  seg: { timer: null, polling: false },
 };
 
 /* ==========================================================================
@@ -268,6 +269,7 @@ function parseHash() {
 async function route() {
   stopDemoAudio();
   stopSamePoll();
+  stopSegReviewPoll();
   const token = ++state.routeToken;
   const r = parseHash();
   if (r.name === 'home') { setActiveNav('home'); renderHome(); window.scrollTo({ top: 0 }); return; }
@@ -431,7 +433,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.32.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.33.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -1468,6 +1470,222 @@ function reportNavHtml(items) {
   return `<nav class="report-nav" id="reportNav" aria-label="报告章节导航"><div class="report-nav-inner"><span class="report-nav-kicker">${icon('list', 13)} 报告目录</span>${items.map(([id, label], i) => `<button type="button" class="report-nav-link${i === 0 ? ' active' : ''}" data-nav-target="${esc(id)}"${i === 0 ? ' aria-current="page"' : ''}>${esc(label)}</button>`).join('')}</div><div class="report-nav-progress" aria-hidden="true"><i id="reportProgress"></i></div></nav>`;
 }
 
+/* ==========================================================================
+   v1.33 真假切换分段：真唱候选版 / 假唱候选版独立复检
+   ========================================================================== */
+function segReviewBusy(sr) {
+  const parentStatus = String((sr && sr.status) || '');
+  if (parentStatus === 'queued' || parentStatus === 'running') return true;
+  const statuses = ((sr && sr.versions) || []).map((v) => String((v && v.status) || ''));
+  return statuses.some((s) => ['queued', 'building', 'running'].includes(s));
+}
+
+function segClipAttrs(c, opts) {
+  if (!c) return '';
+  const side = opts.side === 'real' ? 'real' : 'ai';
+  const kind = opts.kind === 'video' ? 'video' : 'audio';
+  const src = kind === 'video' ? (c.video_url || '') : (c.audio_url || c.video_url || '');
+  if (!src) return '';
+  const group = opts.group || '';
+  return `data-clip-id="${esc(opts.id || '')}" data-clip-group="${esc(group)}" data-clip-member="${esc(c.member_id || '')}" data-clip-title="${esc(opts.title || '')}" data-clip-detail="${esc(opts.detail || '')}" data-clip-label="${esc(c.label || '')}" data-clip-start="${Number(c.start || 0).toFixed(1)}" data-clip-end="${Number(c.end || 0).toFixed(1)}" data-clip-side="${side}" data-clip-kind="${kind}" data-clip-src="${esc(src)}" data-clip-poster="${esc(c.poster_url || '')}" data-clip-audio="${esc(c.audio_url || '')}" data-clip-download="${esc(c.download_url || src)}"`;
+}
+
+function segClipBtn(c, opts) {
+  const attrs = segClipAttrs(c, opts);
+  if (!attrs) return '';
+  return `<button type="button" class="ev-clip-btn seg-clip-btn ${opts.cls || ''}" ${attrs} title="${esc(opts.hint || '在右下角悬浮窗中播放 / 观看该切片')}">${esc(opts.text || '▶ 悬浮窗播放')}</button>`;
+}
+
+function segBandHtml(sr) {
+  const runs = Array.isArray(sr.runs) ? sr.runs : [];
+  if (!runs.length) return '';
+  const segById = new Map((sr.segments || []).filter((s) => s && s.id).map((s) => [String(s.id), s]));
+  const total = Math.max(0.1, Number(sr.duration) || runs.reduce((a, r) => a + Number(r.duration || 0), 0));
+  const items = runs.map((run) => {
+    const dur = Math.max(0.1, Number(run.duration) || 0.1);
+    const kind = ['ai', 'live', 'uncertain'].includes(run.kind) ? run.kind : 'uncertain';
+    const cls = `seg-band-item is-${kind}`;
+    const tip = `${run.short_label || run.label || ''} · ${fmtTimeShort(run.start)}–${fmtTimeShort(run.end)} · ${Number(dur).toFixed(1)} s · 均值 ${run.mean_p == null ? '—' : Number(run.mean_p).toFixed(1) + '%'}`;
+    const seg = segById.get(String(run.id || ''));
+    const c = seg && seg.preview_clip;
+    const label = dur >= 4.0 ? `<span class="seg-band-label">${esc(run.short_label || '')}</span>` : '';
+    const style = `flex:${dur.toFixed(2)} 1 0;min-width:5px`;
+    if (c && (kind === 'ai' || kind === 'live')) {
+      const side = kind === 'live' ? 'real' : 'ai';
+      const text = kind === 'live' ? '试听真唱候选段' : '试听假唱候选段';
+      const attrs = segClipAttrs(c, {
+        side, id: `band-${run.id}`, group: '',
+        title: `${run.id} ${run.label || ''}（${fmtTimeShort(run.start)}–${fmtTimeShort(run.end)}）`,
+        detail: `整片时间轴自动定位的${text}：均值 ${run.mean_p == null ? '—' : Number(run.mean_p).toFixed(1) + '%'}，峰值 ${run.max_p == null ? '—' : Number(run.max_p).toFixed(1) + '%'}，谷值 ${run.min_p == null ? '—' : Number(run.min_p).toFixed(1) + '%'}；边界不确定约 ±${Number(seg.boundary_uncertainty_s || 2).toFixed(0)} 秒。`,
+        kind: c.is_video && c.video_url ? 'video' : 'audio',
+      });
+      return `<button type="button" class="ev-clip-btn ${cls}" style="${style}" ${attrs} title="${esc(tip)} · 点击${c.is_video ? '看/听' : '听'}该段预览">${label}</button>`;
+    }
+    return `<span class="${cls}" style="${style}" title="${esc(tip)}">${label}</span>`;
+  }).join('');
+  return `<div class="seg-band-wrap">
+    <div class="seg-band" role="img" aria-label="整片真假切换分段色带">${items}</div>
+    <div class="seg-band-legend"><span><i class="seg-dot is-live"></i>真唱候选（低疑）</span><span><i class="seg-dot is-ai"></i>假唱候选（高疑）</span><span><i class="seg-dot is-uncertain"></i>不确定 / 过渡</span><span class="seg-band-hint">${icon('info', 12)} 色带按原时间顺序；点击候选色块可先试听/看片段预览（单段最多 10 秒）</span></div>
+  </div>`;
+}
+
+function segVersionHtml(v, sr) {
+  if (!v) return '';
+  const key = v.key === 'live' ? 'live' : 'ai';
+  const tone = key === 'live' ? 'real' : 'ai';
+  const status = String(v.status || 'pending');
+  const busy = ['queued', 'building', 'running'].includes(status);
+  const waitingTurn = status === 'pending' && ((sr && sr.versions) || []).some((x) => x && ['queued', 'building', 'running'].includes(String(x.status || '')));
+  const view = (status === 'done' && v.view) ? v.view : null;
+  const segChips = (v.segments || []).map((s) => `<span class="chip mono seg-src-chip" title="${esc(s.segment_id)}：均值 ${s.mean_p == null ? '—' : Number(s.mean_p).toFixed(1) + '%'}">${esc(s.segment_id)} ${fmtTimeShort(s.start)}–${fmtTimeShort(s.end)}</span>`).join('');
+  const versionTag = key === 'live' ? 'VERSION A · 低疑段拼接' : 'VERSION B · 高疑段拼接';
+  let body = '';
+  if (view) {
+    const vTone = ['ai', 'ai_soft', 'real', 'real_soft', 'neutral'].includes(view.verdict && view.verdict.tone) ? view.verdict.tone : (key === 'ai' ? 'ai_soft' : 'real_soft');
+    const hl = [];
+    (view.highlights || []).forEach((h, idx) => {
+      if (!h || !h.clip) return;
+      const c = h.clip;
+      const side = h.side === 'real' ? 'real' : 'ai';
+      const group = c.group ? `${key}::${c.group}` : '';
+      const title = h.title || '';
+      const detail = h.detail || '';
+      const btns = [];
+      if (c.is_video && c.video_url) {
+        btns.push(segClipBtn(c, { side, title, detail, group, id: `seg-${key}-${idx}-video`, kind: 'video', text: '▶ 悬浮窗看视频', cls: 'seg-clip-primary' }));
+        btns.push(segClipBtn(c, { side, title, detail, group, id: `seg-${key}-${idx}-audio`, kind: 'audio', text: '♪ 只听音频' }));
+      } else {
+        btns.push(segClipBtn(c, { side, title, detail, group, id: `seg-${key}-${idx}-audio`, kind: 'audio', text: '▶ 悬浮窗听音频', cls: 'seg-clip-primary' }));
+      }
+      hl.push(`<article class="seg-hl tone-${side}">
+        <div class="seg-hl-head"><span class="seg-hl-side">${side === 'ai' ? 'AI 线索' : '真人侧线索（旁证）'}</span><span class="seg-hl-time mono">${esc(c.label || '')}</span></div>
+        <b>${esc(title)}</b><p>${esc(detail || '该条没有更详细的文字说明，可打开完整独立报告查看。')}</p>
+        <div class="seg-hl-actions">${btns.join('')}</div>
+      </article>`);
+    });
+    const confTxt = view.confidence && view.confidence.score != null ? `${Number(view.confidence.score).toFixed(0)} / 100` : '—';
+    body = `
+      <div class="seg-result-top tone-${vTone}">
+        <div class="seg-result-verdict"><span>独立复检结论</span><b>${esc((view.verdict && view.verdict.label) || '—')}</b></div>
+        <div class="seg-result-pct"><b>${view.p_ai == null ? '—' : Number(view.p_ai).toFixed(1)}<small>${view.p_ai == null ? '' : '%'}</small></b><span>拼接版本独立 P(AI)</span></div>
+      </div>
+      <p class="seg-result-headline">${esc((view.verdict && view.verdict.headline) || '')}</p>
+      <p class="seg-result-summary">${esc(view.summary || '')}</p>
+      <div class="seg-result-meta"><span class="chip">置信度 ${esc(confTxt)}</span><span class="chip">拼接 ${Number(view.segment_count || (v.segments || []).length)} 段 · ${Number(view.duration || 0).toFixed(1)} s</span><span class="chip">独立分析 ${Number(view.window_count || 0)} 窗</span><span class="chip">高疑窗 ${Number(view.suspicious_windows || 0)} 个</span></div>
+      ${hl.length ? `<div class="seg-subhead">${icon('layers', 14)} 该版本自己的证据切片 <span>点击在右下角悬浮窗回放或观看，与该版本完整报告一一对应</span></div><div class="seg-hl-list">${hl.join('')}</div>` : `<p class="seg-empty-hl">该版本没有可回放的证据切片，可打开完整独立报告查看全部证据。</p>`}
+      <div class="seg-card-actions">
+        <a class="btn btn-soft btn-sm" href="${esc(view.hash || ('#/result/' + (view.job_id || '')))}">打开完整独立报告 →</a>
+        <a class="btn btn-ghost btn-sm" href="${esc(view.report_url || ('/api/jobs/' + (view.job_id || '') + '/report.html'))}" target="_blank" rel="noopener">打印 / 存 PDF</a>
+        <a class="btn btn-ghost btn-sm" href="${esc(view.result_url || ('/api/jobs/' + (view.job_id || '') + '/result'))}" target="_blank" rel="noopener">子结果 JSON</a>
+      </div>
+      <p class="seg-note">${esc(view.note || '拼接片段独立复检结果，不等同连续原文件时间轴。')}</p>`;
+  } else if (status === 'error') {
+    body = `<div class="seg-state is-error">${icon('alert', 16)}<div><b>该版本生成失败</b><p>${esc(v.error || '未知错误，请重新生成')}</p></div></div>`;
+  } else {
+    const prog = v.progress || {};
+    const pct = clamp(Number(prog.pct || 0), 0, 100);
+    const statusLabel = status === 'building' ? '正在截取并拼接片段…' : status === 'queued' ? '已加入后台队列，等待算力…' : status === 'running' ? '正在独立复检…' : (prog.label || '等待生成独立复检');
+    const displayBusy = busy || waitingTurn;
+    body = `
+      <div class="seg-state ${displayBusy ? 'is-busy' : ''}">${icon(displayBusy ? 'layers' : 'target', 16)}<div><b>${busy ? '后台正在生成该版本' : waitingTurn ? '排队等待前一个版本完成' : '尚未生成该版本独立复检'}</b><p>${esc(waitingTurn ? '前一个版本完成后会自动开始，无需重复点击。' : statusLabel)}</p></div></div>
+      ${busy ? `<div class="seg-progress"><i style="width:${pct}%"></i></div><div class="seg-progress-txt">${pct}%</div>` : ''}
+      <p class="seg-note">点击上方「生成真唱版 + 假唱版独立鉴定」后，软件会把该版本的全部候选片段按原时间顺序拼接、重跑完整流程，并生成该版本自己的证据切片。${v.estimate_p_ai_pct == null ? '' : `整片时间轴切段加权估算 P(AI) 约 ${Number(v.estimate_p_ai_pct).toFixed(1)}%，仅作生成前参考，以独立复检结果为准。`}</p>`;
+  }
+  return `<article class="seg-version-card is-${key}${view ? ' is-done' : ''}" data-seg-version="${key}">
+    <div class="seg-version-head">
+      <div><span class="seg-version-tag">${esc(versionTag)}</span><h3>${esc(v.label || '')}</h3></div>
+      <span class="chip ${tone}">${view ? '独立复检完成' : status === 'error' ? '生成失败' : busy ? '生成中' : waitingTurn ? '排队等待' : '待生成'}</span>
+    </div>
+    <div class="seg-version-meta"><span>来源 ${Number(v.total_s || 0).toFixed(1)} s · 占整片 ${Number(v.coverage_pct || 0).toFixed(1)}%</span>${segChips ? `<div class="seg-src-chips">${segChips}</div>` : ''}</div>
+    ${body}
+  </article>`;
+}
+
+function segReviewHtml(sr, r) {
+  if (!sr || !sr.version) return '';
+  const tone = ['ai', 'ai_soft', 'real', 'real_soft', 'neutral'].includes(sr.tone) ? sr.tone : 'neutral';
+  const mixed = !!sr.mixed;
+  const versions = Array.isArray(sr.versions) ? sr.versions : [];
+  const busy = segReviewBusy(sr);
+  const allDone = versions.length > 0 && versions.every((v) => v && v.status === 'done' && v.view);
+  const anyDone = versions.some((v) => v && v.status === 'done' && v.view);
+  const anyErr = versions.some((v) => v && v.status === 'error');
+  const st = sr.stats || {};
+  const statsChips = mixed ? [
+    [`假唱候选 ${Number(st.ai_total_s || 0).toFixed(1)} s`, `${st.ai_segment_count || 0} 段 · 均值 ${st.ai_mean_p == null ? '—' : Number(st.ai_mean_p).toFixed(1) + '%'}`],
+    [`真唱候选 ${Number(st.live_total_s || 0).toFixed(1)} s`, `${st.live_segment_count || 0} 段 · 均值 ${st.live_mean_p == null ? '—' : Number(st.live_mean_p).toFixed(1) + '%'}`],
+    [`高低差 ${st.contrast_pp == null ? '—' : Number(st.contrast_pp).toFixed(1) + ' pp'}`],
+    [`切换候选 ${Number(sr.switch_count || 0)} 次`],
+    [`边界不确定 ±${Number((sr.method || {}).boundary_uncertainty_s || 2)} s`],
+  ].map(([k, s]) => `<div class="seg-stat"><b>${esc(k)}</b><span>${esc(s || '')}</span></div>`).join('') : '';
+  const events = (sr.switch_events || []).map((e) => `<span class="seg-switch-chip is-${e.to === 'ai' ? 'to-ai' : 'to-live'}" title="切换边界不确定约 ±${Number(e.uncertainty_s || 2).toFixed(0)} 秒"><i class="seg-dot is-${e.from}"></i>${fmtTimeShort(e.time)}<i class="seg-arrow">→</i><i class="seg-dot is-${e.to}"></i>${esc(e.label || '')}</span>`).join('');
+  const segs = (sr.segments || []).map((seg) => {
+    const side = seg.kind === 'live' ? 'real' : 'ai';
+    const c = seg.preview_clip || null;
+    let preview = '—';
+    if (c) {
+      const title = `${seg.id} ${seg.label || ''}（${fmtTimeShort(seg.start)}–${fmtTimeShort(seg.end)}）`;
+      const detail = `整片时间轴自动定位的${seg.label || '候选段'}：均值 ${seg.mean_p == null ? '—' : Number(seg.mean_p).toFixed(1) + '%'}，峰值 ${seg.max_p == null ? '—' : Number(seg.max_p).toFixed(1) + '%'}，谷值 ${seg.min_p == null ? '—' : Number(seg.min_p).toFixed(1) + '%'}；边界不确定约 ±${Number(seg.boundary_uncertainty_s || 2).toFixed(0)} 秒。此切片是整片中的片段预览（最长 10 秒），不是双版本独立复检切片。`;
+      preview = segClipBtn(c, {
+        side, title, detail, id: `segprev-${seg.id}`, group: '',
+        kind: c.is_video && c.video_url ? 'video' : 'audio',
+        text: c.is_video && c.video_url ? '▶ 悬浮窗看片段' : '▶ 悬浮窗听片段',
+        cls: 'seg-clip-mini seg-clip-primary',
+        hint: `在悬浮窗中${c.is_video ? '观看视频并听原声' : '试听'}该候选段预览`,
+      });
+    }
+    return `<tr class="seg-seg-row is-${esc(seg.kind || '')}">
+      <td class="mono"><b>${esc(seg.id || '')}</b></td>
+      <td><span class="seg-kind-tag is-${esc(seg.kind || '')}">${esc(seg.label || '')}</span></td>
+      <td class="mono">${fmtTimeShort(seg.start)}–${fmtTimeShort(seg.end)}</td>
+      <td class="mono">${Number(seg.duration || 0).toFixed(1)} s</td>
+      <td class="mono">${seg.mean_p == null ? '—' : Number(seg.mean_p).toFixed(1)}% / ${seg.max_p == null ? '—' : Number(seg.max_p).toFixed(1)}% / ${seg.min_p == null ? '—' : Number(seg.min_p).toFixed(1)}%</td>
+      <td class="mono">${Number(seg.windows || 0)}</td>
+      <td>${preview}</td>
+    </tr>`;
+  }).join('');
+  const caveats = (sr.caveats || []).map((c) => `<li>${esc(c)}</li>`).join('');
+  let actionHtml = '';
+  if (mixed) {
+    if (busy) {
+      actionHtml = `<div class="seg-action-bar"><button type="button" class="btn btn-primary btn-sm" disabled>${icon('layers', 15)} 正在后台生成两版独立复检…</button><span class="seg-action-note">可离开或继续浏览本页，完成后这里会自动刷新；关闭网页不会中断服务器后台任务。</span></div>`;
+    } else if (allDone) {
+      actionHtml = `<div class="seg-action-bar"><span class="seg-action-ok">${icon('check', 15)} 两版独立复检均已完成：可分别在下方悬浮窗听/看各自证据切片，或打开各自完整报告。</span><button type="button" class="btn btn-ghost btn-sm" id="btnSegRefresh">刷新状态</button><button type="button" class="btn btn-ghost btn-sm" id="btnSegRun" data-seg-force="1">↻ 重新生成两版</button></div>`;
+    } else {
+      const label = anyDone || anyErr ? '生成 / 重试未完成版本' : '生成真唱版 + 假唱版独立鉴定';
+      actionHtml = `<div class="seg-action-bar"><button type="button" class="btn btn-primary" id="btnSegRun">${icon('spark', 15)} ${esc(label)}</button>
+        <span class="seg-action-note">${anyErr ? '部分版本生成失败：点击后只重跑未完成版本。' : '软件将把真唱候选段、假唱候选段分别按原时间顺序拼接，重跑完整检测流程并各出一份独立报告；本机/远程私有部署会自动在后台开始。'}</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnSegRefresh">刷新状态</button></div>`;
+    }
+  }
+  return `<div id="segReviewSection" class="seg-review reveal">
+    <div class="section-head">
+      <div><div class="eyebrow">LIVE / AI SWITCH SEGMENTS · v1.33</div><h2>真假切换分段：真唱与假唱候选分开独立鉴定</h2>
+        <p>同一场演出里的真唱与 AI 假唱可能来回切换。本模块先按 4.04 秒重叠窗的时间轴自动定位高疑段与低疑段，再把两类片段分别拼接成「真人真唱候选版」与「AI 假唱候选版」，各自重跑完整流程，并生成各自独立、可在悬浮窗听或看的证据切片。本模块不修改整片 P(AI)、置信度、判决或主证据链。</p></div>
+      <div class="sh-side"><span class="chip ${tone}">${esc(sr.label || '分段审阅')}</span>${sr.available ? `<span class="chip neutral">${esc((sr.segments || []).length)} 个候选段</span>` : ''}</div>
+    </div>
+    <div class="panel seg-hero-panel">
+      <div class="seg-hero-top"><div class="seg-hero-copy"><div class="seg-hero-label">${icon(mixed ? 'layers' : 'target', 16)} ${esc(sr.headline || sr.label || '')}</div><p>${esc(sr.summary || '')}</p></div></div>
+      ${statsChips ? `<div class="seg-stats">${statsChips}</div>` : ''}
+      ${segBandHtml(sr)}
+      ${events ? `<div class="seg-events"><b>${icon('wave', 13)} 疑似切换点</b><div class="seg-switch-list">${events}</div><span class="seg-events-note">切换时刻取相邻异类候选段中点；4.04 秒重叠窗造成的边界不确定约 ±2 秒，仅作复核定位，不能当作逐帧切点。</span></div>` : ''}
+      ${actionHtml}
+    </div>
+    ${segs ? `<div class="panel seg-seg-panel"><div class="seg-panel-head"><h3>${icon('list', 16)} 分段明细（按原文件时间轴）</h3><span class="chip neutral">${(sr.segments || []).length} 个候选段</span></div>
+      <div class="seg-table-wrap"><table class="mini-table seg-seg-table"><thead><tr><th>段号</th><th>类型</th><th>原文件区间</th><th>时长</th><th>均值 / 峰值 / 谷值</th><th>窗数</th><th>片段预览（悬浮窗）</th></tr></thead><tbody>${segs}</tbody></table></div>
+      <p class="seg-table-note">${icon('info', 12)} 表格中的「片段预览」是从原文件截取的 0–10 秒单段预览，用于先听/看定位；下方两版卡片完成后提供该版本自己的完整证据切片，播放时右侧旁注同步显示该版本内同时间窗的疑点与反证。</p></div>` : ''}
+    ${mixed && versions.length ? `<div class="seg-versions">${versions.map((v) => segVersionHtml(v, sr)).join('')}</div>` : ''}
+    ${caveats ? `<details class="panel seg-caveats"${mixed ? '' : ' open'}><summary>${icon('alert', 15)} 边界、误判风险与使用限制（务必一起阅读）</summary><ul>${caveats}</ul><p class="seg-note">${icon('shield', 13)} 本模块是统计性定位与复核工具：不能凭单一分段或单一版本结果公开指控个人；清唱/无伴奏不等于真唱，局部破音/小瑕疵也不等于真唱。</p></details>` : ''}
+  </div>`;
+}
+
+function stopSegReviewPoll() {
+  if (state.seg && state.seg.timer) {
+    clearTimeout(state.seg.timer);
+    state.seg.timer = null;
+  }
+}
+
 function renderResult(r) {
   cleanupResultCharts();
   state.result = r; state.job = null;
@@ -1484,6 +1702,14 @@ function renderResult(r) {
   const hopSec = timeline.length >= 2 ? Math.max(0.1, Math.abs(Number(timeline[1].start || 0) - Number(timeline[0].start || 0))) : 1.0;
   const hopTxt = `${hopSec.toFixed(1)} s`;
   const isVideo = !!info.is_video;
+  const versionOf = (r.segment_version_of && typeof r.segment_version_of === 'object') ? r.segment_version_of : null;
+  const childBanner = versionOf ? `
+    <div class="seg-child-banner">
+      <div>${icon('layers', 16)}<span><b>这是「${esc(versionOf.version_label || (versionOf.version_key === 'ai' ? 'AI 假唱候选版' : '真人真唱候选版'))}」的独立复检报告。</b>由父报告按候选段截取并拼接后重跑完整流程得到，拼接口的时长与时间轴为本版本内部时间，不等同父文件连续原场；低疑段不等于已证实真人真唱。</span></div>
+      <a class="btn btn-ghost btn-sm" href="#/result/${esc(versionOf.parent_job_id || '')}">← 返回父报告（看真假切换分段）</a>
+    </div>` : '';
+  // v1.33 分段独立复检子报告不再继续嵌套分段；父报告才展示真假切换模块
+  const segReview = !versionOf && r.segment_review && typeof r.segment_review === 'object' ? r.segment_review : null;
   const audioSrc = r.audio_url ? `${r.audio_url}?t=${Date.now()}` : '';
   const specSrc = r.spectrogram_url ? `${r.spectrogram_url}?t=${Date.now()}` : '';
   const verified = r._verified ? '' : '';
@@ -2587,6 +2813,7 @@ function renderResult(r) {
 
   const interactionCardHtml = buildInteractionCardHtml(r.interaction_record);
   const evidenceMapBlock = (!noVoice && timeline.length) ? buildEvidenceMapBlock(r, timeline, evGroupList) : '';
+  const segReviewBlock = segReview ? segReviewHtml(segReview, r) : '';
   // 优先复核：从证据链中挑最值得先看的 3 条 AI 线索 + 1 条反证，一条点击直达悬浮窗切片
   const quickItems = [
     ...reasonsAi.slice(0, 3).map((x, i) => ({ x, key: `evclip-${i + 1}`, side: 'ai', sideLabel: 'AI 线索' })),
@@ -2625,6 +2852,7 @@ function renderResult(r) {
     <div class="guide-note guide-note--amber tactical-alert reveal" role="note">${icon('alert', 15)}<span><b>战术性破绽 ≠ 真唱：</b>部分 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、微小瑕疵或战术性停顿，用少量「不完美」伪装真人。真实演唱也会有瑕疵，但<b>个别破音、小问题或一次失误只说明这一处不完美，不能作为真人或真唱的证据</b>——高级 AI 可以故意「演」出破绽。${tacticalProneCount > 0 ? `本次已将 <b>${tacticalProneCount} 条</b>局部破绽/自然表象观察降级展示，不计入真唱反证。` : ''}请继续结合模型指纹、全曲音色/共鸣一致性、发声生理约束、口型声画同步、气口与原始文件完整性综合判断。<b>本边界不参与评分、置信度或判决。</b></span></div>` : '';
   const hasAudioBlocks = [pitchBlock, physiologyBlock, articulationBlock, environmentBlock, prosodyBlock, multivoiceBlock, speechSongBlock, accentToneBlock, mechanicalFeelBlock].some(Boolean);
   const navItems = [['verdictHero', '总览']];
+  if (segReviewBlock) navItems.push(['segReviewSection', segReview && segReview.mixed ? '真假切换' : '分段审阅']);
   if (interactionCardHtml) navItems.push(['sec-interaction', '互动记录']);
   if (evidenceMapBlock) navItems.push(['sec-evidence-map', '疑点时间轴']);
   if (evidenceBlock) navItems.push(['sec-evidence', '证据链']);
@@ -2650,6 +2878,7 @@ function renderResult(r) {
   </div>
 
   ${reportNav}
+  ${childBanner}
 
   <section class="verdict-hero ${tone} reveal" id="verdictHero">
     <div class="verdict-grid">
@@ -2675,6 +2904,7 @@ function renderResult(r) {
   ${acapellaHtml}
   ${tacticalHtml}
   ${quickReviewHtml}
+  ${segReviewBlock}
   ${interactionCardHtml}
 
   ${evidenceMapBlock}
@@ -2793,11 +3023,25 @@ if (!window.__vtEvFloatHooks) {
 }
 function initResultInteractions(r, ctx) {
   closeEvFloatWin();
+  stopSegReviewPoll();
   // 证据切片（v1.19）：不再按组播放；点击任意证据的播放按钮 → 悬浮窗播放 + 同切片疑点/反证旁注
   const evGroupMap = new Map();
   ((r.evidence_clips && Array.isArray(r.evidence_clips.groups)) ? r.evidence_clips.groups : []).forEach((g) => {
     if (g && g.id) evGroupMap.set(String(g.id), g);
   });
+  // v1.33：把双版本独立复检各自分组的疑点注释注册进悬浮窗（用版本前缀避免与主报告 G1/G2 冲突）
+  const registerSegGroups = (sr) => {
+    ((sr && Array.isArray(sr.versions)) ? sr.versions : []).forEach((v) => {
+      const key = v && v.key === 'live' ? 'live' : (v && v.key === 'ai' ? 'ai' : '');
+      if (!key) return;
+      const groups = (v && v.view && v.view.evidence_clips && Array.isArray(v.view.evidence_clips.groups)) ? v.view.evidence_clips.groups : [];
+      groups.forEach((g) => {
+        if (g && g.id) evGroupMap.set(`${key}::${g.id}`, g);
+      });
+    });
+  };
+  registerSegGroups(r.segment_review);
+  window.__vtRegisterSegmentGroups = registerSegGroups;
   const evSideTone = (side) => side === 'for_ai' ? 'ai' : side === 'for_corrected' ? 'warn' : (side === 'for_real' || side === 'against') ? 'real' : 'neutral';
   let floatEl = null;
   const ensureFloat = () => {
@@ -3019,6 +3263,7 @@ function initResultInteractions(r, ctx) {
     syncNow();
     m.play().catch(() => {});
   };
+  window.__vtOpenClipFloat = openClipFloat;
   $$('.ev-clip-btn').forEach((btn) => btn.addEventListener('click', () => openClipFloat(btn)));
   // v1.30 优先复核卡：一键打开对应证据切片，或跳到证据链中对应条目
   const findClipBtn = (key, kind) => {
@@ -3194,6 +3439,109 @@ function initResultInteractions(r, ctx) {
     };
     onScroll();
   }
+  initSegmentReviewSection(r);
+}
+
+/* v1.33 分段独立复检：绑定按钮、局部刷新与后台轮询（不整页重绘、不改变滚动位置） */
+function bindSegmentReviewSection(r) {
+  const host = document.getElementById('segReviewSection');
+  if (!host) return;
+  host.querySelectorAll('.ev-clip-btn').forEach((btn) => {
+    btn.onclick = () => {
+      if (typeof window.__vtOpenClipFloat === 'function') window.__vtOpenClipFloat(btn);
+      else toast('悬浮窗播放器尚未就绪，请刷新页面后重试', 'err');
+    };
+  });
+  const runBtn = host.querySelector('#btnSegRun');
+  if (runBtn) runBtn.onclick = async () => {
+    const force = runBtn.dataset.segForce === '1';
+    if (force && !window.confirm('重新生成会覆盖两版独立鉴定并重新占用算力，确定继续？')) return;
+    const orig = runBtn.innerHTML;
+    runBtn.disabled = true;
+    runBtn.innerHTML = `${icon('layers', 15)} 正在启动…`;
+    try {
+      const res = await fetch(`/api/jobs/${r.job_id}/segment-review/run`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `启动失败（HTTP ${res.status}）`);
+      if (data.segment_review) applySegmentReviewUpdate(r, data.segment_review);
+      toast(force ? '已开始重新生成两版独立鉴定' : '已开始生成真唱版 + 假唱版独立鉴定，后台运行中', 'ok');
+      scheduleSegReviewPoll(r, 1200);
+    } catch (e) {
+      toast(`启动双版本独立鉴定失败：${e.message || e}`, 'err');
+      runBtn.disabled = false; runBtn.innerHTML = orig;
+    }
+  };
+  const refBtn = host.querySelector('#btnSegRefresh');
+  if (refBtn) refBtn.onclick = async () => {
+    refBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/jobs/${r.job_id}/segment-review`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `刷新失败（HTTP ${res.status}）`);
+      if (data.segment_review) applySegmentReviewUpdate(r, data.segment_review);
+      toast('分段复检状态已刷新', 'ok');
+    } catch (e) {
+      toast(`刷新分段复检状态失败：${e.message || e}`, 'err');
+      refBtn.disabled = false;
+    }
+  };
+}
+
+function applySegmentReviewUpdate(r, sr) {
+  if (!r || !sr) return;
+  r.segment_review = sr;
+  if (state.result && state.result.job_id === r.job_id) state.result.segment_review = sr;
+  const old = document.getElementById('segReviewSection');
+  if (!old) return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = segReviewHtml(sr, r);
+  const fresh = tmp.firstElementChild;
+  if (!fresh) return;
+  fresh.classList.remove('reveal');
+  old.replaceWith(fresh);
+  if (typeof window.__vtRegisterSegmentGroups === 'function') window.__vtRegisterSegmentGroups(sr);
+  bindSegmentReviewSection(r);
+}
+
+function scheduleSegReviewPoll(r, delayMs) {
+  stopSegReviewPoll();
+  if (!r || !r.job_id) return;
+  const jobId = r.job_id;
+  const routeToken = state.routeToken;
+  let fails = 0;
+  const tick = async () => {
+    state.seg.timer = null;
+    if (!state.result || state.result.job_id !== jobId || state.routeToken !== routeToken) return;
+    if (!location.hash.startsWith(`#/result/${jobId}`)) return;
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/segment-review`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      fails = 0;
+      const sr = data.segment_review;
+      if (!sr) return;
+      if (!state.result || state.result.job_id !== jobId || state.routeToken !== routeToken) return;
+      applySegmentReviewUpdate(state.result, sr);
+      if (segReviewBusy(sr)) state.seg.timer = setTimeout(tick, 1500);
+    } catch (e) {
+      fails += 1;
+      if (fails <= 8 && state.result && state.result.job_id === jobId && state.routeToken === routeToken) {
+        state.seg.timer = setTimeout(tick, 3000);
+      }
+    }
+  };
+  state.seg.timer = setTimeout(tick, Math.max(300, delayMs || 900));
+}
+
+function initSegmentReviewSection(r) {
+  const sr = r && r.segment_review;
+  const host = document.getElementById('segReviewSection');
+  if (!sr || !host) return;
+  bindSegmentReviewSection(r);
+  if (segReviewBusy(sr)) scheduleSegReviewPoll(r, 700);
 }
 
 /* ==========================================================================

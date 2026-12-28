@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import decode_audio, find_ffmpeg, probe_media, run_cmd, write_wav
 from core.evidence_clips import EVIDENCE_CLIPS_VERSION, attach_evidence_clips, find_source_file
+from core.segment_review import SEGMENT_REVIEW_VERSION, build_segment_review
 from core.interaction_record import (
     INTERACTION_MAX_BYTES,
     InteractionRecordError,
@@ -118,6 +119,9 @@ ALLOWED_EXT = {
 _JOB_SLOT = threading.BoundedSemaphore(1)   # 全局串行占用 GPU：多任务排队，避免并发爆显存
 _CLIP_LOCKS: dict[str, threading.Lock] = {}
 _CLIP_LOCKS_GUARD = threading.Lock()
+_SEGMENT_GUARD = threading.Lock()
+_SEGMENT_ACTIVE: set[str] = set()           # 正在生成独立复检版本（真唱版/假唱版）的父任务 ID
+_RESULT_WRITE_LOCK = threading.RLock()      # 同一任务 result.json 的原子写保护
 _RATE_LOCK = threading.Lock()
 _RATE_HITS: dict[str, list[float]] = {}
 _ACCESS_TOKEN = hashlib.sha256(("vt-access:" + ACCESS_CODE).encode("utf-8")).hexdigest()[:32] if ACCESS_CODE else ""
@@ -347,6 +351,506 @@ def _ensure_playback(job_dir: Path, source: Path) -> Path:
     return source
 
 
+# --------------------------------------------------------------------------- #
+# v1.33 真假切换分段：真唱候选版 / 假唱候选版独立复检
+# --------------------------------------------------------------------------- #
+def _persist_job_result(job_id: str, result: dict[str, Any]) -> None:
+    """原子写入 result.json，并同步内存中的任务结果。
+
+    Windows 上并发读取 result.json 的瞬间（浏览器轮询 / 历史列表）可能让
+    os.replace 抛出 WinError 32；这里做数次短退避重试，避免后台任务因瞬时占用中断。
+    """
+    with _RESULT_WRITE_LOCK:
+        workdir = JOBS_DIR / job_id
+        workdir.mkdir(parents=True, exist_ok=True)
+        tmp = workdir / "result.json.tmp"
+        dest = workdir / "result.json"
+        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        last_err: Exception | None = None
+        for attempt in range(30):
+            try:
+                os.replace(tmp, dest)
+                last_err = None
+                break
+            except PermissionError as e:
+                last_err = e
+                time.sleep(0.04 + min(0.08, attempt * 0.01))
+        if last_err is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise last_err
+        st = JOB_STATE.get(job_id)
+        if st is not None:
+            st["result"] = result
+
+
+def _load_job_result_any(job_id: str) -> dict[str, Any] | None:
+    st = JOB_STATE.get(job_id)
+    if st and isinstance(st.get("result"), dict):
+        return st["result"]
+    return _load_result_from_disk(job_id)
+
+
+def _segment_fallback_clip(job_id: str, start: float, end: float, is_video: bool) -> dict[str, Any]:
+    st = round(max(0.0, float(start)), 1)
+    en = round(max(st + 0.5, float(end)), 1)
+    q = f"start={st:.1f}&end={en:.1f}"
+    base = f"/api/jobs/{job_id}/evidence-clip"
+    audio_url = f"{base}?kind=audio&{q}"
+    video_url = f"{base}?kind=video&{q}" if is_video else None
+    poster_url = f"{base}?kind=poster&{q}" if is_video else None
+    return {
+        "start": st, "end": en, "duration": round(en - st, 1),
+        "label": f"{int(st // 60):02d}:{st % 60:04.1f}–{int(en // 60):02d}:{en % 60:04.1f}",
+        "kind": "video" if is_video else "audio", "is_video": bool(is_video),
+        "video_url": video_url, "audio_url": audio_url, "poster_url": poster_url,
+        "download_url": (video_url or audio_url), "fallback": True,
+    }
+
+
+def _build_segment_version_media(source: Path, segments: list[dict[str, Any]], dest: Path, is_video: bool) -> Path:
+    """把同类候选片段按原时间顺序拼接成一个可独立检测的媒体文件。
+
+    - 视频源：trim/atrim + concat 滤镜，输出 H.264 + AAC 的 MP4（保留原画面与原声）。
+    - 纯音频源：atrim + concat，输出 44.1 kHz 立体声 PCM WAV。
+    """
+    segs: list[tuple[float, float]] = []
+    for s in segments or []:
+        try:
+            a, b = float(s.get("start")), float(s.get("end"))
+        except Exception:
+            continue
+        if not (math.isfinite(a) and math.isfinite(b)):
+            continue
+        a = max(0.0, a)
+        b = max(a, b)
+        if b - a >= 0.2:
+            segs.append((round(a, 3), round(b, 3)))
+    if not segs:
+        raise RuntimeError("该版本没有可拼接的时间片段")
+    if len(segs) > 80:
+        raise RuntimeError(f"该版本片段过多（{len(segs)} 段），请缩短素材后重试")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    ff = find_ffmpeg()
+    tmp = dest.with_name(dest.stem + ".tmp" + dest.suffix)
+    try:
+        if tmp.exists():
+            tmp.unlink()
+    except Exception:
+        pass
+    parts: list[str] = []
+    labels: list[str] = []
+    for i, (a, b) in enumerate(segs):
+        if is_video:
+            parts.append(f"[0:v:0]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
+            parts.append(f"[0:a:0]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            labels.append(f"[v{i}][a{i}]")
+        else:
+            parts.append(f"[0:a:0]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            labels.append(f"[a{i}]")
+    n = len(segs)
+    if is_video:
+        filt = ";".join(parts) + f";{''.join(labels)}concat=n={n}:v=1:a=1[vout][aout]"
+        cmd = [
+            ff, "-y", "-v", "error", "-nostdin", "-i", str(source),
+            "-filter_complex", filt, "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-ar", "44100",
+            "-movflags", "+faststart", str(tmp),
+        ]
+    else:
+        filt = ";".join(parts) + f";{''.join(labels)}concat=n={n}:v=0:a=1[aout]"
+        cmd = [
+            ff, "-y", "-v", "error", "-nostdin", "-i", str(source),
+            "-filter_complex", filt, "-map", "[aout]",
+            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(tmp),
+        ]
+    proc = run_cmd(cmd, timeout=600)
+    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 500:
+        err = ""
+        try:
+            err = (proc.stderr or proc.stdout or "")[-400:]
+        except Exception:
+            pass
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        raise RuntimeError(f"FFmpeg 截取/拼接分段失败：{err.strip() or '未知错误'}")
+    os.replace(tmp, dest)
+    return dest
+
+
+def _make_segment_version_view(
+    child_result: dict[str, Any], key: str, label: str, version_meta: dict[str, Any],
+) -> dict[str, Any]:
+    """从独立复检子结果提取结果页双版本卡片所需的最小视图（含子任务自己的切片索引）。"""
+    sc = child_result.get("score") if isinstance(child_result.get("score"), dict) else {}
+    vd = child_result.get("verdict") if isinstance(child_result.get("verdict"), dict) else {}
+    conf = sc.get("confidence") if isinstance(sc.get("confidence"), dict) else {}
+    ex = child_result.get("explanations") if isinstance(child_result.get("explanations"), dict) else {}
+    audio = child_result.get("audio") if isinstance(child_result.get("audio"), dict) else {}
+    info = audio.get("info") if isinstance(audio.get("info"), dict) else {}
+    is_video = bool(info.get("is_video") or info.get("has_video"))
+    try:
+        p_ai = float(sc.get("p_ai")) if sc.get("p_ai") is not None else None
+    except Exception:
+        p_ai = None
+    try:
+        confidence = float(conf.get("score")) if conf.get("score") is not None else None
+    except Exception:
+        confidence = None
+    highlights: list[dict[str, Any]] = []
+    ai_items = ex.get("for_ai") if isinstance(ex.get("for_ai"), list) else []
+    real_items = ex.get("for_real") if isinstance(ex.get("for_real"), list) else []
+    for side, items in (("ai", ai_items[:3]), ("real", [x for x in real_items if isinstance(x, dict) and not x.get("tactical_prone")][:2])):
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            clip = it.get("clip") if isinstance(it.get("clip"), dict) else None
+            if not clip:
+                continue
+            highlights.append({
+                "side": side,
+                "title": str(it.get("title") or "未命名证据"),
+                "detail": str(it.get("detail") or ""),
+                "clip": clip,
+            })
+    if not highlights:
+        # 兜底：用子结果时间轴峰值窗口做一个可回放切片，保证任何版本都有可听/可看的证据入口
+        tl = child_result.get("timeline") if isinstance(child_result.get("timeline"), list) else []
+        best = None
+        for w in tl:
+            if not isinstance(w, dict):
+                continue
+            try:
+                p = float(w.get("p_ai"))
+                s, e = float(w.get("start")), float(w.get("end"))
+            except Exception:
+                continue
+            if e > s and (best is None or p > best[0]):
+                best = (p, s, e)
+        if best is None:
+            for s in (version_meta.get("source_segments") or []):
+                try:
+                    a, b = float(s.get("start")), float(s.get("end"))
+                except Exception:
+                    continue
+                if b > a:
+                    best = (0.0, a, min(b, a + 8.0))
+                    break
+        if best is not None:
+            c = _segment_fallback_clip(child_result.get("job_id") or "", best[1], min(best[2], best[1] + 12.0), is_video)
+            highlights.append({
+                "side": "ai" if key == "ai" else "real",
+                "title": "独立复检重点窗口（按子结果峰值/片段时间定位）",
+                "detail": "子结果未返回结构化证据条目，按时间轴峰值窗口绑定切片供人工回放。",
+                "clip": c,
+            })
+    child_id = child_result.get("job_id") or ""
+    ec = child_result.get("evidence_clips") if isinstance(child_result.get("evidence_clips"), dict) else {}
+    return {
+        "key": key,
+        "label": label,
+        "job_id": child_id,
+        "hash": f"#/result/{child_id}",
+        "report_url": f"/api/jobs/{child_id}/report.html",
+        "result_url": f"/api/jobs/{child_id}/result",
+        "filename": child_result.get("filename") or "",
+        "duration": audio.get("duration"),
+        "created_at": child_result.get("created_at"),
+        "p_ai": round(p_ai, 1) if p_ai is not None else None,
+        "confidence": {"score": confidence, "label": conf.get("label") or ""},
+        "verdict": {
+            "key": vd.get("key") or "", "label": vd.get("label") or "—",
+            "tone": vd.get("tone") or "neutral", "headline": vd.get("headline") or "",
+            "recommendation": vd.get("recommendation") or "",
+        },
+        "summary": ex.get("summary") or vd.get("headline") or "",
+        "highlights": highlights[:5],
+        "evidence_clips": ec,
+        "highlight_count": len(highlights),
+        "suspicious_windows": sum(1 for w in (child_result.get("timeline") or []) if isinstance(w, dict) and float(w.get("p_ai") or 0) >= 78),
+        "window_count": len(child_result.get("timeline") or []),
+        "segment_count": len(version_meta.get("source_segments") or []),
+        "engine": child_result.get("engine") or {},
+        "note": "这是把同类候选片段按原顺序拼接后重跑的独立复检结果，不是连续原视频时间轴；拼接边界可能影响分数，切片时间以子版本内部时间为准。",
+    }
+
+
+def _segment_worker(parent_id: str) -> None:
+    """后台依次生成「真唱候选版」与「假唱候选版」的独立复检。"""
+    parent_dir = JOBS_DIR / parent_id
+    parent_result = _load_job_result_any(parent_id)
+    if not isinstance(parent_result, dict):
+        with _SEGMENT_GUARD:
+            _SEGMENT_ACTIVE.discard(parent_id)
+        return
+    sr = parent_result.get("segment_review") if isinstance(parent_result.get("segment_review"), dict) else {}
+    versions = sr.get("versions") if isinstance(sr.get("versions"), list) else []
+    source = find_source_file(parent_dir)
+    audio = parent_result.get("audio") if isinstance(parent_result.get("audio"), dict) else {}
+    info = audio.get("info") if isinstance(audio.get("info"), dict) else {}
+    is_video = bool(info.get("is_video") or info.get("has_video"))
+    sr["status"] = "running"
+    sr["started_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    sr["error"] = None
+    _persist_job_result(parent_id, parent_result)
+    try:
+        if source is None:
+            raise RuntimeError("父任务源文件不存在，无法截取分段")
+        for v in versions:
+            if not isinstance(v, dict) or v.get("status") == "done" and v.get("view"):
+                continue
+            key = str(v.get("key") or "")
+            label = str(v.get("label") or key)
+            segs = v.get("segments") if isinstance(v.get("segments"), list) else []
+            v["error"] = None
+            v["view"] = None
+            v["job_id"] = None
+            v["status"] = "building"
+            v["progress_label"] = "正在截取并拼接片段…"
+            _persist_job_result(parent_id, parent_result)
+            if not segs:
+                v["status"] = "error"
+                v["error"] = "该版本没有可用片段"
+                _persist_job_result(parent_id, parent_result)
+                continue
+            child_id = uuid.uuid4().hex[:12]
+            child_dir = JOBS_DIR / child_id
+            child_dir.mkdir(parents=True, exist_ok=True)
+            ext = ".mp4" if is_video else ".wav"
+            child_source = child_dir / ("source" + ext)
+            try:
+                _build_segment_version_media(source, segs, child_source, is_video)
+            except Exception as e:  # noqa: BLE001
+                log.warning("segment media build failed for %s/%s: %s", parent_id, key, e)
+                v["status"] = "error"
+                v["error"] = f"截取拼接失败：{e}"
+                shutil.rmtree(child_dir, ignore_errors=True)
+                _persist_job_result(parent_id, parent_result)
+                continue
+
+            stem = re.sub(r"[^\w\u4e00-\u9fff.\-]+", "_", Path(str(parent_result.get("filename") or "audio")).stem)[-50:] or "audio"
+            child_filename = f"{stem} - {label}{ext}"
+            child_size = child_source.stat().st_size if child_source.exists() else 0
+            child_state = {
+                "id": child_id, "status": "queued", "filename": child_filename,
+                "original_filename": child_filename, "file_size": child_size, "mode": "auto",
+                "created_at": time.time(), "workdir": str(child_dir), "source": str(child_source),
+                "is_segment_child": True, "parent_job_id": parent_id, "segment_version_key": key,
+            }
+            JOB_STATE[child_id] = child_state
+            JOB_EVENTS[child_id] = []
+            v["job_id"] = child_id
+            v["status"] = "queued"
+            v["progress_label"] = "排队等待算力…"
+            _persist_job_result(parent_id, parent_result)
+
+            def _emit_child(ev: dict[str, Any], cid: str = child_id) -> None:
+                _emit_threadsafe(cid, ev)
+
+            try:
+                with _JOB_SLOT:
+                    child_state["status"] = "running"
+                    child_state["started_at"] = time.time()
+                    v["status"] = "running"
+                    v["progress_label"] = "正在独立复检…"
+                    _persist_job_result(parent_id, parent_result)
+                    settings = load_compute_settings()
+                    if settings.get("mode") == "remote":
+                        child_r = run_remote_file_job(
+                            job_id=child_id, workdir=child_dir, source=child_source,
+                            filename=child_filename, mode="auto", settings=settings, emit=_emit_child,
+                        )
+                    else:
+                        child_r = process_file(
+                            child_source, child_dir, child_filename, "auto", manager,
+                            emit=_emit_child, job_id=child_id, file_size=child_size,
+                        )
+                    _ensure_playback(child_dir, child_source)
+                version_meta = {
+                    "parent_job_id": parent_id,
+                    "version_key": key,
+                    "version_label": label,
+                    "source_segments": [
+                        {"segment_id": s.get("segment_id"), "start": s.get("start"),
+                         "end": s.get("end"), "duration": s.get("duration")}
+                        for s in segs
+                    ],
+                    "source_segment_total_s": round(sum(float(s.get("duration") or 0.0) for s in segs), 2),
+                    "boundary_uncertainty_s": 2.0,
+                    "note": "拼接片段独立复检版本；切片时间为本版本内部时间，不等同父文件连续时间轴。",
+                }
+                child_r["segment_version_of"] = version_meta
+                _persist_job_result(child_id, child_r)
+                child_state["status"] = "done"
+                child_state["result"] = child_r
+                child_state["finished_at"] = time.time()
+                _emit_child({"type": "result", "pct": 100, "result": child_r})
+                v["status"] = "done"
+                v["error"] = None
+                v["progress_label"] = "独立复检完成"
+                v["finished_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+                v["view"] = _make_segment_version_view(child_r, key, label, version_meta)
+                _persist_job_result(parent_id, parent_result)
+            except Exception as e:  # noqa: BLE001
+                log.exception("segment version %s/%s failed", parent_id, key)
+                child_state["status"] = "error"
+                child_state["error"] = f"{type(e).__name__}: {e}"
+                child_state["finished_at"] = time.time()
+                _emit_child({"type": "error", "message": child_state["error"]})
+                v["status"] = "error"
+                v["error"] = f"独立复检失败：{type(e).__name__}: {e}"
+                v["progress_label"] = ""
+                _persist_job_result(parent_id, parent_result)
+    except Exception as e:  # noqa: BLE001
+        log.exception("segment worker failed for %s", parent_id)
+        sr["error"] = f"{type(e).__name__}: {e}"
+        for v in versions:
+            if isinstance(v, dict) and v.get("status") != "done":
+                v["status"] = "error"
+                v["error"] = f"独立复检中断：{type(e).__name__}: {e}"
+                v.pop("progress", None)
+    finally:
+        # 兜底：任何仍停留在排队/构建/运行中的版本都不能遗留为“永远生成中”
+        for v in versions:
+            if isinstance(v, dict) and v.get("status") in ("pending", "queued", "building", "running"):
+                if not (v.get("status") == "pending" and not sr.get("error")):
+                    v["status"] = "error"
+                    v["error"] = v.get("error") or "独立复检未能完成，请重新生成"
+                v.pop("progress", None)
+        statuses = [str(v.get("status") or "") for v in versions if isinstance(v, dict)]
+        if statuses and all(s == "done" for s in statuses):
+            sr["status"] = "done"
+        elif any(s == "done" for s in statuses):
+            sr["status"] = "partial"
+        elif not statuses:
+            sr["status"] = "idle"
+        else:
+            sr["status"] = "error"
+        sr["completed_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        try:
+            _persist_job_result(parent_id, parent_result)
+        except Exception as e:  # noqa: BLE001
+            log.warning("persist segment review final status failed: %s", e)
+        with _SEGMENT_GUARD:
+            _SEGMENT_ACTIVE.discard(parent_id)
+
+
+def _start_segment_review(parent_id: str, auto: bool = False) -> dict[str, Any]:
+    """启动（或复用）父任务的分段独立复检后台线程，返回最新 segment_review。"""
+    with _SEGMENT_GUARD:
+        r = _load_job_result_any(parent_id)
+        if not isinstance(r, dict):
+            raise RuntimeError("结果不存在")
+        sr = r.get("segment_review")
+        if not isinstance(sr, dict):
+            sr = build_segment_review(r, job_id=parent_id)
+            r["segment_review"] = sr
+        if not sr.get("mixed") or not isinstance(sr.get("versions"), list) or not sr.get("versions"):
+            raise RuntimeError("未检出可拆分的真假切换候选段，本报告不提供双版本独立鉴定")
+        if parent_id in _SEGMENT_ACTIVE:
+            return sr
+        versions = [v for v in sr["versions"] if isinstance(v, dict)]
+        # 上一次进程已退出：running/building 都是遗留状态，重置为可重跑
+        for v in versions:
+            if v.get("status") in ("running", "building", "queued"):
+                v["status"] = "pending"
+                v["job_id"] = None
+                v["error"] = None
+                v["progress_label"] = ""
+        if all(v.get("status") == "done" and v.get("view") for v in versions):
+            return sr
+        sr["status"] = "queued"
+        sr["auto"] = bool(auto)
+        sr["error"] = None
+        _SEGMENT_ACTIVE.add(parent_id)
+        _persist_job_result(parent_id, r)
+    try:
+        t = threading.Thread(target=_segment_worker, args=(parent_id,), daemon=True, name=f"seg-{parent_id}")
+        t.start()
+    except Exception:
+        with _SEGMENT_GUARD:
+            _SEGMENT_ACTIVE.discard(parent_id)
+            sr["status"] = "error"
+            sr["error"] = "后台线程启动失败"
+        raise
+    return sr
+
+
+def _segment_review_for_client(parent_id: str, r: dict[str, Any]) -> dict[str, Any]:
+    """返回给前端的 segment_review：补齐运行中版本的实时进度，并处理服务重启后的遗留状态。"""
+    sr = r.get("segment_review")
+    if not isinstance(sr, dict) or not sr.get("version"):
+        try:
+            sr = build_segment_review(r, job_id=parent_id)
+            r["segment_review"] = sr
+            _persist_job_result(parent_id, r)
+        except Exception:
+            return {"version": SEGMENT_REVIEW_VERSION, "available": False, "mixed": False,
+                    "status": "error", "versions": [], "segments": [], "runs": [], "caveats": []}
+    versions = sr.get("versions") if isinstance(sr.get("versions"), list) else []
+    with _SEGMENT_GUARD:
+        active = parent_id in _SEGMENT_ACTIVE
+    changed = False
+    for v in versions:
+        if not isinstance(v, dict):
+            continue
+        st = str(v.get("status") or "")
+        if st not in ("pending", "queued", "building", "running"):
+            v.pop("progress", None)
+            continue
+        cid = v.get("job_id")
+        cs = JOB_STATE.get(cid) if cid else None
+        # 没有活跃后台线程却停留在 queued/building/running：一定是服务重启或线程异常中断的遗留状态
+        if not active and st in ("queued", "building", "running"):
+            v["status"] = "error"
+            v["error"] = "独立鉴定中断或服务已重启，请重新点击「生成双版本独立鉴定」"
+            v.pop("progress", None)
+            changed = True
+            continue
+        if st == "building":
+            v["progress"] = {"pct": 0, "status": "building",
+                             "label": str(v.get("progress_label") or "正在截取并拼接片段…")}
+        elif cs is not None:
+            evs = JOB_EVENTS.get(cid, [])
+            last = None
+            for e in reversed(evs):
+                if isinstance(e, dict) and e.get("type") == "progress":
+                    last = e
+                    break
+            pct = 0
+            try:
+                pct = int(round(float((last or {}).get("pct") or 0)))
+            except Exception:
+                pct = 0
+            lbl = str((last or {}).get("label") or ("独立复检排队中…" if cs.get("status") in ("queued", "running") else "处理中…"))
+            if st == "building" and last is None:
+                lbl = "正在截取并拼接片段…"
+            v["progress"] = {"pct": pct, "status": cs.get("status") or st, "label": lbl}
+        elif active:
+            v["progress"] = {"pct": 0, "status": st, "label": str(v.get("progress_label") or "准备中…")}
+        elif st in ("pending",):
+            v["progress"] = {"pct": 0, "status": "pending", "label": "等待开始…"}
+    if changed:
+        statuses = [str(v.get("status") or "") for v in versions if isinstance(v, dict)]
+        if statuses and all(s == "done" for s in statuses):
+            sr["status"] = "done"
+        elif any(s == "done" for s in statuses):
+            sr["status"] = "partial"
+        else:
+            sr["status"] = "error"
+        try:
+            _persist_job_result(parent_id, r)
+        except Exception:
+            pass
+    return sr
+
+
 def _clip_lock(key: str) -> threading.Lock:
     with _CLIP_LOCKS_GUARD:
         lk = _CLIP_LOCKS.get(key)
@@ -478,6 +982,15 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
     state["result"] = result
     state["finished_at"] = time.time()
     _emit_threadsafe(job_id, {"type": "result", "pct": 100, "result": result})
+    # v1.33：本机/远程私有部署下，检测到疑似真假切换后自动在后台生成两版独立复检；
+    # 公开体验版不自动追加算力消耗，结果页仍提供显式按钮。
+    try:
+        sr = result.get("segment_review") if isinstance(result, dict) else None
+        if (not PUBLIC_MODE and isinstance(sr, dict) and sr.get("mixed")
+                and not (isinstance(result, dict) and result.get("segment_version_of"))):
+            _start_segment_review(job_id, auto=True)
+    except Exception as e:  # noqa: BLE001
+        log.warning("auto segment review failed for %s: %s", job_id, e)
 
 
 def _same_event(same_id: str, event: dict[str, Any]) -> None:
@@ -1356,6 +1869,8 @@ def list_jobs(limit: int = 30):
                 continue
             try:
                 r = json.loads(rp.read_text(encoding="utf-8"))
+                if isinstance(r, dict) and r.get("segment_version_of"):
+                    continue  # 分段独立复检子任务不混入历史列表，随父报告访问
                 items.append(_summarize_job(r))
             except Exception:
                 continue
@@ -1467,6 +1982,71 @@ def job_evidence_clip(
     if download:
         headers["Content-Disposition"] = f'attachment; filename="{fname}"'
     return FileResponse(str(path), media_type=media, headers=headers)
+
+
+# --------------------------------------------------------------------------- #
+# v1.33 真假切换分段：状态查询 / 生成双版本独立复检
+# --------------------------------------------------------------------------- #
+@app.get("/api/jobs/{job_id}/segment-review")
+def job_segment_review(job_id: str):
+    """返回整片的分段审阅与双版本独立鉴定状态（含运行中版本进度）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    r = _load_job_result_any(job_id)
+    if not r:
+        raise HTTPException(404, "结果不存在")
+    sr = _segment_review_for_client(job_id, r)
+    return {"job_id": job_id, "segment_review": sr}
+
+
+@app.post("/api/jobs/{job_id}/segment-review/run")
+async def job_segment_review_run(job_id: str, request: Request):
+    """启动「真人真唱候选版 + AI 假唱候选版」两版独立复检（后台串行占用 GPU 队列）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    r = _load_job_result_any(job_id)
+    if not r:
+        raise HTTPException(404, "结果不存在")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    force = bool(body.get("force")) if isinstance(body, dict) else False
+    sr = r.get("segment_review")
+    if not isinstance(sr, dict) or not sr.get("mixed"):
+        if not isinstance(sr, dict) or not sr.get("version"):
+            sr = build_segment_review(r, job_id=job_id)
+            r["segment_review"] = sr
+            _persist_job_result(job_id, r)
+        raise HTTPException(400, "未检出可拆分的真假切换候选段，本报告不提供双版本独立鉴定")
+    if force:
+        with _SEGMENT_GUARD:
+            if job_id in _SEGMENT_ACTIVE:
+                raise HTTPException(409, "双版本独立鉴定正在生成中，请等待完成")
+            old_children = []
+            for v in (sr.get("versions") or []):
+                if isinstance(v, dict):
+                    if v.get("job_id"):
+                        old_children.append(str(v["job_id"]))
+                    v.update({"status": "pending", "job_id": None, "view": None, "error": None,
+                              "progress_label": "", "finished_at": None})
+                    v.pop("progress", None)
+            sr["status"] = "idle"
+            sr["error"] = None
+            _persist_job_result(job_id, r)
+            for cid in old_children:
+                JOB_STATE.pop(cid, None)
+                JOB_EVENTS.pop(cid, None)
+                if re.fullmatch(r"[a-f0-9]{6,20}", cid):
+                    shutil.rmtree(JOBS_DIR / cid, ignore_errors=True)
+    try:
+        sr = _start_segment_review(job_id, auto=False)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e)) from e
+    r2 = _load_job_result_any(job_id) or r
+    return {"ok": True, "job_id": job_id, "segment_review": _segment_review_for_client(job_id, r2)}
 
 
 # --------------------------------------------------------------------------- #
@@ -1731,6 +2311,17 @@ def delete_job(job_id: str):
         raise HTTPException(403, "公开体验版不支持手动删除，任务到期会自动清理")
     if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
         raise HTTPException(400, "invalid job id")
+    # 级联清理该父任务的分段独立复检子任务，避免遗留占用磁盘
+    try:
+        _r0 = _load_job_result_any(job_id) or {}
+        for _v in ((_r0.get("segment_review") or {}).get("versions") or []):
+            _cid = str((_v or {}).get("job_id") or "") if isinstance(_v, dict) else ""
+            if _cid and re.fullmatch(r"[a-f0-9]{6,20}", _cid) and _cid != job_id:
+                shutil.rmtree(JOBS_DIR / _cid, ignore_errors=True)
+                JOB_STATE.pop(_cid, None)
+                JOB_EVENTS.pop(_cid, None)
+    except Exception:
+        pass
     p = JOBS_DIR / job_id
     if p.exists():
         shutil.rmtree(p, ignore_errors=True)
@@ -2757,6 +3348,71 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             + "<p class='muted' style='margin-top:8px'>互动记录只描述现场观察到的线索，不参与模型评分；需结合原始音视频、检测台与同曲鉴定复核，不能仅凭互动记录公开指控。</p>"
             "</div>"
         )
+    # ---- v1.33 真假切换分段与双版本独立复检 ----
+    _sr = r.get("segment_review") if isinstance(r.get("segment_review"), dict) else {}
+    segment_html = ""
+    if _sr.get("version"):
+        _seg_color = {"ai": "#ff7f6e", "live": "#38d6c4", "uncertain": "#e8b84b"}.get(_sr.get("tone") or "", "#8fa4b8")
+        if _sr.get("mixed"):
+            _seg_color = "#ffb454"
+        _seg_rows = "".join(
+            f"<tr><td class='mono'><b>{_esc(s.get('id'))}</b></td><td>{_esc(s.get('label'))}</td>"
+            f"<td class='mono'>{_esc(s.get('start'))}–{_esc(s.get('end'))} s</td><td class='mono'>{_esc(s.get('duration'))} s</td>"
+            f"<td class='mono'>{_esc(s.get('mean_p'))}% / {_esc(s.get('max_p'))}% / {_esc(s.get('min_p'))}%</td>"
+            f"<td>{_esc(s.get('windows', '—'))}</td></tr>"
+            for s in (_sr.get("segments") or []) if isinstance(s, dict)
+        )
+        _switches = "、".join(
+            f"{_esc(e.get('time'))} s（{_esc(e.get('label'))}，±{_esc(e.get('uncertainty_s', 2))} s）"
+            for e in (_sr.get("switch_events") or []) if isinstance(e, dict)
+        ) or "无"
+        _ver_rows = ""
+        for _v in (_sr.get("versions") or []):
+            if not isinstance(_v, dict):
+                continue
+            _view = _v.get("view") if isinstance(_v.get("view"), dict) else None
+            _segs_txt = "、".join(
+                f"{_esc(s.get('segment_id'))} {_esc(s.get('start'))}–{_esc(s.get('end'))} s"
+                for s in (_v.get("segments") or []) if isinstance(s, dict)
+            )
+            if _view:
+                _hl = ""
+                for h in (_view.get("highlights") or []):
+                    c = h.get("clip") if isinstance(h, dict) else None
+                    if not isinstance(c, dict):
+                        continue
+                    links = []
+                    if c.get("video_url"):
+                        links.append(f"<a href='{_esc(c['video_url'])}' target='_blank' rel='noopener'>看视频切片</a>")
+                        links.append(f"<a href='{_esc(c['video_url'])}&amp;download=1'>下载</a>")
+                    if c.get("audio_url"):
+                        links.append(f"<a href='{_esc(c['audio_url'])}' target='_blank' rel='noopener'>{'听音频切片' if c.get('is_video') else '听音频切片'}</a>")
+                        links.append(f"<a href='{_esc(c['audio_url'])}&amp;download=1'>下载音频</a>")
+                    _hl += f"<li><b>{_esc(h.get('title'))}</b>（{_esc(c.get('label'))}）：{' · '.join(links)}<br><span class='muted'>{_esc(h.get('detail'))}</span></li>"
+                _view_html = (
+                    f"<b>{_esc(_view.get('label'))}</b>：P(AI) <b>{_esc(_view.get('p_ai'))}%</b> · {_esc((_view.get('verdict') or {}).get('label'))}"
+                    f" · 置信度 {_esc((_view.get('confidence') or {}).get('score'))}/100 · 拼接 {_esc(_view.get('segment_count'))} 段"
+                    f" · <a href='{_esc(_view.get('report_url'))}' target='_blank' rel='noopener'>打开独立报告</a>"
+                    f"<div class='muted'>{_esc(_view.get('summary'))}</div>"
+                    + (f"<ul>{_hl}</ul>" if _hl else "")
+                )
+            else:
+                _view_html = f"状态：{_esc(_v.get('status'))}" + (f"（{_esc(_v.get('error'))}）" if _v.get("error") else "")
+            _ver_rows += (
+                f"<tr><td><b>{_esc(_v.get('label'))}</b><br><span class='muted'>{_segs_txt}</span></td>"
+                f"<td class='mono'>{_esc(_v.get('total_s'))} s / {_esc(_v.get('coverage_pct'))}%</td>"
+                f"<td class='mono'>估算 {_esc(_v.get('estimate_p_ai_pct'))}%</td><td>{_view_html}</td></tr>"
+            )
+        segment_html = (
+            f"<h2>真假切换分段审阅（v1.33）</h2>"
+            f"<div class='card' style='border-left:4px solid {_seg_color}'>"
+            f"<b>{_esc(_sr.get('label'))}</b>"
+            f"<p>{_esc(_sr.get('summary'))}</p>"
+            f"<p class='muted'>切换候选（{_esc(_sr.get('switch_count', 0))} 次）：{_switches}。分段依据 4.04 s 重叠窗、1 s 步长；边界不确定约 ±2 s，本模块不修改整片 P(AI)、置信度、判决或主证据链。</p></div>"
+            + (f"<table><tr><th>段号</th><th>类型</th><th>区间</th><th>时长</th><th>均值 / 峰值 / 谷值</th><th>窗数</th></tr>{_seg_rows}</table>" if _seg_rows else "")
+            + (f"<h2>双版本独立复检</h2><p class='muted'>两版均为「同类候选片段按原时间顺序拼接 → 重跑完整检测流程」的独立结果；可分别打开独立报告查看全部证据、模型与逐窗细节。低疑段不等于已证实真人真唱，拼接结果也不完全等同连续现场原声。</p><table><tr><th style='width:210px'>版本 / 来源片段</th><th style='width:110px'>拼接时长</th><th style='width:95px'>起始估算</th><th>独立复检结果与切片</th></tr>{_ver_rows}</table>" if _ver_rows else "")
+            + ("<div class='card'><b>边界与局限</b><ul>" + "".join(f"<li>{_esc(x)}</li>" for x in (_sr.get("caveats") or [])) + "</ul></div>" if _sr.get("caveats") else "")
+        )
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>声鉴取证报告 · {_esc(r.get('filename'))}</title>
 <style>
@@ -2789,6 +3445,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {acapella_html}
 {tactical_html}
 {interaction_html}
+{segment_html}
 {clip_groups_html}
 <h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒；相同/近似窗口的共享切片已归纳到上方「证据切片归纳」，每条证据下方只标组号与共用条数。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
 <h2>支持「真人 / 自然演唱」的线索（旁证，非定性）</h2><ul>{reasons_real or '<li>无</li>'}</ul>{reasons_observations}

@@ -54,8 +54,8 @@ MEDIAPIPE_SIZE = 3758596
 
 # 发行版附带的小体积资源包（约 72 MB，含 SOFIA 4 个文件 + MediaPipe 模型）
 BOOTSTRAP_ZIP_URLS = [
-    "https://gitee.com/span98/voice-trace/releases/download/v1.32.0/VoiceTrace-Bootstrap-Assets.zip",
-    "https://github.com/span1120/voice-trace/releases/download/v1.32.0/VoiceTrace-Bootstrap-Assets.zip",
+    "https://gitee.com/span98/voice-trace/releases/download/v1.33.0/VoiceTrace-Bootstrap-Assets.zip",
+    "https://github.com/span1120/voice-trace/releases/download/v1.33.0/VoiceTrace-Bootstrap-Assets.zip",
     "https://github.com/span1120/voice-trace/releases/latest/download/VoiceTrace-Bootstrap-Assets.zip",
 ]
 
