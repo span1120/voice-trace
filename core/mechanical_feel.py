@@ -207,6 +207,33 @@ def _union_seconds(ranges: list[tuple[float, float]]) -> float:
     return float(sum(b - a for a, b in merged))
 
 
+def _select_balanced_events(events: list[dict[str, Any]], limit: int = 16) -> list[dict[str, Any]]:
+    """按事件类型轮转保留，避免同类型的大量短窗把其他类型全部挤出 16 条上限。"""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for e in events:
+        groups.setdefault(str(e.get("type") or ""), []).append(e)
+    if not groups:
+        return []
+    for g in groups.values():
+        g.sort(key=lambda e: (-float(e.get("duration_s") or 0.0), float(e.get("start") or 0.0)))
+    type_order = sorted(groups, key=lambda t: (-float(groups[t][0].get("duration_s") or 0.0), t))
+    picked: list[dict[str, Any]] = []
+    idx = {t: 0 for t in type_order}
+    while len(picked) < limit:
+        progressed = False
+        for t in type_order:
+            if len(picked) >= limit:
+                break
+            if idx[t] < len(groups[t]):
+                picked.append(groups[t][idx[t]])
+                idx[t] += 1
+                progressed = True
+        if not progressed:
+            break
+    picked.sort(key=lambda e: (-float(e.get("duration_s") or 0.0), float(e.get("start") or 0.0)))
+    return picked
+
+
 def _band_hnr_frame(sig: np.ndarray, center: int, lag: float, half: int) -> float | None:
     """单帧高频段归一化自相关 HNR（dB），用分数延迟线性插值避免高频相位量化误差。"""
     win = int(half * 2)
@@ -685,8 +712,7 @@ def analyze_mechanical_feel(audio16k: np.ndarray, sr: int = 16000, *, content_ty
                 "ripple_db": round(r["ripple_db"], 3),
                 "detail": f"该持续段 100 ms 能量包络微起伏仅 {r['ripple_db']:.2f} dB，缺少呼吸与共鸣带来的 1–3 Hz 力度微动态。",
             })
-    events.sort(key=lambda e: (-float(e.get("duration_s") or 0.0), float(e.get("start") or 0.0)))
-    events = events[:16]
+    events = _select_balanced_events(events, limit=16)
     event_ranges = [(float(e["start"]), float(e["end"])) for e in events]
     mech_seconds = _union_seconds(event_ranges)
 
@@ -721,7 +747,10 @@ def analyze_mechanical_feel(audio16k: np.ndarray, sr: int = 16000, *, content_ty
     else:
         if score > T["weak_cap"]:
             score = min(score, T["weak_cap"])
-        natural_counter_ok = (tex_counter > 0 or env_counter > 0) and (pitch_counter > 0 or not pitch_available)
+        natural_counter_ok = (tex_counter > 0 or env_counter > 0) and (
+            pitch_counter > 0 or not pitch_available
+            or (pitch_score is not None and pitch_score < T["component_cue_score"])
+        )
         if score <= T["natural_cap"] and natural_counter_ok:
             verdict = "natural"
             tone = "real"
