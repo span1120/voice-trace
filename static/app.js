@@ -542,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.26</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.27</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -2180,6 +2180,47 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 高跳跃音/快字口型响应的局限</h3><ul>${(hj.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const stageBlock = (() => {
+    const se = av.stage_effort || {};
+    if (!(se.available && se.applicable)) return '';
+    const seTone = (se.verdict === 'suspicious' || se.verdict === 'weak') ? 'ai' : (se.verdict === 'natural' ? 'real' : 'neutral');
+    const seComponentsHtml = (se.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.label || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const seMetricsHtml = (se.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const kindSE = isVideo ? 'video' : 'audio';
+    const seNum = (v, d = 2, prefix = '') => (v == null || !isFinite(Number(v)) ? '—' : `${Number(v) >= 0 && prefix === '+' ? '+' : ''}${Number(v).toFixed(d)}${prefix === '+' ? '' : prefix}`);
+    const seRows = (se.events || []).slice(0, 18).map((e) => {
+      const tr = Array.isArray(e.time_range) ? e.time_range : [e.start || 0, e.end || 0];
+      const a = Number(tr[0] || 0), b = Number(tr[1] || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${kindSE}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const et = e.type || '';
+      let badge = '', tone = e.suspicious ? 'ai_soft' : 'neutral', readout = '';
+      if (et === 'motion_breath_mismatch') {
+        badge = `大幅动作×气息超稳${e.strong ? ' · 强' : ''}`;
+        readout = `动作强度 ${Number(e.motion_intensity || 0).toFixed(0)}/100 · 气息/音高稳定度 ${Number(e.vocal_stability || 0).toFixed(0)}/100 · 音高慢漂移 SD ${seNum(e.pitch_drift_st, 3)} 半音 · 响度慢漂移 SD ${seNum(e.db_drift_db, 3)} dB · 平移速度 P75 ${seNum(e.speed_p75, 3)}/s · 摆幅 P90 ${seNum(e.sway_p90, 3)} · 倾角 ${seNum(e.tilt_range, 2)} rad · 尺度 ${seNum(e.zoom_range, 3)}`;
+      } else if (et === 'high_demand_motion_nonretraction') {
+        badge = e.suspicious ? '高难段动作不收敛' : '高难段动作记录';
+        readout = `高难/高音段动作 ${Number(e.motion_intensity || 0).toFixed(0)}/100 vs 常规段 ${Number(e.baseline_motion || 0).toFixed(0)}/100 —— 正常歌手常在高难段收住动作给气息让路`;
+      } else {
+        badge = `${e.classification_label || e.title || '高音区表情'}${e.suspicious ? '' : ' · 参考'}`;
+        readout = `相对个人常规演唱基线 z：闭眼/眼裂 ${seNum(e.z_eye_close, 2, '+')} · 挤眼 ${seNum(e.z_eye_squint, 2, '+')} · 面颊上提 ${seNum(e.z_cheek, 2, '+')} · 皱眉 ${seNum(e.z_brow_down, 2, '+')} · 下颌打开 ${seNum(e.z_jaw, 2, '+')} → 眉眼吃力综合 ${seNum(e.z_eye_effort, 2, '+')} z（峰值 MIDI ${seNum(e.peak_midi, 1)}）`;
+      }
+      return `<tr><td><span class="chip ${tone}" style="padding:1px 6px;font-size:10.5px">${esc(badge)}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(readout)}</td><td>${esc(e.detail || '')}</td></tr>`;
+    }).join('');
+    const seForReal = (se.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('wave', 16)} 舞台动作—气息稳定性与高音表情：动作浮夸大幅、气息却一点不乱；飙高音时眉眼有没有真的参与 <span class="chip ${seTone}" style="margin-left:8px">${esc(se.label || '')} · ${Number(se.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(se.headline || '')}v1.27 从三个角度做可解释旁证：① <b>大幅动作 × 气息异常稳定</b>——把头部平移速度/摆幅、倾角与脸宽尺度合成运动强度（2.4 s 窗，0–100），把去掉换音过渡后经 0.35–0.90 s 平滑的音高慢漂移与响度慢漂移合成气息稳定度；动作强度 ≥56 且稳定度 ≥72 记可疑窗。真人边大幅舞动边唱时，气息、音高与响度通常会有可见起伏；<b>动作浮夸多动、气息却稳如钉住</b>，疑为只装动作不对气息负责。② <b>高难段动作不收敛</b>——按本曲相对音高（≥P70 且高于中位 ≥2 半音）自动找高难/高音段，比较其与常规段的动作强度；正常歌手会主动收住动作、给气息让路，高难段不降反增或维持大幅记疑点。③ <b>高音区眉眼—面颊协同</b>——相对个人常规演唱基线，看闭眼/眼裂变小、挤眼、面颊上提、皱眉、下颌打开的多通道 z 变化；真人吃力高音/高位头声常闭眼并带动眼周与面颊一起用力，假唱只是装样子：平脸无表情、只有嘴张而眉眼不参与，或只皱眉而眼周不协同。MediaPipe 478 点<b>看不到肩部/全身舞蹈，也看不到眼球微动或真正面部肌肉</b>，头动仅是上半身/镜头动作代理；摄像头晃动、裁切、变焦、训练有素的歌手/舞者、无线耳返、强压缩/修音、美颜磨皮与关键点退化都会干扰；表情通道退化时不评分。只作旁证，不改 AV 五分量、声画置信度与综合 AI 概率，必须回放切片人工核对。</p>
+      <div class="pv-components">${seComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${seMetricsHtml}</section>
+      ${seRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>类型 / 判定</th><th>时间范围 / 对应切片</th><th>关键读数（动作 vs 气息 / 表情 z）</th><th>说明</th></tr></thead><tbody>${seRows}</tbody></table></div><p class="extra-note">上表优先列出强疑点与可疑事件（参考行也保留用于核对）：每条均带原视频切片，点击可回放核对动作幅度、同期气息/音高起伏与高音区闭眼/皱眉/面颊状态。时长更长、动作更多的高难片段能积累更充分的证据；单条窗或单个表情不单独定性。</p>` : ''}
+      ${reasonList((se.explanations?.for_ai || []).slice(0, 3), '未发现成段的「大幅动作×气息超稳」、高难段动作不收敛或高音区眉眼持续缺协同；这不等于证明动作与气息一定同源。')}
+      ${seForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${seForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 舞台动作—气息稳定性与高音表情的局限</h3><ul>${(se.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -2209,6 +2250,7 @@ function renderResult(r) {
     ${breathBlock}
     ${micBlock}
     ${highJumpBlock}
+    ${stageBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -2249,6 +2291,7 @@ function renderResult(r) {
   if (av.breath_capacity?.available && av.breath_capacity?.applicable) chips.push(`<span class="chip ${av.breath_capacity.verdict === 'suspicious' || av.breath_capacity.verdict === 'weak' ? 'ai' : (av.breath_capacity.verdict === 'natural' ? 'real' : 'neutral')}">气口长音 ${Number(av.breath_capacity.score || 0).toFixed(0)} / 100 · ${esc(av.breath_capacity.label || '')}</span>`);
   if (av.mic_posture?.available && av.mic_posture?.applicable) chips.push(`<span class="chip ${av.mic_posture.verdict === 'suspicious' || av.mic_posture.verdict === 'weak' ? 'ai' : (av.mic_posture.verdict === 'natural' ? 'real' : 'neutral')}">麦克风持握 ${Number(av.mic_posture.score || 0).toFixed(0)} / 100 · ${esc(av.mic_posture.label || '')}</span>`);
   if (av.high_jump_posture?.available && av.high_jump_posture?.applicable) chips.push(`<span class="chip ${av.high_jump_posture.verdict === 'suspicious' || av.high_jump_posture.verdict === 'weak' ? 'ai' : (av.high_jump_posture.verdict === 'natural' ? 'real' : 'neutral')}">高跳/快字口型 ${Number(av.high_jump_posture.score || 0).toFixed(0)} / 100 · ${esc(av.high_jump_posture.label || '')}</span>`);
+  if (av.stage_effort?.available && av.stage_effort?.applicable) chips.push(`<span class="chip ${av.stage_effort.verdict === 'suspicious' || av.stage_effort.verdict === 'weak' ? 'ai' : (av.stage_effort.verdict === 'natural' ? 'real' : 'neutral')}">动作—气息/高音表情 ${Number(av.stage_effort.score || 0).toFixed(0)} / 100 · ${esc(av.stage_effort.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
@@ -2723,6 +2766,8 @@ function initResultInteractions(r, ctx) {
       if (mpC.available && mpC.applicable) extra.push(`麦克风持握—近讲一致性指数：${Number(mpC.score || 0).toFixed(0)} / 100（${mpC.label || ''}；持续遮挡代理 ${(Number(mpC.metrics?.hold_proxy_ratio || 0) * 100).toFixed(0)}%，近讲声学支持 ${Number(mpC.metrics?.near_field_support || 0).toFixed(0)}/100，不一致 ${Number(mpC.metrics?.mismatch_event_count || 0)} 段/${Number(mpC.metrics?.mismatch_seconds || 0).toFixed(1)} s；不识别麦克风型号，仅旁证，不改分）`);
       const hjC = av.high_jump_posture || {};
       if (hjC.available && hjC.applicable) extra.push(`高跳跃音/快字—口型响应指数：${Number(hjC.score || 0).toFixed(0)} / 100（${hjC.label || ''}；高跳失败 ${hjC.metrics?.jump_failed ?? 0}/${hjC.metrics?.jump_assessable ?? 0}、快走句偏平 ${hjC.metrics?.fast_run_failed ?? 0}/${hjC.metrics?.fast_run_assessable ?? 0}、调制段缺微颤 ${hjC.metrics?.micro_tremor_failed ?? 0}/${hjC.metrics?.micro_tremor_assessable ?? 0}，仅旁证，不改分）`);
+      const seC = av.stage_effort || {};
+      if (seC.available && seC.applicable) extra.push(`舞台动作—气息稳定性与高音表情指数：${Number(seC.score || 0).toFixed(0)} / 100（${seC.label || ''}；大幅动作×气息超稳 ${seC.metrics?.suspicious_window_count ?? 0}/${seC.metrics?.valid_window_count ?? 0} 窗累计 ${Number(seC.metrics?.suspicious_seconds || 0).toFixed(1)} s，高难段动作 ${seC.metrics?.high_motion != null ? (Number(seC.metrics.high_motion) * 100).toFixed(0) : '—'} vs 常规 ${seC.metrics?.baseline_motion != null ? (Number(seC.metrics.baseline_motion) * 100).toFixed(0) : '—'}，高音眉眼参与 ${seC.metrics?.high_effort_present_events ?? 0}/${seC.metrics?.high_effort_events ?? 0} 段；仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const mvC = r.multivoice || {};
@@ -3005,6 +3050,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', 'MediaPipe 478 点看不到舌头/声带，高跳跃音与快字由音高轨迹自动估计，不是歌词识别；闭口音（m/b/p）、假声/轻声高音、头声、克制咬字的实力派歌手可能动作很小；远景、侧脸、手持麦遮挡、15 fps 抽帧、美颜磨皮与整体音画偏移都会让真人口型看起来慢或平；反过来，AI 也能学会刻意张大嘴和点头。必须回放原视频切片核对，不能单凭一条证据指控。', 'caution'],
     ],
     link: '高跳跃音/快字—口型响应速度与微颤（0.28 s 内上跳 ≥3.5 半音、1.2 s 内 ≥4 次音高切换的快走句、4–8 Hz 持续调制段；检查口颌是否及时足幅响应与有可见微颤，仅旁证不改分）',
+  },
+  {
+    num: '19', kind: 'eye', tag: '看 · 动作与高音表情',
+    title: '动作浮夸大幅、频繁多动，气息却一点不乱；飙高音时要么平脸、要么只皱眉，眼周和面颊不参与',
+    lead: '正常歌手越到高难处越会收住动作给气息让路，真用力时眉眼、面颊和嘴会一起动；假唱常把“动作”和“表情”当成另外两套表演，身体在用力演、声音却毫不受影响。',
+    rows: [
+      ['看什么', '① <b>动作—气息</b>：挑一段舞蹈/大幅度摇头晃脑/身体前倾后仰的乐句（至少 3–5 秒），先只看动作看幅度是否很大、很频、方向变化多；再遮住画面只听，气息是否完全不喘、音高与音量像钉住一样平稳，句尾没有气短、音飘、音量忽大忽小。可疑的是「动作浮夸大幅度但气息一点不受影响、稳定平稳」。② <b>高难段收不收</b>：找旋律突然拔高或最吃力的高音段，看动作是明显收住、站定或只做小幅度支撑，还是反而越唱越动、幅度更大。③ <b>高音区表情</b>：暂停在最高的长音/高音处看眼睛——真人吃力高音或高位头声常紧闭双眼、眼周挤出细纹、面颊上提、眉毛下压（哭腔/用力），或至少眉眼与嘴一起绷紧；假唱装样子常见两类：<b>平脸</b>（嘴张了、眼睛却睁着没表情，像没力气）或<b>只皱眉</b>（只有眉头一皱，眼周、面颊、下颌毫无协同）；也有人动作浮夸得像多动症，却在高音时表情切换慢半拍。'],
+      ['为什么', '真唱的气息支撑、声带闭合、喉位与共鸣腔调整是一个整体：高音和强声需要更强的声门下压、软腭抬起、下颌打开与颈部/面部肌群参与，身体自然会减少无关动作以稳住气息（躯干一动，膈肌与气息支点就更容易乱）。高位头声尤其费力，很多歌手会本能闭眼、挤眼、皱鼻或面颊收紧。AI 假唱只是一条预先做好的声轨，不会累、不耗气，所以会出现「动作很大但气息/音高/响度异常平稳」「越难越动」「高音区表情只剩皱眉或干脆平脸」的割裂；装出来的表演性用力只动某一块肌肉，缺少真实的眼周—面颊—口颌多通道协同与微表情。'],
+      ['当场试', '① 用 0.5 倍速循环一个动作最大的 5 秒：先看画面去掉声音，记下动作幅度和节奏；再遮挡画面只听，记气息、音高与句尾稳定度；最后合起来问：换成我这样动，还能不能把这一句唱得这么稳？② 把一个高音长音单独循环：先用手遮住眼睛只看嘴和肩颈，再只看眼睛/眉毛/面颊，最后放开看整张脸——眼周、面颊和嘴是不是同一套用力。③ 对照同一个人前面低音、说话或换气时的表情：若平时会皱眉/闭眼，只有高音区变成平脸或单纯皱眉，更值得怀疑。'],
+      ['别误判', '没有人体姿态模型时软件只能看头动，看不到肩部与全身舞蹈；摄像头晃动、裁切、变焦也可伪装大幅动作。训练有素的歌手、舞者、偶像、使用无线耳返或长期舞台经验者可以边跳边稳，强压缩/限制器/修音/后期也会把气息起伏抹平；反过来，有人天生表情少、高音不闭眼、只习惯皱眉，有人戴墨镜、刘海遮眼、远景或侧脸，15 fps 抽帧与美颜磨皮会漏掉细微表情。表情是弱旁证，不能单凭「动作大、表情少」指控假唱，必须回放原视频切片并结合气口、口型、高音吃力与整段一致性综合判断。', 'caution'],
+    ],
+    link: '舞台动作—气息稳定性与高音表情（大幅动作×气息超稳 / 高难段动作不收敛 / 高音区闭眼·挤眼·面颊·皱眉·下颌多通道协同缺失；头动为上半身代理，仅旁证不改分，可回放切片）',
   },
 ];
 
@@ -4348,6 +4405,18 @@ function renderTech() {
       <tr><td><b>③ 持续调制段可见微颤（25%）</b></td><td>有音频 4–8 Hz 调制的持续段（≥0.55 s）逐段比较画面口颌去趋势残差 std 与 0.010σ；不足 3 个可评事件时整模块返回不适用；单分量公式同上。</td><td>真人强颤音/高音用力时喉部、下巴、嘴唇常出现同频微抖；音频有强 4–8 Hz 颤音或快速调制但画面口唇/下颌长段完全静止，可能口型只是机械门控。</td><td>喉部主导颤音、闭口哼鸣、轻颤音（调制 &lt;0.18 不纳入）、面部克制、低帧率抽样把微颤平均掉、磨皮与压缩、遮挡都可能误报；晃头/点头动作也可能冒充微颤，只作旁证。</td></tr>
     </tbody></table>
     <p class="extra-note">评分与门槛：三分量可用者按 0.55/0.20/0.25 重新归一加权得 <span class="mono">raw</span>；可评事件少于 3 个返回「不适用」。<span class="mono">conf = clip(0.66 + 0.22×min(1, 可评事件数/12), 0.66, 0.90)</span>，混音输入 ×0.90；<span class="mono">score = 50 + (raw − 50)×conf</span>。<b>强疑点</b>需 score ≥64、失败 ≥3 次、失败率 ≥50% 且高跳分量失败率 ≥40%（若有）；<b>弱疑点</b>需 score ≥56、失败 ≥2 次、失败率 ≥30% 且高跳失败率 ≥25%；其余封顶 55/63.5；score ≤42 且过半通过 →「自然（旁证）」。所有事件带起止时间并进入证据链、悬浮窗旁注与可回放切片。<b>只作旁证，不改 AV 五分量、声画置信度、综合 AI 概率与同曲判定；478 点看不到舌头/声带，闭口音、假声与 15 fps 限制需回放切片人工核对。</b></p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 舞台动作—气息稳定性与高音表情（视频，0–100 失配倾向，v1.27 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「演唱动作浮夸大幅度、频繁多动，但气息一点不受影响、很稳定平稳」「高音区/高位头声时真人通常紧闭双眼、眼周与面颊一起吃力，假唱只是装样子：平脸无表情、只有嘴张，或只皱眉而眼周不协同」「正常人唱歌尽量少动以减少气息失误，高难段却不收敛动作」。<b>没有人体姿态模型：MediaPipe 478 点只提供人脸框中心平移/摆幅、头部倾角与脸宽尺度，当作上半身/镜头动作代理，看不到肩部、躯干或全身舞蹈；也看不到眼球微动、喉位、声带或真实面部肌肉。</b>仅分析声画前 60 秒；只作旁证，不改 AV 五分量、声画置信度、综合 AI 概率与同曲判定。</p>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 表演式用力</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 大幅动作 × 气息/音高异常稳定（45%）</b></td><td>15 fps 网格，2.4 s 窗 / 0.8 s 步进；窗口要求演唱活跃 ≥1.0 s 且占比 ≥40%、人脸覆盖 ≥60%。<b>动作强度</b>（0–100）：对 0.18 s 平滑后的 <span class="mono">cx, cy</span> 求平移速度 P75（0.020→0.180 帧宽/s 映射 0–1，权重 42%）、相对窗中位 2D 半径 P90（0.010→0.090，28%）、头部 <span class="mono">roll</span> 的 P95−P5（0.030→0.220 rad，18%）、<span class="mono">log(face_w_px/中位)</span> 的 P95−P5（0.015→0.120，12%）。<b>气息稳定度</b>（0–100）：去掉换音过渡（±0.30 s 活跃核心，剔除 0.30 s 内音高跳 ≥1.0 半音前后 0.30 s）后，音高与响度各减去 0.90 s 居中滑动平均，取残差稳健标准差（MAD×1.4826）；音高慢漂移 0.10→0.55 半音映射 1→0（权重 55%），响度慢漂移 0.25→1.40 dB 映射 1→0（45%）。<br>可疑窗 = 动作 ≥56 且稳定度 ≥72；单窗严重度 <span class="mono">sev = clip((M−0.45)/0.40,0,1) × clip((S−0.60)/0.35,0,1)</span>。分量分 <span class="mono">comp1 = 32 + 63 × [0.60×clip((susp_ratio−0.10)/0.45,0,1) + 0.40×max_sev]</span>，无可疑窗封顶 40；相交窗间隔 ≤0.6 s 合并，≥0.8 s 成事件。</td><td>真人边大幅舞动、摇头晃身边唱时，气息支撑会被动作牵动：音高会飘、长音会抖、响度句尾会掉，很难像录音室干声一样纹丝不动。AI 假唱只是一条固定声轨，不喘气也不耗气，动作再大声音仍被“钉住”；浮夸多动却气息平稳，是「只演动作、不对气息负责」的强旁证。</td><td>训练有素的歌手/舞者、偶像、无线耳返与长期舞台经验者可以边跳边稳；强压缩/限制器、修音、自动增益、后期会把真人动态抹平；摄像头晃动、裁切、变焦、推拉镜头会伪装大幅动作，远景/侧脸/遮挡/15 fps 抽帧会漏动作；伴奏串入与分离人声残留会影响漂移读数（混音输入置信度 ×0.78）。</td></tr>
+      <tr><td><b>② 高难段动作不收敛（30%）</b></td><td>用 100 Hz 活跃浊音的音高分布自动找高难/高音段：需 P90−P10 ≥4 半音，门槛 <span class="mono">max(P70, 中位+2.0 半音)</span>；段内间隙 ≤0.12 s 合并、单段 ≥0.25 s、累计 ≥1.0 s。高难窗 = 窗内高难帧占比 ≥18%，常规窗 = ≤5%。比较 <span class="mono">motion_hi</span>（高难窗均值）与 <span class="mono">motion_base</span>（常规窗均值，缺失时取其他窗中位），<span class="mono">Δ = motion_hi − motion_base</span>；<span class="mono">comp2 = 50 + 45×clip((Δ−0.05)/0.30,−1,1)</span>；若 motion_hi &lt;45 封顶 45（明显收敛），&lt;55 封顶 55（不足以强疑点）。<span class="mono">motion_hi ≥55 且 Δ ≥0.05</span> 记「不收敛/反增」；单高音段附近运动 ≥55 且高出基线 ≥0.05 生成事件。</td><td>正常歌手在高音/最吃力处会本能收住无关动作——站定、减小晃动、把力气留给气息与喉部；若高难段动作不降反增、维持大幅，说明声音不需要声带与气息真的用力，动作只是独立表演。和高音区表情、口型响应交叉看，可识别「越难越演」的假唱。</td><td>高难段只是相对本曲音高的代理，不识别真声/假声/头声/混声/戏腔/咽音；舞曲、唱跳舞台、摇滚/说唱与本来就全程律动的演唱可能正常不收敛；高音段太短（&lt;1.0 s）或旋律跨度不足（&lt;4 半音）时不启用该分量并重新归一权重；头动看不到全身，镜头运动是最大混杂。</td></tr>
+      <tr><td><b>③ 高音区眉眼—面颊—口颌协同（25%）</b></td><td>以「非高难段且持续演唱」为个人常规基线（要求基线 ≥1.0 s、高难段人脸/表情 ≥0.8 s）；逐通道计算相对基线中位的 z（除以 max(稳健 SD, 下限)）：<span class="mono">闭眼 = −(eye − 基线)/sd</span>（正=眼裂变小/闭眼）、挤眼 <span class="mono">eyeSquint</span>、面颊 <span class="mono">cheekSquint</span>、皱眉 <span class="mono">browDown</span>、下颌 <span class="mono">jawOpen</span>，z 截断 ±3、0.12 s 平滑。<b>通道可用门槛</b>：常规段 <span class="mono">P90−P10</span> 眼裂 ≥0.006，表情通道 ≥0.015；且眼裂可用、挤眼/面颊/皱眉至少 2 个可用，否则本分量不适用（不把磨皮/侧脸造成的“没表情”当证据）。<span class="mono">z_eye_effort = mean(闭眼, 挤眼, 面颊)</span>。逐高难段判定：<b>有吃力参与</b> = <span class="mono">z_eye_effort ≥0.50</span> 且 [闭眼 ≥0.50 或（挤眼 ≥0.45 且 面颊 ≥0.35）]；<b>只皱眉</b> = 皱眉 ≥0.55 且 z_eye_effort &lt;0.25；<b>平脸</b> = max(z_eye_effort, 皱眉, 下颌) &lt;0.25；<b>只有嘴/眉动、眼周不参与</b> = z_eye_effort &lt;0.25（下颌已动）；其余为参与偏弱。<br>可疑时长占比 r → <span class="mono">comp3 = 50 + 30×clip((r−0.45)/0.55,−1,1)</span>，区间 20–80；可评估高难 &lt;0.8 s 封顶 55。仅「只皱眉/平脸/只有嘴张」计可疑，「参与偏弱」不计。</td><td>吃力高音与高位头声需要声带拉紧、喉位升高、软腭抬起与面中部发力，真人常本能紧闭双眼、眼周挤出细纹、面颊上提，并伴随皱眉或张口；这些通道由同一套神经肌肉用力驱动，会随时间一起变化。假唱没有真实发声用力，只能靠意识「摆表情」：常见平脸像没力气，或只把眉头一皱而眼周/面颊毫无参与；动作还浮夸多动，更显表演割裂。</td><td>表情个体差异巨大：有人天生少皱眉、高音不闭眼、只张嘴；闭口音、哼鸣、长音慢歌、舞台管理、墨镜/刘海/远景/侧脸/遮挡、美颜磨皮与关键点退化会漏检；478 点看不到眼球微动或真正肌肉，只作弱旁证，不能单凭表情少指控。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分与档位：可用分量按 0.45/0.30/0.25 重新归一加权得 <span class="mono">raw</span>；<span class="mono">conf = 1.0（分离人声）/ 0.78（混音）</span>；<span class="mono">score = 50 + (raw−50)×conf</span>。<b>强疑点</b>需 score ≥66 且（可疑窗累计 ≥1.6 s，或 comp1 ≥68 且 comp2 ≥64 / comp3 ≥68，或存在 strong 事件且 score ≥68）；<b>弱疑点</b>需 score ≥56.5 且（可疑窗累计 ≥0.8 s 或 comp2 ≥62 或 comp3 ≥62 或存在 strong 事件）；score ≤43 →「动作收敛、气息支撑一致（旁证）」；其余封顶 54.5 为「未见明显动作—气息脱节」。所有事件带起止时间、动作/稳定度/漂移/表情 z 读数与原文说明，并自动进入顶部证据链、悬浮窗旁注与可回放原视频切片。</p>
+    <p class="extra-note"><b>工程校准（不是准确率声明）：</b>合成 18 s 场景（常规段大幅摆动、高难段更大；音高/响度近乎恒定；高音段平脸或只皱眉、下颌代偿）→ strong（三分量齐全、事件同时含大幅动作×超稳、高难段不收敛、平脸与只皱眉）；合成真人对照（自然颤音与响度起伏，高难段收住动作并闭眼/挤眼/面颊上提）→ natural（&lt;50）；单调旋律无高音段 → 只保留分量①且自然起伏不误报；无人脸/无 blendShape → 不适用或自动剔除不可用分量。历史缓存真实视频 <span class="mono">24087f542c30</span>（18.6 s）重跑：normal 48.3（13 窗仅 1 窗弱可疑、高难段动作未达 0.55 强门槛；面颊/皱眉 blendshape 在常规段无变化，二通道门槛触发“眉眼多通道不可评估”，不把磨皮/关键点退化当作假唱证据）。<b>尚无确认 AI 阳性样本用于校准强/弱门槛</b>；欢迎社区贡献带标签的「动作浮夸但气息超稳 / 高音区平脸只皱眉 / 高难段越唱越动」AI 假唱样本与真人舞者、唱跳歌手反例。该模块只作旁证，不改写综合 AI 概率；任何疑点必须回放切片由人耳人眼核对，并结合气口、口型、辅音、高跳跃音与麦克风持握交叉判断。</p>
   </section>
 
   <section class="panel tech-block reveal" style="margin-top:16px">

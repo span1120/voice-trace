@@ -615,6 +615,18 @@ def build_explanations(
                 add(for_real, f"高跳跃音/快字口型：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)),
                     time_ranges=item.get("time_ranges"), source_key="high_jump_posture")
+        # v1.27 舞台动作—气息稳定性与高音表情（大幅动作却气息超稳、高难段不收敛、高音区眉眼缺协同；仅旁证，不改分）
+        se = av.get("stage_effort") or {}
+        if se.get("applicable"):
+            se_exp = se.get("explanations") or {}
+            for item in (se_exp.get("for_ai") or [])[:3]:
+                add(for_ai, f"舞台动作—气息/高音表情：{item.get('title', '')}", item.get("detail", ""),
+                    0.58 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="stage_effort")
+            for item in (se_exp.get("for_real") or [])[:1]:
+                add(for_real, f"舞台动作—气息/高音表情：{item.get('title', '')}", item.get("detail", ""),
+                    0.38 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="stage_effort")
     # —— 唱—说声学差异（同段里的唱段与说段混响/底噪/音色/响度是否出现多类断层；仅旁证，不改分） ——
     ss = result.get("speech_song")
     if ss and ss.get("applicable"):
@@ -833,6 +845,17 @@ def build_explanations(
                 "它不是歌词/语音识别；闭口音（m/b/p）、假声/轻声高音、克制口型、远景、侧脸、手持麦遮挡、15 fps 抽帧、美颜磨皮与整体音画偏移"
                 "都可能让真人口型响应看起来慢或平，而 AI 也能学会更大的口型与点头动作。该维度只作旁证，不改写 AV 五分量、声画置信度、"
                 "综合 AI 概率与同曲判定，也不单独定性；请回放对应高跳/快字切片核对口型起势、幅度与微颤。"
+            )
+        _se_lim = av.get("stage_effort") or {}
+        if _se_lim.get("applicable"):
+            limitations.append(
+                "舞台动作—气息稳定性与高音表情旁证（v1.27）用 MediaPipe 478 点人脸框中心平移/摆幅、头部倾角与脸宽尺度作为上半身/镜头动作代理"
+                "（2.4 s 窗，动作强度 ≥56 且气息稳定度 ≥72 记可疑窗）；气息稳定度是去换音过渡后音高/响度的 0.35–0.90 s 左右慢漂移，不等于肺活量测量。"
+                "高难/高音段按相对本曲音高（≥P70 且高于中位 ≥2 半音）自动估计，不识别真声/假声/头声；高音表情只看闭眼/眼裂、挤眼、面颊、皱眉、下颌"
+                "相对个人常规演唱基线的变化，MediaPipe 看不到眼球微动/面部肌肉，美颜磨皮或关键点退化会让表情通道不可用而不评分。"
+                "没有人体姿态模型，看不到肩部/躯干/全身舞蹈；摄像头晃动、裁切、变焦会伪装大幅动作，训练有素的歌手/舞者、无线耳返、强压缩/限制器、"
+                "修音、自动增益、伴奏串入、分离人声残留与后期都会造成误判或漏检，而有人天生少皱眉或高音不闭眼。该维度只作旁证，不改写 AV 五分量、"
+                "声画置信度、综合 AI 概率与同曲判定，也不单独定性；任何疑点都必须回放对应切片由人耳人眼核对。"
             )
     _ss_lim = result.get("speech_song") or {}
     if _ss_lim.get("applicable"):

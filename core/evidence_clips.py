@@ -198,6 +198,7 @@ _SCOPE_LABELS = {
     "breath_capacity": "气口—长句长音生理一致性",
     "mic_posture": "麦克风持握—近讲一致性",
     "high_jump_posture": "高跳跃音/快字—口型响应",
+    "stage_effort": "舞台动作—气息稳定性与高音表情",
     "speech_song": "唱—说声学差异",
     "accent_tone": "口音—语气拟态一致性",
 }
@@ -230,6 +231,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
             ("breath_capacity", av.get("breath_capacity")),
             ("mic_posture", av.get("mic_posture")),
             ("high_jump_posture", av.get("high_jump_posture")),
+            ("stage_effort", av.get("stage_effort")),
         ):
             if not isinstance(sub, dict):
                 continue

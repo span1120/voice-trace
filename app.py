@@ -2265,6 +2265,46 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             "<table><tr><th>类型 / 判定</th><th>时间范围 / 证据切片</th><th>摘要</th><th>读数与说明</th></tr>"
             + "".join(_hj_rows) + "</table></div>"
         )
+    stage_html = _aux_block_html("舞台动作—气息稳定性与高音表情（2.4 s 窗：头部平移/摆幅/倾角/尺度代理运动强度 ≥56 且气息/音高稳定度 ≥72 记可疑；高难段按相对音高自动估计；高音区看闭眼/挤眼/面颊/皱眉/下颌协同；看不到全身与眼球微动，仅旁证不改分）", (r.get("av_sync") or {}).get("stage_effort") or {}, "动作—气息/高音表情旁证指数")
+    _se = (r.get("av_sync") or {}).get("stage_effort") or {}
+    if _se.get("available") and _se.get("applicable") and (_se.get("events") or []):
+        _se_info = (r.get("audio") or {}).get("info") or {}
+        _se_kind = "video" if (_se_info.get("is_video") or _se_info.get("has_video")) else "audio"
+        _se_rows = []
+        for _e in (_se.get("events") or [])[:20]:
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else [0, 0]
+            _a, _b = float(_tr[0] or 0), float(_tr[1] or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind={_se_kind}&start={_a:.1f}&end={_b:.1f}"
+            _etype = _e.get("type") or ""
+            if _etype == "motion_breath_mismatch":
+                _badge = "大幅动作×气息超稳" + ("（强）" if _e.get("strong") else "")
+                _read = (
+                    f"动作强度 {float(_e.get('motion_intensity') or 0):.0f}/100 · 稳定度 {float(_e.get('vocal_stability') or 0):.0f}/100 · "
+                    f"音高慢漂移 {float(_e.get('pitch_drift_st') or 0):.3f} 半音 · 响度慢漂移 {float(_e.get('db_drift_db') or 0):.3f} dB · "
+                    f"平移速度 P75 {float(_e.get('speed_p75') or 0):.3f}/s · 摆幅 P90 {float(_e.get('sway_p90') or 0):.3f} · 倾角 {float(_e.get('tilt_range') or 0):.2f} rad"
+                )
+            elif _etype == "high_demand_motion_nonretraction":
+                _badge = "高难段动作不收敛"
+                _read = f"高难段动作 {float(_e.get('motion_intensity') or 0):.0f}/100 vs 常规 {float(_e.get('baseline_motion') or 0):.0f}/100"
+            else:
+                _badge = str(_e.get("title") or "高音区表情")
+                _read = (
+                    f"闭眼/眼裂 {('—' if _e.get('z_eye_close') is None else format(float(_e.get('z_eye_close')), '+.2f'))} z · "
+                    f"挤眼 {('—' if _e.get('z_eye_squint') is None else format(float(_e.get('z_eye_squint')), '+.2f'))} · "
+                    f"面颊 {('—' if _e.get('z_cheek') is None else format(float(_e.get('z_cheek')), '+.2f'))} · "
+                    f"皱眉 {('—' if _e.get('z_brow_down') is None else format(float(_e.get('z_brow_down')), '+.2f'))} · "
+                    f"下颌 {('—' if _e.get('z_jaw') is None else format(float(_e.get('z_jaw')), '+.2f'))}"
+                )
+            _se_rows.append(
+                f"<tr><td><b>{_esc(_badge)}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>{_esc(_read)}</td><td>{_esc(_e.get('detail') or '')}</td></tr>"
+            )
+        stage_html += (
+            "<div class='card'><b>动作—气息 / 高音表情事件表（每条均附原视频切片，点击回放核对动作幅度、气息起伏与眉眼/面颊状态）</b>"
+            "<table><tr><th>类型 / 判定</th><th>时间范围 / 证据切片</th><th>读数</th><th>说明</th></tr>"
+            + "".join(_se_rows) + "</table></div>"
+        )
     ss_html = _aux_block_html("唱—说声学差异（同段里的候选唱段 vs 说段：混响尾音/底噪、MFCC 音色分布与谱质心、响度；自动分段非语音识别，仅旁证不改分）", r.get("speech_song") or {}, "唱—说声学断层指数")
     accent_html = _aux_block_html("口音—语气拟态一致性（表层音高/响度/明亮度韵律 vs 共振峰/起音构音细节 vs 响度—发声音色联动；不识别口音/情绪/歌词，仅旁证不改分）", r.get("accent_tone") or {}, "口音—语气拟态旁证指数")
     _at = r.get("accent_tone") or {}
@@ -2618,6 +2658,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {breath_html}
 {mic_html}
 {hj_html}
+{stage_html}
 {mv_html}
 {ss_html}
 {accent_html}

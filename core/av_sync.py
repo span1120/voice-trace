@@ -38,6 +38,7 @@ from .consonant_posture import analyze_consonant_posture, consonant_posture_unav
 from .breath_capacity import analyze_breath_capacity, breath_capacity_unavailable
 from .mic_posture import analyze_mic_posture, mic_posture_unavailable
 from .high_jump_posture import analyze_high_jump_posture, high_jump_posture_unavailable
+from .stage_effort import analyze_stage_effort, stage_effort_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -1933,6 +1934,35 @@ def analyze_av_sync(
             ),
         })
 
+    # v1.27 舞台动作—气息稳定性与高音表情：大幅动作却气息超稳、高难段不收敛、高音区眉眼缺协同
+    try:
+        stage_effort = analyze_stage_effort(
+            rows, t_grid, fps, gap_v, iaper_v, jawopen_v, A,
+            audio_source=audio_src,
+            duration_s=analyze_s,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV stage effort analysis failed")
+        stage_effort = stage_effort_unavailable(f"舞台动作—气息稳定性与高音表情分析异常：{type(e).__name__}: {e}")
+    if stage_effort.get("available") and stage_effort.get("applicable"):
+        metrics["stage_effort"] = stage_effort.get("metrics")
+        _stm = stage_effort.get("metrics") or {}
+        _delta = _stm.get("high_motion_delta")
+        _delta_txt = ("—" if _delta is None else f"{float(_delta) * 100:+.0f}")
+        metrics_cards.append({
+            "label": "动作—气息 / 高音表情",
+            "value": (
+                f"大幅动作×超稳 {_stm.get('suspicious_window_count', 0)}/{_stm.get('valid_window_count', 0)} 窗 · "
+                f"高难段动作Δ {_delta_txt} · 高音眉眼参与 {_stm.get('high_effort_present_events', 0)}/{_stm.get('high_effort_events', 0)} 段 · "
+                f"指数 {stage_effort['score']:.0f}/100"
+            ),
+            "hint": (
+                "2.4 s 窗内头部平移/摆幅/倾角/尺度代理动作强度 ≥56 且气息稳定度 ≥72 记可疑；"
+                "高难段（相对本曲高音）动作不降反增、高音区平脸/只皱眉/眼周一不协同才是表演式用力；"
+                "头动看不到全身、表情看不到眼球微动，滤镜/舞者/耳返/压缩会干扰，仅旁证不改分"
+            ),
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1966,6 +1996,7 @@ def analyze_av_sync(
         "breath_capacity": breath_capacity,
         "mic_posture": mic_posture,
         "high_jump_posture": high_jump_posture,
+        "stage_effort": stage_effort,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,
