@@ -22,7 +22,7 @@
 - **文档与发布流水线**：README、快速上手、配置清单、技术报告、更新日志、算力套件文档同步 v1.32.0；GitHub Actions 自动下载引导资源并构建/上传 `VoiceTrace-OneClick-Setup.zip`、`VoiceTrace-Bootstrap-Assets.zip` 与 `.sha256`；Gitee 发行版同步上传。
 - **工程验证与边界**：新增 `tests/test_fast_download.py` 5 项，全套 Python 单元测试通过；本机脚本语法检查（PowerShell Parser + `py_compile` + `node --check`）、安装路径复制/启动器编译/桌面快捷方式/`setup_models.py --check` 与整合包内容校验通过。本版不改任何模型权重、综合概率融合公式、评分阈值、AV 五分量与同曲五维/判定；在线网页版仍暂不提供。
 
-## 上一版更新（v1.32.0 · 战术性破绽 ≠ 真唱）
+## 上一版更新（v1.31.0 · 战术性破绽 ≠ 真唱）
 
 ## 上一版更新（v1.30.0 · 清唱不等于真唱全链路修正 + 结果页/全局体验优化）
 
