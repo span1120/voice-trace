@@ -2,6 +2,27 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.35.0] — 2026-12-28
+
+### 新增
+
+- **轻量单文件安装器 / 启动器 `VoiceTrace-Setup.exe`（`scripts/setup_client.cs`、`setup_doctor.cs`、`setup_client_ui.cs`、`client_launcher.cs`、`build_setup_client.ps1`）**：
+  - 单个约 250 KB 的 Windows 单文件 exe，既是安装向导也是日常启动器：双击显示硬件检测、推荐方案、安装目录选择与安装进度；在已安装目录中运行则直接进入启动器窗口（启动引擎、等待 `/api/health` 就绪、打开检测台、关闭窗口即停服）。
+  - **环境体检与自动补齐（`EnvironmentDoctor.Preflight`）**：检测 Windows 10/11 64 位、PowerShell 5.1、.NET Framework、VC++ 2015–2022 x64 运行库（缺失时自动从微软/Microsoft 多源下载静默安装）、目录可写性、旧版 `声鉴VoiceTrace.exe` / 8765 端口占用、Python 3.12（缺失时安装或复用）、CPU/内存/显卡与显存/各盘空间、Gitee/GitHub/镜像网络可用性；按硬件给出推荐安装目录、方案（full 音频+画面 / audio 仅音频）与预计占用。
+  - **15 阶段安装流程**（audio 为 14 阶段）：preflight 环境体检与修复 → 准备一键安装包（优先本地 `VoiceTrace-OneClick-Setup.zip`，回退 Gitee/GitHub 下载）→ 解压源码与 SOFIA/MediaPipe 小模型 → 写入启动器与客户端 → 安装/复用 Python 3.12 → 创建 `.venv` → 安装依赖并真实 `import` 自检（失败自动重跑一次；检测 CUDA 是否可用，不可用仅警告并说明 CPU 较慢）→ 校验 FFmpeg → 按 core/extra/music/[vision]/sofia/mediapipe 分组下载模型并逐组 `--check` → 最终全量自检（核心文件清单、Python/FFmpeg、依赖导入、全部所选模型、VC++ 复核）→ 写 `data\install_info.txt`、建桌面/开始菜单快捷方式、清理临时文件 → 自动启动。临时目录与 pip 缓存指向安装盘 `data\.tmp` / `data\.pip-cache`，避免占满系统盘。
+  - 支持 CLI：`--detect --report <file>`（仅硬件体检并输出报告）、`--install`、`--auto-install`、`--auto-exit`、`--no-shortcut`、`--no-launch`、`--no-browser`、`--install-dir=<path>`、`--profile=auto|full|audio`、`--source=<path|url>`、`--max-phase=<id>`、`--report`、`--log-file`；退出码 0 成功、2 用户取消、3 失败。
+- **安装 / 启动 / 运行全链路通知**：
+  - 安装向导：新增托盘图标与气泡+提示音，安装完成通知「声鉴 VoiceTrace 安装完成」，失败通知「声鉴 VoiceTrace 安装失败」并附原因；`--auto-exit` 延迟至 2400 ms 以便看到气泡；所有退出路径释放托盘。
+  - 启动器：引擎首次就绪弹「声鉴 VoiceTrace 已就绪」；启动失败弹「声鉴 VoiceTrace 启动异常」；后台服务健康检查连续 2 次失败弹「声鉴 VoiceTrace 服务已断开」；托盘点击/双击唤回窗口或打开检测台。
+  - Web 前端（`static/app.js`、`static/index.html`、`static/styles.css`）：新增顶栏**通知中心铃铛**（未读红点、面板、全部已读、清空、本地持久化最多 40 条、同类 12 秒去重）、toast + WebAudio 提示音 + 后台标签页闪烁、首次提交任务时请求一次浏览器系统通知授权；覆盖文件/视频/样例鉴定完成、同曲鉴定完成、真假切换双版本复检完成（含部分版本失败/轮询异常）、实时麦克风报告完成、提交失败、运行失败、语音/麦克风异常。新增 **服务断开横幅**：本地 `/api/health` 连续 2 次失败（约 10 秒）显示「本地检测服务已断开」并推送通知+提示音，恢复后自动隐藏并推送恢复通知；远程算力节点 `/api/health` 连续失败同样提示。
+- **CI 与打包**：`.github/workflows/release.yml` 新增 Windows 构建 `VoiceTrace-Setup.exe` 步骤并生成 `.sha256` 随 Release 上传；`scripts/build_oneclick_package.py` 自动纳入新增 `.cs` 源文件。
+
+### 边界与验证
+
+- 不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定；仅新增安装、运行与通知能力。
+- 本机实测：`VoiceTrace-Setup.exe --detect --report` 输出 CPU/GPU/磁盘与推荐 `D:\VoiceTrace` / full / 22GB / Python 3.12 复用；在全新目录 `D:\VoiceTrace_Test135b` 执行 `--auto-install --max-phase venv --source dist\VoiceTrace-OneClick-Setup.zip` 退出码 0，preflight 显示 Windows 11 64 位 / PowerShell 5.1 / VC++ 正常 / 目录可写 / 网络源均通过，download/extract/copy/python/venv 全部完成；启动器在便携版目录 `--no-browser --port=8771` 2 秒内 `/api/health` ready，正常关闭窗口后端口释放（`service_still_up_after_close=False`）；Web 通知中心完成通知/未读计数/服务断开约 10 秒横幅/重启恢复横幅隐藏均通过浏览器实测，`node --check static/app.js` 通过。
+- 完整安装流程（deps/ffmpeg/全部模型下载/finish）需按真实网络环境首次完整安装时最终确认；VC++ 自动安装需要管理员权限或用户确认；无 NVIDIA 显卡时安装器仍可完成但会提示 CPU 极慢，不建议普通用户选择；安装器不提供自动卸载程序，卸载请删除所选安装目录与桌面快捷方式。
+
 ## [1.34.0] — 2026-12-28
 
 ### 新增

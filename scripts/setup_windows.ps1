@@ -1,10 +1,13 @@
-param(
+﻿param(
     [switch]$SkipDeps,
     [switch]$SkipModels,
     [switch]$CheckOnly,
     [switch]$CreateShortcut,
     [switch]$ForceDeps,
     [switch]$SkipLauncher,
+    [ValidateSet('all', 'python', 'venv', 'deps', 'ffmpeg', 'models', 'shortcut')]
+    [string]$Phase = 'all',
+    [string[]]$ModelGroups = @(),
     [string]$PipIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple",
     [string]$FfmpegZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
     [string]$LauncherName = "启动声鉴.bat"
@@ -22,9 +25,20 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 $venvPy = Join-Path $root '.venv\Scripts\python.exe'
 $ok = $true
+# 供图形化客户端安装器逐阶段调用：stdout 强制 UTF-8，避免中文日志乱码
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+try { $OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+
+$doAll = ($Phase -eq 'all')
+$doPython = $doAll -or ($Phase -eq 'python')
+$doVenv = $doAll -or ($Phase -eq 'venv')
+$doDeps = $doAll -or ($Phase -eq 'deps')
+$doFfmpeg = $doAll -or ($Phase -eq 'ffmpeg')
+$doModels = $doAll -or ($Phase -eq 'models')
+$doShortcut = $doAll -or ($Phase -eq 'shortcut')
 
 $configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.34.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.35.0' }
 
 function Write-Step([string]$msg) { Write-Host "`n[声鉴] $msg" -ForegroundColor Cyan }
 function Write-Warn([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Yellow }
@@ -140,6 +154,33 @@ function Build-VoiceTraceLauncher {
     }
 }
 
+function New-DesktopShortcut {
+    try {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        $lnk = Join-Path $desktop '声鉴 VoiceTrace.lnk'
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut($lnk)
+        $launcherExe = Join-Path $root '声鉴VoiceTrace.exe'
+        if (Test-Path -LiteralPath $launcherExe) {
+            $sc.TargetPath = $launcherExe
+        } else {
+            $sc.TargetPath = Join-Path $root $LauncherName
+        }
+        $sc.WorkingDirectory = $root
+        $iconPath = Join-Path $root 'static\assets\favicon.ico'
+        if (Test-Path -LiteralPath $iconPath) { $sc.IconLocation = $iconPath }
+        else { $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,138" }
+        $sc.Description = '声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证'
+        $sc.Save()
+        Write-Ok "已创建桌面快捷方式：声鉴 VoiceTrace"
+        return $true
+    } catch {
+        Write-Warn "创建桌面快捷方式失败（不影响使用）：$($_.Exception.Message)"
+        return $false
+    }
+}
+
+if ($doPython) {
 Write-Step "检查 Python 3.12"
 $bootKind = Get-Python312Kind
 if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy) -and -not $bootKind) {
@@ -190,20 +231,31 @@ if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy) -and -not $bootKi
     }
     if ($bootKind) { Write-Ok "Python 3.12 已安装" }
 }
+}  # end doPython
 
-if ($CheckOnly -and -not (Test-Path -LiteralPath $venvPy) -and -not $bootKind) {
-    Write-Host "[声鉴] 未找到 Python 3.12。双击「一键安装并启动.bat」可自动安装。" -ForegroundColor Red
-    exit 1
+if ($CheckOnly) {
+    if (-not $doPython) { $bootKind = Get-Python312Kind }
+    if (-not (Test-Path -LiteralPath $venvPy) -and -not $bootKind) {
+        Write-Host "[声鉴] 未找到 Python 3.12。双击「一键安装并启动.bat」可自动安装。" -ForegroundColor Red
+        exit 1
+    }
 }
 
-if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy)) {
-    Write-Step "创建虚拟环境 .venv"
-    if ($bootKind -eq 'py') { & py -3.12 -m venv .venv }
-    elseif ($bootKind -eq 'python') { & python -m venv .venv }
-    else { $bootExe = $bootKind.Substring(5); & $bootExe -m venv .venv }
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPy)) { throw "创建 .venv 失败" }
+if ($doVenv) {
+    if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy)) {
+        $bootKind = Get-Python312Kind
+        if (-not $bootKind) { throw "未找到 Python 3.12，无法创建 .venv。请先完成 python 阶段。" }
+        Write-Step "创建虚拟环境 .venv"
+        if ($bootKind -eq 'py') { & py -3.12 -m venv .venv }
+        elseif ($bootKind -eq 'python') { & python -m venv .venv }
+        else { $bootExe = $bootKind.Substring(5); & $bootExe -m venv .venv }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPy)) { throw "创建 .venv 失败" }
+    } elseif (Test-Path -LiteralPath $venvPy) {
+        Write-Host "[声鉴] 虚拟环境 .venv 已就绪" -ForegroundColor Green
+    }
 }
 
+if ($doDeps) {
 $depProbe = "import torch, fastapi, uvicorn, transformers, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg"
 $depsReady = $false
 if (Test-Path -LiteralPath $venvPy) {
@@ -216,6 +268,7 @@ if ($CheckOnly -and -not $depsReady) {
     $ok = $false
 }
 
+if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy)) { throw "缺少 .venv，无法安装依赖（请先完成 venv 阶段）" }
 if (-not $SkipDeps -and -not $CheckOnly -and (-not $depsReady -or $ForceDeps)) {
     if (-not (Test-Path -LiteralPath $venvPy)) { throw "缺少 .venv，无法安装依赖" }
     $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
@@ -235,7 +288,9 @@ if (-not $SkipDeps -and -not $CheckOnly -and (-not $depsReady -or $ForceDeps)) {
 } elseif ($depsReady -and -not $CheckOnly) {
     Write-Host "[声鉴] Python 依赖已就绪，跳过重复安装" -ForegroundColor Green
 }
+}  # end doDeps
 
+if ($doFfmpeg) {
 Write-Step "检查 FFmpeg"
 $ffmpegExe = Join-Path $root 'tools\ffmpeg\bin\ffmpeg.exe'
 $ffmpegReady = (Test-Path -LiteralPath $ffmpegExe)
@@ -286,70 +341,64 @@ if ($ffmpegReady) {
 } else {
     throw "FFmpeg 安装失败；请手动下载 ffmpeg.exe 放到 tools\ffmpeg\bin\ffmpeg.exe，或安装到系统 PATH"
 }
+}  # end doFfmpeg
 
-if (-not $SkipModels) {
-    if (-not (Test-Path -LiteralPath $venvPy)) { throw "缺少 .venv，无法下载模型" }
-    Write-Step ($(if ($CheckOnly) { "检查模型文件" } else { "下载模型文件（约 6 GB，自动探测镜像 + 分块断点续传）" }))
+if ($doModels -and -not $SkipModels) {
+    if (-not (Test-Path -LiteralPath $venvPy)) { throw "缺少 .venv，无法下载模型（请先完成 venv / deps 阶段）" }
+    $modelArgs = @()
+    if ($ModelGroups -and $ModelGroups.Count -gt 0) { $modelArgs = @($ModelGroups) }
+    $groupLabel = if ($modelArgs.Count -gt 0) { ($modelArgs -join ",") } else { "全部" }
+    Write-Step ($(if ($CheckOnly) { "检查模型文件（$groupLabel）" } else { "下载模型文件（$groupLabel；自动探测镜像 + 分块断点续传）" }))
     if ($CheckOnly) {
-        & $venvPy -u scripts\setup_models.py --check
+        & $venvPy -u scripts\setup_models.py @modelArgs --check
         if ($LASTEXITCODE -ne 0) { $ok = $false }
     } else {
-        & $venvPy -u scripts\setup_models.py
+        & $venvPy -u scripts\setup_models.py @modelArgs
         if ($LASTEXITCODE -ne 0) {
             Write-Warn "模型下载尚有失败项，正在做本地核对并准备重试..."
-            & $venvPy -u scripts\setup_models.py --check
+            & $venvPy -u scripts\setup_models.py @modelArgs --check
             if ($LASTEXITCODE -ne 0) { $ok = $false }
             else { $ok = $true }
         }
     }
 }
 
-Write-Step "检查 GPU"
-if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    $gpuLine = & nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null
-    $gpuLine | ForEach-Object { Write-Host "[声鉴] $_" }
-    $memTxt = (& nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
-    $memMiB = 0
-    if ($memTxt -and [int]::TryParse(($memTxt -replace '[^0-9]', ''), [ref]$memMiB)) {
-        if ($memMiB -lt 11000) {
-            Write-Warn "显存约 $([math]::Round($memMiB / 1024, 1)) GB：可跑音频检测；视频全功能建议 12 GB 显存以上（推荐 16 GB），小显存可能显存不足"
+if ($doAll) {
+    Write-Step "检查 GPU"
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+        $gpuLine = & nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null
+        $gpuLine | ForEach-Object { Write-Host "[声鉴] $_" }
+        $memTxt = (& nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+        $memMiB = 0
+        if ($memTxt -and [int]::TryParse(($memTxt -replace '[^0-9]', ''), [ref]$memMiB)) {
+            if ($memMiB -lt 11000) {
+                Write-Warn "显存约 $([math]::Round($memMiB / 1024, 1)) GB：可跑音频检测；视频全功能建议 12 GB 显存以上（推荐 16 GB），小显存可能显存不足"
+            }
         }
+    } else {
+        Write-Warn "未检测到 nvidia-smi：本机版需要 NVIDIA 显卡（仅音频 8 GB 显存起；视频全功能 12 GB 起、推荐 16 GB）；CPU 环境可运行但会极慢"
     }
-} else {
-    Write-Warn "未检测到 nvidia-smi：本机版需要 NVIDIA 显卡（仅音频 8 GB 显存起；视频全功能 12 GB 起、推荐 16 GB）；CPU 环境可运行但会极慢"
 }
 
-if (-not $CheckOnly) {
+if ($doAll -and -not $CheckOnly) {
     Write-Step "生成桌面启动器"
     $hasExe = Build-VoiceTraceLauncher
     if ($CreateShortcut) {
-        try {
-            $desktop = [Environment]::GetFolderPath('Desktop')
-            $lnk = Join-Path $desktop '声鉴 VoiceTrace.lnk'
-            $ws = New-Object -ComObject WScript.Shell
-            $sc = $ws.CreateShortcut($lnk)
-            if ($hasExe -and (Test-Path -LiteralPath (Join-Path $root '声鉴VoiceTrace.exe'))) {
-                $sc.TargetPath = Join-Path $root '声鉴VoiceTrace.exe'
-            } else {
-                $sc.TargetPath = Join-Path $root $LauncherName
-            }
-            $sc.WorkingDirectory = $root
-            $iconPath = Join-Path $root 'static\assets\favicon.ico'
-            if (Test-Path -LiteralPath $iconPath) { $sc.IconLocation = $iconPath }
-            else { $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,138" }
-            $sc.Description = '声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证'
-            $sc.Save()
-            Write-Ok "已创建桌面快捷方式：声鉴 VoiceTrace"
-        } catch {
-            Write-Warn "创建桌面快捷方式失败（不影响使用）：$($_.Exception.Message)"
-        }
+        $null = New-DesktopShortcut
     }
+} elseif ($Phase -eq 'shortcut' -and $CreateShortcut) {
+    Write-Step "创建桌面快捷方式"
+    $null = New-DesktopShortcut
 }
 
 Write-Host ""
 if ($CheckOnly) {
     if ($ok) { Write-Host "[声鉴] 环境检查通过，可以运行 $LauncherName（或 声鉴VoiceTrace.exe）" -ForegroundColor Green; exit 0 }
     Write-Host "[声鉴] 环境检查发现缺失项，请按上面提示补齐" -ForegroundColor Red; exit 1
+}
+if (-not $doAll) {
+    if ($ok) { Write-Host "[声鉴] 阶段 [$Phase] 完成" -ForegroundColor Green; exit 0 }
+    Write-Host "[声鉴] 阶段 [$Phase] 未完成，请查看上方日志" -ForegroundColor Red; exit 1
 }
 if ($ok) {
     Write-Host "[声鉴] 安装完成。双击桌面「声鉴 VoiceTrace」或目录里的 声鉴VoiceTrace.exe 即可使用。" -ForegroundColor Green

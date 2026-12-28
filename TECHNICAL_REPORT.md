@@ -1,4 +1,4 @@
-**版本**：1.34.0（2026-12-28；v1.34.0 新增「录音后鉴定 + 跳线/虚拟麦克风通道 + 检测更新/自动更新」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增录音弹窗、设备枚举与虚拟通道识别、保真原声模式、16-bit PCM WAV 编码、自动载入检测台；新增 `core/updater.py` 与 `/api/update/*` 接口、更新 UI、便携版/在线安装版自动覆盖更新与重启助手；新增 `tests/test_updater.py` 11 项，详见 §5.37。v1.33.0 真假切换分段与双版本独立复检见 §5.36；v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
+**版本**：1.35.0（2026-12-28；v1.35.0 新增「轻量单文件安装器/启动器 + 全链路环境体检自补齐 + 完成/异常/服务断开通知」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `VoiceTrace-Setup.exe` 安装向导与启动器（`setup_client.cs` / `setup_doctor.cs` / `setup_client_ui.cs` / `client_launcher.cs`）、15 阶段可校验安装引擎、环境自检与 VC++/Python/依赖/FFmpeg/模型自动补齐、托盘通知、Web 通知中心与服务断开横幅，详见 §5.38。v1.34.0 录音后鉴定、虚拟麦克风通道与检测更新/自动更新见 §5.37；v1.33.0 真假切换分段与双版本独立复检见 §5.36；v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1638,6 +1638,29 @@ v1.32.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 - **启动器与打包**：`scripts/portable_launcher.cs` 新增 `ReadDisplayVersion()` 按 `VERSION → portable.json → core/config.py` 顺序读取版本并显示；`OnFormClosing` 在停止自有 engine 后再次 `StopExistingEngine()` 清除自动重启后的残留引擎；`build_portable.ps1` 与 `build_oneclick_package.py` 复制 `VERSION`。
 - **测试与验收**：`tests/test_updater.py` 11 项通过（版本比较、发行版与哈希解析、安装模式、设置权限、安全解压与符号链接拒绝、白名单覆盖/保护目录、失败回滚、`apply_update` 哈希不匹配拒绝与成功安装、重启助手参数/标志）；浏览器注入模拟 440 Hz 音源与 USB 电容麦/立体声混音/VB-CABLE 三设备，验证设备标注与提示、计时/电平、录制 10.2 s / 960 KB 可播放 WAV、自动载入检测台、切换内容类型并提交 `/api/jobs` 得到结果；模拟新版本状态验证弹窗/提示条/进度遮罩/失败遮罩；`POST /api/update/apply` 在 git 源码目录返回 400；真实启动模拟端口 uvicorn 并调用重启助手，验证旧进程被结束、新进程响应新版本。
 - **边界**：更新只覆盖程序文件，不动模型、数据、运行环境与 `portable.json`；跨依赖大版本升级可能仍需按发行说明运行安装/引导脚本；完整在线升级链路需在正式发布后首次真实升级最终确认；录音后鉴定支持远程算力，实时 `/ws/mic` 仍仅本机；虚拟通道名称依赖声卡驱动与 Windows 声音设置；WAV 固定单声道 16-bit（48 kHz 回退默认）。
+
+### 5.38 v1.35 轻量单文件安装器、环境体检自补齐与通知体系（不涉及检测算法）
+
+#### 5.38.1 安装器 / 启动器（`scripts/setup_client.cs`、`setup_client_ui.cs`、`client_launcher.cs`、`build_setup_client.ps1`）
+
+- **形态与入口**：约 250 KB C# WinForms 单文件 `VoiceTrace-Setup.exe`（.NET Framework 4.x，`/target:winexe /platform:anycpu /optimize+`）。未安装时显示安装向导；在已安装目录（存在 `VERSION` 且存在 `声鉴VoiceTrace.exe` 或 `app.py`）运行即进入启动器窗口。启动器负责启动本机 Python/uvicorn 引擎、轮询 `/api/health`、打开浏览器、显示日志与提供「打开检测台 / 停止并退出」，关闭窗口时调用 `StopExistingEngine()` 清理监听端口上的残留引擎。
+- **硬件/环境体检（`setup_doctor.cs` `EnvironmentReport` / `EnvironmentDoctor`）**：采集 Windows 版本与位数、PowerShell 版本、.NET、VC++ 2015–2022 x64 运行库文件（`GetVcRuntimeFilesOk`，缺失时由安装引擎多源下载 vc_redist.x64.exe 静默安装 `/install /quiet /norestart`）、CPU 名称/核数/内存、NVIDIA 显卡与显存（`System.Management` 查询 Win32_VideoController，nvidia-smi 辅助）、各盘可用空间、Python 3.12（`py -3.12` / `python` / 常见安装路径）、8765 端口占用、Gitee/GitHub/镜像可达性。依据显存/磁盘/内存给出推荐安装目录与方案：**full（完整本地版：音频 + 画面，约 22 GB 起，建议 ≥12 GB 显存）** 或 **audio（仅音频轻量版，约 14 GB 起，≥8 GB 显存；更低显存仍可选 full 但提示 CPU/降显存较慢）**。输出中文报告。
+- **15 阶段安装状态机**（audio 跳过 vision，共 14 阶段）：`preflight`（体检并修复；致命项终止）→ `download`（准备 `VoiceTrace-OneClick-Setup.zip`：优先本地、用户指定 `--source`，回退 Gitee/GitHub 下载并校验）→ `extract`（解压源码与 SOFIA/MediaPipe 小模型到安装目录）→ `copy`（写入客户端启动器与文件）→ `python`（复用/安装 Python 3.12，`FindPython312Exe` 复核）→ `venv`（创建 `.venv`，`VerifyVenvPython` 实测 `--version` 与 pip）→ `deps`（多 PyPI 镜像安装 requirements，安装后 `VerifyVenvImports` 真实 import 核心依赖并探测 CUDA；失败自动重跑一次，仅 CUDA 不可用则警告并提示 CPU 很慢）→ `ffmpeg`（复用依赖自带 FFmpeg 或下载，`VerifyFfmpeg -version` 复核）→ `model_core`（AASIST4 / Spectra 约 3.8 GB）→ `model_extra`（AST-ASVspoof5 / AST-AudioSet / WavLM 约 1.0 GB）→ `model_music`（AST-Music-60s 约 0.35 GB）→ [`model_vision`（Smaug / CommunityForensics 约 1.0 GB，仅 full）] → `model_small`（SOFIA / MediaPipe 等）→ `finish`（核心文件清单、Python/FFmpeg、依赖导入与 CUDA、一次性校验全部所选模型组 `scripts\setup_models.py <groups> --check`、写 `data\install_info.txt`、创建桌面与开始菜单快捷方式、清理 `data\.tmp`、VC++ 复核并记录警告）→ `launch`。每个模型组下载后单独 `VerifyModels` 调 `setup_models.py <group> --check`，缺失明确报错。
+- **隔离与健壮性**：子进程 `TEMP/TMP` 指向 `<安装盘>\data\.tmp`、`PIP_CACHE_DIR` 指向 `data\.pip-cache`，避免占满 C 盘；`RunChildProcess` 捕获输出、支持超时/取消并写日志；安装报告记录每阶段耗时/结果；`--max-phase` 可在指定阶段后停止（测试用）；退出码 0 成功 / 2 取消 / 3 失败；`--auto-exit` 用于自动化测试（完成或失败后 2400 ms 退出以展示托盘气泡）。
+- **CLI**：`--detect --report <file>`、`--install`、`--auto-install`、`--auto-exit`、`--no-shortcut`、`--no-launch`、`--no-browser`、`--install-dir=<path>`、`--profile=auto|full|audio`、`--source=<path|url>`、`--max-phase=<id>`、`--report <file>`、`--log-file <file>`。
+
+#### 5.38.2 通知体系
+
+1. **安装向导**：托盘 `NotifyIcon` + `System.Media.SystemSounds`；安装成功弹「声鉴 VoiceTrace 安装完成」气泡+提示音，失败弹「声鉴 VoiceTrace 安装失败」气泡+提示音并保留原因与日志；所有退出路径 `Dispose` 托盘。
+2. **启动器**：引擎首次就绪弹「声鉴 VoiceTrace 已就绪」；`OnFailed` 弹「声鉴 VoiceTrace 启动异常」；`WatchHealth` 连续 2 次失败判定服务停止弹「声鉴 VoiceTrace 服务已断开」；点击托盘/气泡唤回窗口或打开检测台。
+3. **Web 前端（`static/app.js` / `index.html` / `styles.css`）**：`pushNotification()` 统一入口（12 秒同类去重、最多 40 条、`localStorage` key `vt_notify_center_v135` 持久化、未读标记、全部已读、清空）；顶栏 `#notifyBell` + `#notifyBadge` + `#notifyPanel`；触发 toast、WebAudio 提示音（`playNotifySound`，可受浏览器自动播放策略限制）、后台标签页标题闪烁；首次用户手势/提交任务时 `maybeRequestNotifyPermission()` 只请求一次浏览器系统 `Notification`，授权后在页面后台显示系统通知；`#serviceBanner` 为顶部服务断开横幅，提供「重新连接」按钮。
+4. **事件覆盖**：`startFileAnalysis` 预请求通知权限与上传失败「提交鉴定失败」；`finishJob` 完成「鉴定完成：<判决 · AI 概率>」（含文件名、headline、结果链接）；`failJob` 「鉴定失败」；`startSameSong` 完成/失败/轮询异常；`scheduleSegReviewPoll` 结束（非 busy）区分双版本复检完成 / 部分失败 / 轮询异常；`bindSegmentReviewSection` 启动失败；`startMic` 与 `handleMicMessage` 的 `mic_result` / `mic_error` 完成与异常。
+5. **服务健康与断开**：`refreshHealth` 返回布尔；本地 `/api/health` 连续 2 次失败（约 10 秒）`noteLocalDisconnected()` 显示「本地检测服务已断开」并推送通知（同次断开只推一次），恢复时隐藏横幅并推送「本地检测服务已恢复连接」；远程 `/api/health` 连续 2 次失败同样显示远程节点不可用横幅并通知，恢复后同理；`noteRemoteHealth()` / `noteLocalDisconnected()` 维护 `serviceState`。
+
+#### 5.38.3 验证记录与边界
+
+- **实测通过**：`VoiceTrace-Setup.exe --detect --report` 报告 `version=1.35.0`、Windows 11 25H2 Build 26200.7309 64 位、PowerShell 5.1.26100、VC++ 正常、CPU/GPU/磁盘与推荐 `D:\VoiceTrace` / `full` / 22GB / Python 3.12 复用；全新目录 `D:\VoiceTrace_Test135b` 运行 `--auto-install --max-phase venv --source dist\VoiceTrace-OneClick-Setup.zip` 退出码 0，preflight/download/extract/copy/python/venv 全部 done，日志显示网络源均 ✓、提示 8765 被占用；安装向导窗口标题「声鉴 VoiceTrace 安装客户端 v1.35.0」可正常关闭；启动器在便携版目录 `--no-browser --port=8771` 2 秒内就绪，正常关窗后 `service_still_up_after_close=False`；浏览器实测通知中心面板可见（DOM 层级与 `elementFromPoint` 命中）、完成样例鉴定后未读红点=1 且列表出现「鉴定完成：高度疑似 AI 合成 · AI 概率 99.3%…」、停止 8765 服务约 10 秒后出现「本地检测服务已断开」横幅且未读=2、重启服务后横幅隐藏并出现恢复通知；`node --check static/app.js` 通过。
+- **边界**：不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定；完整安装（deps / FFmpeg / 全部模型 / finish）需按首次真实网络环境最终确认；VC++ 静默安装需要管理员权限；无 NVIDIA 显卡仍能安装但只建议 CPU（极慢）；不提供自动卸载程序；通知依赖系统托盘与浏览器权限，提示音在首次交互前可能被浏览器拦截；服务断开检测为约 10 秒轮询，不是即时断线探测。
 
 ---
 

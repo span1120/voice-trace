@@ -92,3 +92,27 @@ jobs:
               --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
               --notes-file RELEASE_NOTES.md
           fi
+
+  windows-installer:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译轻量单文件安装器 VoiceTrace-Setup.exe（v1.35+）
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_setup_client.ps1 -SkipDetect
+
+      - name: 上传安装器到 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (Test-Path dist\VoiceTrace-Setup.exe) {
+            gh release upload $tag dist\VoiceTrace-Setup.exe dist\VoiceTrace-Setup.exe.sha256 --clobber
+          } else {
+            throw "VoiceTrace-Setup.exe not found"
+          }

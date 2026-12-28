@@ -186,6 +186,345 @@ function toast(msg, type = '') {
 }
 
 /* ==========================================================================
+   v1.35 统一通知中心：任务完成 / 鉴定异常 / 本地服务或远程算力断开 → 通知用户
+   本页提醒（toast + 铃铛红点 + 提示音 + 标题闪烁）+ 浏览器系统通知（需授权）
+   ========================================================================== */
+const NOTIFY_STORAGE_KEY = 'vt_notify_center_v135';
+const NOTIFY_MAX_ITEMS = 40;
+const notifyState = {
+  items: [],
+  unread: 0,
+  sound: true,
+  permAsked: false,
+  baseTitle: document.title || '声鉴 VoiceTrace · AI 假唱与合成语音取证台',
+  titleTimer: null,
+  audioCtx: null,
+  initialized: false,
+};
+const serviceState = { fails: 0, remoteFails: 0, down: false, scope: '' };
+
+function notifyPermissionState() {
+  try { return ('Notification' in window) ? Notification.permission : 'unsupported'; } catch (e) { return 'unsupported'; }
+}
+function loadNotifyState() {
+  try {
+    const raw = localStorage.getItem(NOTIFY_STORAGE_KEY);
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data.items)) {
+        notifyState.items = data.items.filter((it) => it && it.title).slice(0, NOTIFY_MAX_ITEMS).map((it) => ({
+          id: String(it.id || ('n' + it.ts + Math.random())),
+          kind: ['done', 'error', 'service', 'info'].includes(it.kind) ? it.kind : 'info',
+          title: String(it.title || '').slice(0, 120),
+          body: String(it.body || '').slice(0, 500),
+          url: typeof it.url === 'string' && it.url.startsWith('#/') ? it.url : '',
+          ts: Number(it.ts) || Date.now(),
+          read: !!it.read,
+        }));
+      }
+      if (typeof data.sound === 'boolean') notifyState.sound = data.sound;
+    }
+  } catch (e) {}
+  syncNotifyUnread();
+}
+function saveNotifyState() {
+  try {
+    localStorage.setItem(NOTIFY_STORAGE_KEY, JSON.stringify({ items: notifyState.items.slice(0, 25), sound: notifyState.sound }));
+  } catch (e) {}
+}
+function syncNotifyUnread() {
+  notifyState.unread = notifyState.items.filter((it) => !it.read).length;
+  const badge = $('#notifyBadge');
+  if (badge) {
+    badge.textContent = notifyState.unread > 9 ? '9+' : String(notifyState.unread);
+    badge.classList.toggle('hidden', notifyState.unread <= 0);
+  }
+  const bell = $('#notifyBell');
+  if (bell) {
+    bell.classList.toggle('has-unread', notifyState.unread > 0);
+    bell.title = notifyState.unread > 0 ? `通知中心（${notifyState.unread} 条未读）` : '通知中心：任务完成 / 异常 / 服务状态';
+  }
+}
+function notifyTimeText(ts) {
+  const d = new Date(ts), now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? `${hm}:${pad(d.getSeconds())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+function playNotifySound(kind) {
+  if (!notifyState.sound) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!notifyState.audioCtx) notifyState.audioCtx = new AC();
+    const ac = notifyState.audioCtx;
+    if (ac.state === 'suspended') { try { ac.resume().catch(() => {}); } catch (e) {} }
+    if (ac.state !== 'running') return;
+    const now = ac.currentTime + 0.02;
+    const tones = (kind === 'error' || kind === 'service')
+      ? [[740, 0, 0.16], [494, 0.19, 0.26]]
+      : kind === 'done'
+        ? [[784, 0, 0.13], [1046.5, 0.15, 0.24]]
+        : [[660, 0, 0.14]];
+    tones.forEach(([freq, off, dur]) => {
+      const osc = ac.createOscillator(), gain = ac.createGain();
+      osc.type = 'sine'; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, now + off);
+      gain.gain.exponentialRampToValueAtTime(0.075, now + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + off + dur);
+      osc.connect(gain); gain.connect(ac.destination);
+      osc.start(now + off); osc.stop(now + off + dur + 0.04);
+    });
+  } catch (e) {}
+}
+function updateNotifyPermUi() {
+  const btn = $('#notifyEnableBtn'), hint = $('#notifyPermHint');
+  if (!btn || !hint) return;
+  const perm = notifyPermissionState();
+  if (perm === 'granted') {
+    btn.classList.add('hidden');
+    hint.classList.remove('warn');
+    hint.textContent = '桌面通知已开启：切换到其他标签页或最小化窗口时，任务完成、异常和服务断开也会通过系统通知提醒你。';
+  } else if (perm === 'denied') {
+    btn.classList.add('hidden');
+    hint.classList.add('warn');
+    hint.textContent = '浏览器已阻止系统通知；仍会在本页显示右下角提示、提示音和标签页闪烁，也可在浏览器地址栏的网站权限中重新允许通知。';
+  } else if (perm === 'unsupported' || window.isSecureContext === false) {
+    btn.classList.add('hidden');
+    hint.classList.add('warn');
+    hint.textContent = '当前浏览器环境不支持系统通知；仍会在本页显示右下角提示、提示音和标签页闪烁。';
+  } else {
+    btn.classList.remove('hidden');
+    hint.classList.remove('warn');
+    hint.textContent = '后台通知未开启：开启后，切到其他标签页或最小化窗口时，任务完成、异常和服务断开也会弹出系统通知。';
+  }
+}
+function requestNotifyPermissionNow() {
+  const perm = notifyPermissionState();
+  if (perm !== 'default') { updateNotifyPermUi(); return; }
+  notifyState.permAsked = true;
+  try {
+    const p = Notification.requestPermission(() => { updateNotifyPermUi(); });
+    if (p && typeof p.then === 'function') p.then(() => { updateNotifyPermUi(); }).catch(() => {});
+  } catch (e) {}
+  updateNotifyPermUi();
+}
+function maybeRequestNotifyPermission() {
+  if (notifyPermissionState() === 'default' && !notifyState.permAsked) requestNotifyPermissionNow();
+  else updateNotifyPermUi();
+}
+function showBrowserNotification(item) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification(item.title, {
+      body: item.body,
+      tag: 'voicetrace-' + item.kind,
+      icon: '/static/assets/voicetrace-icon-192.png',
+      badge: '/static/assets/favicon-32.png',
+    });
+    n.onclick = () => {
+      try { window.focus(); n.close(); } catch (e) {}
+      openNotifyPanel(true);
+    };
+    setTimeout(() => { try { n.close(); } catch (e) {} }, 20000);
+  } catch (e) {}
+}
+function stopTitleFlash() {
+  if (notifyState.titleTimer) { clearInterval(notifyState.titleTimer); notifyState.titleTimer = null; }
+  if (notifyState.baseTitle) { try { document.title = notifyState.baseTitle; } catch (e) {} }
+}
+function startTitleFlash(title) {
+  if (notifyState.titleTimer) clearInterval(notifyState.titleTimer);
+  let on = false;
+  notifyState.titleTimer = setInterval(() => {
+    on = !on;
+    try { document.title = on ? `🔔 ${title} · 声鉴 VoiceTrace` : notifyState.baseTitle; } catch (e) {}
+  }, 1100);
+}
+function pushNotification(opts = {}) {
+  const kind = ['done', 'error', 'service', 'info'].includes(opts.kind) ? opts.kind : 'info';
+  const title = String(opts.title || '通知').slice(0, 120);
+  const body = String(opts.body || '').slice(0, 500);
+  const url = typeof opts.url === 'string' && opts.url.startsWith('#/') ? opts.url : '';
+  const now = Date.now();
+  // 同一事件在 12 秒内不重复记录/打扰（例如事件流与轮询同时报错）
+  const recent = notifyState.items.find((it) => it.title === title && it.body === body && now - it.ts < 12000);
+  if (recent) return recent;
+  const item = { id: 'n' + now + Math.random().toString(36).slice(2, 6), kind, title, body, url, ts: now, read: false };
+  notifyState.items.unshift(item);
+  if (notifyState.items.length > NOTIFY_MAX_ITEMS) notifyState.items.length = NOTIFY_MAX_ITEMS;
+  syncNotifyUnread();
+  saveNotifyState();
+  renderNotifyList();
+  if (opts.toast !== false) {
+    toast(body ? `${title} — ${body}` : title, (kind === 'error' || kind === 'service') ? 'err' : kind === 'done' ? 'ok' : '');
+  }
+  if (opts.sound !== false) playNotifySound(kind);
+  if (opts.browser !== false && document.hidden) showBrowserNotification(item);
+  if (opts.flashTitle !== false && document.hidden) startTitleFlash(title);
+  return item;
+}
+function renderNotifyList() {
+  const list = $('#notifyList');
+  if (!list) return;
+  if (!notifyState.items.length) {
+    list.innerHTML = '<div class="notify-empty">暂无通知。<br>鉴定或同曲比对完成、出现异常、本地检测服务或远程算力断开时，会在这里和页面右下角提醒你。</div>';
+    return;
+  }
+  list.innerHTML = notifyState.items.map((it) => {
+    const ico = it.kind === 'done' ? 'check' : (it.kind === 'error' || it.kind === 'service') ? 'alert' : 'info';
+    return `<button type="button" class="notify-item kind-${it.kind}${it.read ? '' : ' unread'}" data-notify-id="${esc(it.id)}">
+      <span class="ni-ico">${icon(ico, 15)}</span>
+      <span class="ni-body"><span class="ni-top"><b>${esc(it.title)}</b><span class="ni-time">${esc(notifyTimeText(it.ts))}</span></span><span class="ni-text">${esc(it.body)}</span></span>
+      ${it.read ? '' : '<span class="ni-dot" aria-label="未读"></span>'}
+    </button>`;
+  }).join('');
+  list.querySelectorAll('.notify-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const it = notifyState.items.find((x) => x.id === btn.dataset.notifyId);
+      if (it) {
+        it.read = true;
+        if (it.url) { location.hash = it.url; openNotifyPanel(false); }
+        else if (it.kind === 'service' && serviceState.down) { refreshHealth(); }
+      }
+      syncNotifyUnread(); saveNotifyState(); renderNotifyList();
+    });
+  });
+}
+function openNotifyPanel(force) {
+  const p = $('#notifyPanel'), bell = $('#notifyBell');
+  if (!p) return;
+  const show = typeof force === 'boolean' ? force : p.classList.contains('hidden');
+  p.classList.toggle('hidden', !show);
+  if (bell) bell.setAttribute('aria-expanded', show ? 'true' : 'false');
+  if (show) { updateNotifyPermUi(); renderNotifyList(); }
+}
+function markAllNotifyRead() {
+  notifyState.items.forEach((it) => { it.read = true; });
+  syncNotifyUnread(); saveNotifyState(); renderNotifyList();
+}
+function clearNotifyItems() {
+  notifyState.items = [];
+  syncNotifyUnread(); saveNotifyState(); renderNotifyList();
+}
+function initNotifications() {
+  if (notifyState.initialized) return;
+  notifyState.initialized = true;
+  loadNotifyState();
+  updateNotifyPermUi();
+  renderNotifyList();
+  const bell = $('#notifyBell');
+  if (bell) bell.addEventListener('click', (e) => { e.stopPropagation(); openNotifyPanel(); });
+  const enable = $('#notifyEnableBtn');
+  if (enable) enable.addEventListener('click', (e) => { e.stopPropagation(); requestNotifyPermissionNow(); });
+  const mark = $('#notifyMarkRead');
+  if (mark) mark.addEventListener('click', (e) => { e.stopPropagation(); markAllNotifyRead(); });
+  const clear = $('#notifyClear');
+  if (clear) clear.addEventListener('click', (e) => { e.stopPropagation(); clearNotifyItems(); });
+  const retry = $('#serviceBannerRetry');
+  if (retry) retry.addEventListener('click', async () => {
+    const orig = retry.textContent;
+    retry.disabled = true; retry.textContent = '重连中…';
+    const ok = await refreshHealth();
+    if (!ok) {
+      const st = $('#serviceBannerText');
+      if (st) st.textContent = '立即重试失败，服务暂时仍不可用；页面会每 5 秒自动重连，恢复后会再次通知。';
+    }
+    retry.disabled = false; retry.textContent = orig;
+  });
+  document.addEventListener('click', (e) => {
+    const p = $('#notifyPanel'), b = $('#notifyBell');
+    if (!p || p.classList.contains('hidden')) return;
+    if (p.contains(e.target) || (b && b.contains(e.target))) return;
+    openNotifyPanel(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('#notifyPanel') && !$('#notifyPanel').classList.contains('hidden')) openNotifyPanel(false);
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) stopTitleFlash(); });
+}
+function showServiceBanner(scope, title, text) {
+  const el = $('#serviceBanner');
+  if (!el) return;
+  el.classList.remove('hidden');
+  el.classList.toggle('warn', scope !== 'local');
+  const t = $('#serviceBannerTitle'), s = $('#serviceBannerText');
+  if (t) t.textContent = title;
+  if (s) s.textContent = text;
+}
+function hideServiceBanner() {
+  const el = $('#serviceBanner');
+  if (el) el.classList.add('hidden');
+}
+function recoverServiceConnectivity(scope) {
+  serviceState.fails = 0;
+  if (scope === 'remote') serviceState.remoteFails = 0;
+  if (!serviceState.down) return;
+  const was = serviceState.scope || 'local';
+  serviceState.down = false; serviceState.scope = '';
+  hideServiceBanner();
+  pushNotification({
+    kind: 'done',
+    title: was === 'remote' ? '远程算力已恢复连接' : '本地检测服务已恢复连接',
+    body: was === 'remote'
+      ? '远程算力节点已重新可用，可以继续提交或查看鉴定任务。'
+      : '本地检测引擎已重新连接，可以继续使用。若刚才的鉴定或麦克风任务中断，请重新提交。',
+  });
+}
+function noteRemoteHealth(rem) {
+  serviceState.fails = 0;
+  const ok = !!(rem && rem.ok && rem.ready);
+  if (ok) {
+    serviceState.remoteFails = 0;
+    if (serviceState.down) {
+      const was = serviceState.scope || 'remote';
+      serviceState.down = false; serviceState.scope = '';
+      hideServiceBanner();
+      pushNotification({
+        kind: 'done',
+        title: was === 'remote' ? '远程算力已恢复连接' : '本地检测服务已恢复连接',
+        body: was === 'remote' ? '远程算力节点已重新可用，可以继续提交或查看鉴定任务。' : '本地检测服务已重新连接，可以继续使用。',
+      });
+    }
+    return;
+  }
+  serviceState.remoteFails += 1;
+  const msg = (rem && rem.error)
+    ? String(rem.error)
+    : (!rem || !rem.ok ? '无法连接远程算力节点 API。' : '节点在线，但检测模型尚未就绪，请稍候或检查节点端模型文件。');
+  if (serviceState.remoteFails < 2) return;
+  showServiceBanner('remote', (rem && !rem.ok) ? '远程算力节点未连接' : '远程算力节点暂不可用', msg + ' 页面会每 5 秒自动重试，恢复后会再次通知。');
+  if (!serviceState.down || serviceState.scope !== 'remote') {
+    const firstTime = !serviceState.down;
+    serviceState.down = true; serviceState.scope = 'remote';
+    if (firstTime) {
+      pushNotification({
+        kind: 'service',
+        title: '远程算力连接异常',
+        body: msg + ' 已提交的任务可能停滞；请检查远程算力节点，或在「算力设置」中切回本机算力。',
+        browser: true, sound: true, toast: true,
+      });
+    }
+  }
+}
+function noteLocalDisconnected() {
+  serviceState.remoteFails = 0;
+  serviceState.fails += 1;
+  if (serviceState.fails < 2) return;
+  showServiceBanner('local', '本地检测服务已断开', '无法连接本机检测引擎（127.0.0.1）。请确认「声鉴 VoiceTrace」启动窗口仍在运行；页面每 5 秒自动重连，恢复后会再次通知。');
+  if (!serviceState.down || serviceState.scope !== 'local') {
+    serviceState.down = true; serviceState.scope = 'local';
+    pushNotification({
+      kind: 'service',
+      title: '本地检测服务已断开',
+      body: '无法连接本机检测引擎（127.0.0.1）。请确认 声鉴VoiceTrace.exe 启动窗口仍在运行；正在鉴定、同曲比对或实时麦克风的任务可能已中断。',
+      browser: true, sound: true, toast: true,
+    });
+  }
+}
+
+/* ==========================================================================
    全局：健康检查 / 路由 / 导航
    ========================================================================== */
 function setActiveNav(key) {
@@ -221,8 +560,9 @@ async function refreshHealth() {
       pill.title = rem.ok
         ? `远程算力节点：${rem.node_name || '未命名'} · ${rem.gpu || '未知显卡'} · ${rem.api_url || ''} · 延迟 ${rem.latency_ms ?? '?'} ms`
         : `远程算力：${(h.compute && h.compute.api_url) || '未配置地址'} · ${rem.error || '连接失败'}`;
+      noteRemoteHealth(rem);
       if (!state.demosLoaded) loadDemos();
-      return;
+      return true;
     }
     const fr = h.models.files_ready || {};
     const loaded = h.models.loaded || [];
@@ -243,10 +583,16 @@ async function refreshHealth() {
       text.textContent = missing.length ? '模型文件缺失' : '引擎准备中';
     }
     pill.title = `设备：${h.gpu} · 显存 ${(h.vram?.allocated_mb || 0).toFixed(0)} / ${(h.vram?.total_mb || 0).toFixed(0)} MB`;
+    serviceState.fails = 0;
+    serviceState.remoteFails = 0;
+    if (serviceState.down) recoverServiceConnectivity('local');
     if (!state.demosLoaded) loadDemos();
+    return true;
   } catch (e) {
     const pill = $('#enginePill');
     if (pill) { pill.className = 'status-pill warn'; $('#engineText').textContent = '服务未连接'; }
+    noteLocalDisconnected();
+    return false;
   }
 }
 async function loadDemos() {
@@ -439,7 +785,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.34.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.35.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -562,7 +908,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.34.0')}</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.35.0')}</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
@@ -740,6 +1086,7 @@ function stopDemoAudio() {
 async function startFileAnalysis(file, mode) {
   if (!file) { toast('请先选择文件', 'err'); return; }
   if (file.size > maxUploadMb() * 1024 * 1024) { toast(`文件超过 ${maxUploadMb()} MB 上限`, 'err'); return; }
+  maybeRequestNotifyPermission();
   stopDemoAudio();
   cleanupResultCharts();
   state.result = null;
@@ -766,8 +1113,10 @@ async function startFileAnalysis(file, mode) {
     history.replaceState(null, '', `#/job/${job.id}`);
     if (parseHash().name === 'job' && parseHash().id === job.id) { renderProcessing(); } else { location.hash = `#/job/${job.id}`; }
   } catch (e) {
-    job.status = 'error'; job.error = e.message || String(e);
+    const msg = e.message || String(e);
+    job.status = 'error'; job.error = msg;
     renderProcessing();
+    pushNotification({ kind: 'error', title: '提交鉴定失败', body: `${file.name || '文件'}：${msg}` });
   }
 }
 const PROC_STAGES = [
@@ -1041,6 +1390,20 @@ function finishJob(job, result) {
   job.finished = true; job.status = 'done'; job.result = result;
   stopJobResources(job);
   state.result = result;
+  try {
+    const v = result?.verdict || {}, sc = result?.score || {};
+    const pct = sc.p_ai == null ? null : Number(sc.p_ai);
+    const label = v.label || '报告已生成';
+    const bodyParts = [job.filename || result?.filename || '文件'];
+    if (pct != null && Number.isFinite(pct)) bodyParts.push(`AI 概率 ${pct.toFixed(1)}%`);
+    if (v.headline) bodyParts.push(String(v.headline).slice(0, 90));
+    pushNotification({
+      kind: 'done',
+      title: `鉴定完成：${label}`,
+      body: bodyParts.join(' · ') + '。点击查看完整报告。',
+      url: `#/result/${result.job_id}`,
+    });
+  } catch (e) { console.warn('notify finishJob failed', e); }
   if (parseHash().name === 'result' && parseHash().id === result.job_id) {
     renderResult(result); window.scrollTo({ top: 0 });
   } else {
@@ -1048,9 +1411,13 @@ function finishJob(job, result) {
   }
 }
 function failJob(job, msg) {
+  const firstTime = !job.finished;
   job.finished = true; job.status = 'error'; job.error = msg;
   stopJobResources(job);
   renderProcErrorInApp(job);
+  if (firstTime) {
+    pushNotification({ kind: 'error', title: '鉴定失败', body: `${job.filename ? job.filename + '：' : ''}${msg || '分析过程出现异常'}` });
+  }
 }
 
 /* ==========================================================================
@@ -3471,6 +3838,7 @@ function bindSegmentReviewSection(r) {
   if (runBtn) runBtn.onclick = async () => {
     const force = runBtn.dataset.segForce === '1';
     if (force && !window.confirm('重新生成会覆盖两版独立鉴定并重新占用算力，确定继续？')) return;
+    maybeRequestNotifyPermission();
     const orig = runBtn.innerHTML;
     runBtn.disabled = true;
     runBtn.innerHTML = `${icon('layers', 15)} 正在启动…`;
@@ -3486,6 +3854,7 @@ function bindSegmentReviewSection(r) {
       scheduleSegReviewPoll(r, 1200);
     } catch (e) {
       toast(`启动双版本独立鉴定失败：${e.message || e}`, 'err');
+      pushNotification({ kind: 'error', title: '启动双版本复检失败', body: e.message || String(e) });
       runBtn.disabled = false; runBtn.innerHTML = orig;
     }
   };
@@ -3527,6 +3896,7 @@ function scheduleSegReviewPoll(r, delayMs) {
   const jobId = r.job_id;
   const routeToken = state.routeToken;
   let fails = 0;
+  let completionNotified = false;
   const tick = async () => {
     state.seg.timer = null;
     if (!state.result || state.result.job_id !== jobId || state.routeToken !== routeToken) return;
@@ -3540,7 +3910,31 @@ function scheduleSegReviewPoll(r, delayMs) {
       if (!sr) return;
       if (!state.result || state.result.job_id !== jobId || state.routeToken !== routeToken) return;
       applySegmentReviewUpdate(state.result, sr);
-      if (segReviewBusy(sr)) state.seg.timer = setTimeout(tick, 1500);
+      const busy = segReviewBusy(sr);
+      if (busy) {
+        state.seg.timer = setTimeout(tick, 1500);
+      } else if (!completionNotified) {
+        completionNotified = true;
+        const versions = Array.isArray(sr.versions) ? sr.versions : [];
+        const failed = versions.filter((v) => v && String(v.status || '') === 'error');
+        const okCount = versions.filter((v) => v && String(v.status || '') === 'done' && v.view).length;
+        if (String(sr.status || '') === 'error' || failed.length) {
+          const detail = failed.map((v) => `${v.label || v.kind || '版本'}：${v.error || '生成失败'}`).join('；').slice(0, 220) || '服务端未返回详细错误';
+          pushNotification({
+            kind: 'error',
+            title: '真假切换双版本复检异常',
+            body: `部分片段版本生成失败：${detail}。可回到结果页点击「重新生成」重试。`,
+            url: `#/result/${jobId}`,
+          });
+        } else {
+          pushNotification({
+            kind: 'done',
+            title: '真假切换双版本复检完成',
+            body: `真唱候选版与假唱候选版已完成独立鉴定（${okCount}/${versions.length || 2} 个版本就绪），点击查看两版结果并可在悬浮窗试听。`,
+            url: `#/result/${jobId}`,
+          });
+        }
+      }
     } catch (e) {
       fails += 1;
       if (fails <= 8 && state.result && state.result.job_id === jobId && state.routeToken === routeToken) {
@@ -5713,6 +6107,7 @@ function resampleTo16k(inp, inRate) {
 }
 async function startMic() {
   const m = state.mic; if (!m || m.active) return;
+  maybeRequestNotifyPermission();
   $('#micStartBtn').disabled = true; micSetStatus('正在加载模型并请求麦克风权限…');
   try { await fetch('/api/warmup', { method: 'POST' }); } catch (e) {}
   let stream;
@@ -5790,6 +6185,7 @@ function handleMicMessage(ev) {
   if (msg.type === 'mic_finalizing') { micSetStatus(msg.message || '正在生成完整取证报告…'); return; }
   if (msg.type === 'mic_error') {
     micSetStatus(msg.message || '实时检测出错', true);
+    pushNotification({ kind: 'error', title: '实时麦克风检测异常', body: msg.message || '实时检测过程中出现错误，请检查麦克风与本地服务状态后重试。' });
     if (m.finalizing) { $('#micStopBtn').disabled = true; $('#micAgainBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); m.finalizing = false; }
     return;
   }
@@ -5800,6 +6196,7 @@ function handleMicMessage(ev) {
     toast('完整取证报告已生成', 'ok');
     location.hash = `#/result/${msg.job_id}`;
     if (parseHash().name === 'result' && parseHash().id === msg.job_id) route();
+    pushNotification({ kind: 'done', title: '实时麦克风取证完成', body: '完整多维取证报告已生成，点击查看结果与证据链。', url: `#/result/${msg.job_id}` });
     return;
   }
 }
@@ -6248,6 +6645,7 @@ async function startSameSong() {
   const a = state.same.fileA, b = state.same.fileB;
   if (!a || !b) { toast('请先分别选择 A、B 两段录音/录屏', 'err'); return; }
   if (a.size > maxUploadMb() * 1024 * 1024 || b.size > maxUploadMb() * 1024 * 1024) { toast(`单个文件超过 ${maxUploadMb()} MB 上限`, 'err'); return; }
+  maybeRequestNotifyPermission();
   stopSamePoll();
   const job = {
     id: '', status: 'uploading', filename_a: a.name, filename_b: b.name,
@@ -6270,8 +6668,10 @@ async function startSameSong() {
     renderSameProcessing();
     startSamePoll(job.id);
   } catch (e) {
-    job.status = 'error'; job.error = e.message || String(e);
+    const errMsg = e.message || String(e);
+    job.status = 'error'; job.error = errMsg;
     renderSameProcessing();
+    pushNotification({ kind: 'error', title: '同曲鉴定提交失败', body: `${a.name || 'A'} vs ${b.name || 'B'}：${errMsg}` });
   }
 }
 let samePollTimer = null;
@@ -6292,8 +6692,19 @@ function startSamePoll(id) {
       state.same.job.status = data.status;
       state.same.job.events = data.events || state.same.job.events || [];
       if (data.error) state.same.job.error = data.error;
-      if (data.status === 'done' && data.result) { stopSamePoll(); state.same.job = null; location.replace(`#/same-result/${id}`); return; }
-      if (data.status === 'error') { stopSamePoll(); state.same.job.status = 'error'; state.same.job.error = data.error || '同曲鉴定失败'; renderSameProcessing(); return; }
+      if (data.status === 'done' && data.result) {
+        const fa = state.same.job?.filename_a || 'A', fb = state.same.job?.filename_b || 'B';
+        stopSamePoll(); state.same.job = null; location.replace(`#/same-result/${id}`);
+        pushNotification({ kind: 'done', title: '同曲鉴定完成', body: `${fa} vs ${fb} 已完成全部比对，点击查看逐窗一致度与差异报告。`, url: `#/same-result/${id}` });
+        return;
+      }
+      if (data.status === 'error') {
+        const errMsg = data.error || '同曲鉴定失败';
+        const fa = state.same.job?.filename_a || 'A', fb = state.same.job?.filename_b || 'B';
+        stopSamePoll(); state.same.job.status = 'error'; state.same.job.error = errMsg; renderSameProcessing();
+        pushNotification({ kind: 'error', title: '同曲鉴定失败', body: `${fa} vs ${fb}：${errMsg}` });
+        return;
+      }
       updateSameProcUI();
     } catch (e) { /* 网络短暂抖动：继续重试 */ }
     samePollTimer = setTimeout(tick, 1000);
@@ -7258,6 +7669,7 @@ function initGlobalChrome() {
 function startApp() {
   vtAttachPlaybackCoordinator();
   initGlobalChrome();
+  initNotifications();
   bindMicModal();
   bindRecorderModal();
   initUpdater();

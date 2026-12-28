@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
 <link rel="icon" type="image/x-icon" href="/static/assets/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/voicetrace-icon-180.png">
-<link rel="stylesheet" href="/static/styles.css?v=1.34.0">
+<link rel="stylesheet" href="/static/styles.css?v=1.35.0">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主内容</a>
@@ -38,6 +38,10 @@
       <span class="dot"></span><span id="engineText">引擎加载中</span>
     </div>
     <button class="btn btn-ghost update-chip hidden" id="updateChip" type="button" title="当前版本与软件更新">检查更新</button>
+    <button class="btn btn-ghost notify-bell" id="notifyBell" type="button" title="通知中心：任务完成 / 异常 / 服务状态" aria-label="通知中心">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+      <span class="notify-badge hidden" id="notifyBadge">0</span>
+    </button>
     <button class="btn btn-mic" id="topMicBtn" type="button">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
       实时麦克风
@@ -51,7 +55,28 @@
 
 <div class="public-notice hidden" id="publicNotice" role="status"></div>
 
-<!-- ===== 新版本提示条（v1.34） ===== -->
+<!-- ===== 服务连接状态横幅（v1.35） ===== -->
+<div class="service-banner hidden" id="serviceBanner" role="alert" aria-live="assertive">
+  <span class="sb-dot" aria-hidden="true"></span>
+  <div class="sb-text"><b id="serviceBannerTitle">本地检测服务已断开</b><span id="serviceBannerText">正在尝试重新连接…</span></div>
+  <button class="btn btn-ghost sb-retry" id="serviceBannerRetry" type="button">立即重试</button>
+</div>
+
+<!-- ===== 通知中心（v1.35） ===== -->
+<div class="notify-panel hidden" id="notifyPanel" role="dialog" aria-label="通知中心">
+  <div class="notify-head">
+    <b>通知中心</b>
+    <div class="notify-head-actions">
+      <button class="notify-mini" id="notifyEnableBtn" type="button">开启后台通知</button>
+      <button class="notify-mini" id="notifyMarkRead" type="button">全部已读</button>
+      <button class="notify-mini" id="notifyClear" type="button">清空</button>
+    </div>
+  </div>
+  <div class="notify-perm-hint" id="notifyPermHint"></div>
+  <div class="notify-list" id="notifyList"></div>
+</div>
+
+<!-- ===== 新版本提示条（v1.35） ===== -->
 <div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite"></div>
 
 <main id="app" class="app-shell" aria-live="polite"></main>
@@ -198,6 +223,6 @@
 
 <div class="toast-stack" id="toasts"></div>
 <audio id="demoAudio" preload="none"></audio>
-<script src="/static/app.js?v=1.34.0" defer></script>
+<script src="/static/app.js?v=1.35.0" defer></script>
 </body>
 </html>

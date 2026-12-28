@@ -1,0 +1,1751 @@
+// 声鉴 VoiceTrace 轻量 EXE 客户端安装器 / 启动器 —— 核心检测与安装引擎
+// 编译：scripts/build_setup_client.ps1（.NET Framework 4 WinForms，单文件轻量 exe，无额外运行库）
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Management;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace VoiceTraceSetup
+{
+    internal static class Program
+    {
+        internal const string AppVersion = "{{APP_VERSION}}";
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            try
+            {
+                // .NET Framework 4.x 默认可能未启用 TLS 1.2；3072 = Tls12
+                ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072;
+                ServicePointManager.Expect100Continue = false;
+            }
+            catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            SetupOptions opt = SetupOptions.Parse(args);
+            if (opt.DetectOnly)
+            {
+                HardwareInfo hw = HardwareDetector.Detect();
+                string report = hw.ToReport();
+                if (!String.IsNullOrEmpty(opt.ReportPath))
+                {
+                    try { File.WriteAllText(opt.ReportPath, report, new UTF8Encoding(false)); } catch { }
+                }
+                Console.WriteLine(report);
+                return 0;
+            }
+
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            if (!opt.ForceInstaller && IsInstalledLayout(exeDir))
+            {
+                return VoiceTraceClient.Program.Run(args);
+            }
+
+            SetupForm form = new SetupForm(opt, exeDir);
+            Application.Run(form);
+            return form.ExitCode;
+        }
+
+        internal static bool IsInstalledLayout(string dir)
+        {
+            try
+            {
+                return File.Exists(Path.Combine(dir, "app.py"))
+                    && File.Exists(Path.Combine(dir, "VERSION"))
+                    && Directory.Exists(Path.Combine(dir, "core"));
+            }
+            catch { return false; }
+        }
+    }
+
+    internal sealed class SetupOptions
+    {
+        public bool DetectOnly;
+        public bool AutoInstall;
+        public bool AutoExit;
+        public bool NoShortcut;
+        public bool NoLaunch;
+        public bool NoBrowser;
+        public bool ForceInstaller;
+        public string InstallDir = "";
+        public string Profile = "";
+        public string Source = "";
+        public string MaxPhase = "";
+        public string ReportPath = "";
+        public string LogFile = "";
+
+        public static SetupOptions Parse(string[] args)
+        {
+            SetupOptions o = new SetupOptions();
+            for (int i = 0; i < (args == null ? 0 : args.Length); i++)
+            {
+                string a = args[i] ?? "";
+                string key = a;
+                string val = null;
+                int eq = a.IndexOf('=');
+                if (eq > 0) { key = a.Substring(0, eq); val = a.Substring(eq + 1); }
+                switch (key.ToLowerInvariant())
+                {
+                    case "--detect": o.DetectOnly = true; break;
+                    case "--install": o.ForceInstaller = true; break;
+                    case "--auto-install": o.AutoInstall = true; o.ForceInstaller = true; break;
+                    case "--auto-exit": o.AutoExit = true; break;
+                    case "--no-shortcut": o.NoShortcut = true; break;
+                    case "--no-launch": o.NoLaunch = true; break;
+                    case "--no-browser": o.NoBrowser = true; break;
+                    case "--install-dir":
+                        o.InstallDir = val ?? Next(args, ref i); o.ForceInstaller = true; break;
+                    case "--profile":
+                        o.Profile = (val ?? Next(args, ref i)).Trim().ToLowerInvariant(); break;
+                    case "--source":
+                        o.Source = val ?? Next(args, ref i); break;
+                    case "--max-phase":
+                        o.MaxPhase = (val ?? Next(args, ref i)).Trim().ToLowerInvariant(); break;
+                    case "--report":
+                        o.ReportPath = val ?? Next(args, ref i); break;
+                    case "--log-file":
+                        o.LogFile = val ?? Next(args, ref i); break;
+                }
+            }
+            return o;
+        }
+
+        private static string Next(string[] args, ref int i)
+        {
+            if (args != null && i + 1 < args.Length) { i++; return args[i] ?? ""; }
+            return "";
+        }
+    }
+
+    internal sealed class DriveItem
+    {
+        public string Root = "";
+        public string Label = "";
+        public double FreeGb;
+        public double TotalGb;
+
+        public string ShortText()
+        {
+            return Root.TrimEnd('\\') + " 可用 " + FreeGb.ToString("0.0", CultureInfo.InvariantCulture) + " GB";
+        }
+    }
+
+    internal sealed class HardwareInfo
+    {
+        public string CpuName = "";
+        public int Cores;
+        public int Threads;
+        public double RamGb;
+        public string GpuName = "";
+        public int VramMb;
+        public bool HasNvidia;
+        public string GpuDriver = "";
+        public string GpuFallback = "";
+        public List<DriveItem> Drives = new List<DriveItem>();
+        public string ExistingDir = "";
+        public string ExistingVersion = "";
+        public bool Python312;
+        public string PythonDisplay = "";
+        public string RecommendedDir = "";
+        public string RecommendedProfile = "full";
+        public double RequiredFreeGb = 22;
+        public string Reason = "";
+
+        public DriveItem FindDrive(string path)
+        {
+            try
+            {
+                if (String.IsNullOrEmpty(path)) return null;
+                string root = Path.GetPathRoot(Path.GetFullPath(path));
+                if (String.IsNullOrEmpty(root)) return null;
+                if (root.Length == 2) root += "\\";
+                foreach (DriveItem d in Drives)
+                {
+                    if (String.Equals(d.Root, root, StringComparison.OrdinalIgnoreCase)) return d;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public string DrivesText()
+        {
+            List<string> parts = new List<string>();
+            foreach (DriveItem d in Drives)
+            {
+                if (d.Root.StartsWith("C:", StringComparison.OrdinalIgnoreCase)) continue;
+                parts.Add(d.ShortText());
+            }
+            if (parts.Count == 0)
+            {
+                foreach (DriveItem d in Drives) parts.Add(d.ShortText());
+            }
+            return String.Join("  ·  ", parts.ToArray());
+        }
+
+        public string ToReport()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("version=" + Program.AppVersion);
+            sb.AppendLine("cpu=" + OneLine(CpuName));
+            sb.AppendLine("cores=" + Cores);
+            sb.AppendLine("threads=" + Threads);
+            sb.AppendLine("ram_gb=" + RamGb.ToString("0.0", CultureInfo.InvariantCulture));
+            sb.AppendLine("gpu=" + OneLine(GpuName));
+            sb.AppendLine("vram_mb=" + VramMb);
+            sb.AppendLine("nvidia=" + (HasNvidia ? "true" : "false"));
+            sb.AppendLine("gpu_driver=" + OneLine(GpuDriver));
+            foreach (DriveItem d in Drives)
+            {
+                sb.AppendLine("drive." + d.Root.TrimEnd('\\') + "=" + d.FreeGb.ToString("0.0", CultureInfo.InvariantCulture) + "/" + d.TotalGb.ToString("0.0", CultureInfo.InvariantCulture));
+            }
+            sb.AppendLine("recommended_dir=" + RecommendedDir);
+            sb.AppendLine("recommended_profile=" + RecommendedProfile);
+            sb.AppendLine("required_free_gb=" + RequiredFreeGb.ToString("0.0", CultureInfo.InvariantCulture));
+            sb.AppendLine("existing_dir=" + ExistingDir);
+            sb.AppendLine("existing_version=" + ExistingVersion);
+            sb.AppendLine("python312=" + (Python312 ? "true" : "false"));
+            sb.AppendLine("python=" + OneLine(PythonDisplay));
+            sb.AppendLine("reason=" + OneLine(Reason));
+            return sb.ToString();
+        }
+
+        private static string OneLine(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\r", " ").Replace("\n", " ").Trim();
+        }
+    }
+
+    internal static class HardwareDetector
+    {
+        public static HardwareInfo Detect()
+        {
+            HardwareInfo h = new HardwareInfo();
+            DetectCpuRam(h);
+            DetectNvidia(h);
+            DetectVideoFallback(h);
+            DetectDrives(h);
+            DetectExisting(h);
+            DetectPython(h);
+            PickPlan(h);
+            return h;
+        }
+
+        private static void DetectCpuRam(HardwareInfo h)
+        {
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Name, NumberOfCores, NumberOfLogicalProcessors FROM Win32_Processor"))
+                {
+                    foreach (ManagementObject mo in s.Get())
+                    {
+                        h.CpuName = Convert.ToString(mo["Name"] ?? "").Trim();
+                        h.Cores = ToInt(mo["NumberOfCores"]);
+                        h.Threads = ToInt(mo["NumberOfLogicalProcessors"]);
+                        break;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT TotalPhysicalMemory FROM Win32_ComputerSystem"))
+                {
+                    foreach (ManagementObject mo in s.Get())
+                    {
+                        double bytes = ToDouble(mo["TotalPhysicalMemory"]);
+                        h.RamGb = Math.Round(bytes / 1073741824.0, 1);
+                        break;
+                    }
+                }
+            }
+            catch { }
+            if (h.CpuName.Length == 0) h.CpuName = "未知处理器";
+        }
+
+        private static void DetectNvidia(HardwareInfo h)
+        {
+            List<string> candidates = new List<string>();
+            try
+            {
+                string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+                foreach (string dir in pathEnv.Split(';'))
+                {
+                    string d = dir.Trim().Trim('"');
+                    if (d.Length == 0) continue;
+                    try
+                    {
+                        string exe = Path.Combine(d, "nvidia-smi.exe");
+                        if (File.Exists(exe) && !candidates.Contains(exe)) candidates.Add(exe);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            try
+            {
+                string sys = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "nvidia-smi.exe");
+                if (File.Exists(sys) && !candidates.Contains(sys)) candidates.Add(sys);
+            }
+            catch { }
+            foreach (string exe in candidates)
+            {
+                string outp = RunCapture(exe, "--query-gpu=name,memory.total,driver_version --format=csv,noheader", 4500);
+                if (String.IsNullOrEmpty(outp)) continue;
+                foreach (string raw in outp.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] cols = raw.Split(',');
+                    if (cols.Length < 2) continue;
+                    string name = cols[0].Trim();
+                    int mb = 0;
+                    Match m = Regex.Match(cols[1], @"(\d+)");
+                    if (m.Success) int.TryParse(m.Groups[1].Value, out mb);
+                    string drv = cols.Length > 2 ? cols[2].Trim() : "";
+                    if (mb > h.VramMb || !h.HasNvidia)
+                    {
+                        h.GpuName = name;
+                        h.VramMb = mb;
+                        h.GpuDriver = drv;
+                        h.HasNvidia = true;
+                    }
+                }
+                if (h.HasNvidia) break;
+            }
+            if (!h.HasNvidia)
+            {
+                // 某些环境 PATH 中找不到 nvidia-smi，再尝试一次直接调用（可能由系统别名解析）
+                string outp = RunCapture("nvidia-smi.exe", "--query-gpu=name,memory.total,driver_version --format=csv,noheader", 3500);
+                if (!String.IsNullOrEmpty(outp))
+                {
+                    string[] cols = outp.Trim().Split(',');
+                    if (cols.Length >= 2)
+                    {
+                        h.GpuName = cols[0].Trim();
+                        Match m = Regex.Match(cols[1], @"(\d+)");
+                        if (m.Success) int.TryParse(m.Groups[1].Value, out h.VramMb);
+                        h.GpuDriver = cols.Length > 2 ? cols[2].Trim() : "";
+                        h.HasNvidia = h.VramMb > 0;
+                    }
+                }
+            }
+        }
+
+        private static void DetectVideoFallback(HardwareInfo h)
+        {
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT Name, AdapterRAM FROM Win32_VideoController"))
+                {
+                    foreach (ManagementObject mo in s.Get())
+                    {
+                        string name = Convert.ToString(mo["Name"] ?? "").Trim();
+                        if (name.Length == 0) continue;
+                        if (h.GpuFallback.Length == 0) h.GpuFallback = name;
+                        if (name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 && !h.HasNvidia)
+                        {
+                            h.GpuName = name;
+                            h.HasNvidia = true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (!h.HasNvidia && h.GpuFallback.Length == 0) h.GpuFallback = "未检测到独立显卡";
+        }
+
+        private static void DetectDrives(HardwareInfo h)
+        {
+            List<DriveItem> list = new List<DriveItem>();
+            try
+            {
+                foreach (DriveInfo di in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (di.DriveType != DriveType.Fixed || !di.IsReady) continue;
+                        if (di.TotalSize <= 0) continue;
+                        DriveItem item = new DriveItem();
+                        item.Root = di.RootDirectory.FullName;
+                        item.Label = di.VolumeLabel ?? "";
+                        item.FreeGb = di.AvailableFreeSpace / 1073741824.0;
+                        item.TotalGb = di.TotalSize / 1073741824.0;
+                        list.Add(item);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            list = list.OrderBy(d => d.Root, StringComparer.OrdinalIgnoreCase).ToList();
+            h.Drives = list;
+        }
+
+        private static void DetectExisting(HardwareInfo h)
+        {
+            List<string> candidates = new List<string>();
+            foreach (DriveItem d in h.Drives) candidates.Add(Path.Combine(d.Root, "VoiceTrace"));
+            try
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!String.IsNullOrEmpty(local)) candidates.Add(Path.Combine(local, "VoiceTrace"));
+            }
+            catch { }
+            foreach (string dir in candidates)
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(dir, "app.py")) && File.Exists(Path.Combine(dir, "VERSION")))
+                    {
+                        h.ExistingDir = dir;
+                        h.ExistingVersion = File.ReadAllText(Path.Combine(dir, "VERSION")).Trim();
+                        break;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void DetectPython(HardwareInfo h)
+        {
+            h.PythonDisplay = "未检测到 Python 3.12，安装时自动准备";
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string[] paths = new string[]
+            {
+                Path.Combine(local, @"Programs\Python\Python312\python.exe"),
+                Path.Combine(pf, @"Python312\python.exe")
+            };
+            foreach (string p in paths)
+            {
+                try
+                {
+                    if (File.Exists(p))
+                    {
+                        h.Python312 = true;
+                        h.PythonDisplay = "已检测到 Python 3.12（将直接复用）";
+                        return;
+                    }
+                }
+                catch { }
+            }
+            string v = RunCapture("py.exe", "-3.12 --version", 1600);
+            if (v == null || v.IndexOf("Python 3.12", StringComparison.OrdinalIgnoreCase) < 0)
+                v = RunCapture("python.exe", "--version", 1600);
+            if (v != null && v.IndexOf("Python 3.12", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                h.Python312 = true;
+                h.PythonDisplay = "已检测到 Python 3.12（将直接复用）";
+            }
+        }
+
+        private static void PickPlan(HardwareInfo h)
+        {
+            const double needFull = 22.0;
+            const double needAudio = 18.0;
+            bool canFull = h.HasNvidia && h.VramMb >= 11500;
+
+            DriveItem existingDrive = String.IsNullOrEmpty(h.ExistingDir) ? null : h.FindDrive(h.ExistingDir);
+            DriveItem dDrive = null;
+            foreach (DriveItem d in h.Drives)
+            {
+                if (d.Root.TrimEnd('\\').Equals("D:", StringComparison.OrdinalIgnoreCase)) { dDrive = d; break; }
+            }
+            DriveItem maxDrive = null;
+            foreach (DriveItem d in h.Drives)
+            {
+                if (maxDrive == null || d.FreeGb > maxDrive.FreeGb) maxDrive = d;
+            }
+            if (dDrive == null && existingDrive == null) dDrive = maxDrive;
+
+            h.RecommendedProfile = canFull ? "full" : "audio";
+            h.RequiredFreeGb = canFull ? needFull : needAudio;
+
+            string dir = "";
+            if (existingDrive != null)
+            {
+                dir = h.ExistingDir;
+            }
+            else
+            {
+                DriveItem pick = null;
+                double need = canFull ? needFull : needAudio;
+                if (dDrive != null && dDrive.FreeGb >= need) pick = dDrive;
+                else if (maxDrive != null && maxDrive.FreeGb >= need) pick = maxDrive;
+                else pick = dDrive ?? maxDrive;
+                if (pick != null) dir = Path.Combine(pick.Root, "VoiceTrace");
+            }
+            h.RecommendedDir = String.IsNullOrEmpty(dir) ? @"D:\VoiceTrace" : dir;
+
+            if (canFull)
+            {
+                DriveItem rd = h.FindDrive(h.RecommendedDir);
+                if (rd != null && rd.FreeGb < needFull)
+                {
+                    h.RecommendedProfile = "audio";
+                    h.RequiredFreeGb = needAudio;
+                    h.Reason = String.Format(CultureInfo.InvariantCulture,
+                        "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「本地音频优先版」。", h.VramMb / 1024.0, needFull);
+                }
+                else
+                {
+                    h.Reason = String.Format(CultureInfo.InvariantCulture,
+                        "检测到 NVIDIA 显卡（约 {0} GB 显存），满足视频全功能要求，自动推荐「完整本地版」。", h.VramMb / 1024.0);
+                }
+            }
+            else if (h.HasNvidia && h.VramMb >= 7500)
+            {
+                h.RecommendedProfile = "audio";
+                h.RequiredFreeGb = needAudio;
+                h.Reason = String.Format(CultureInfo.InvariantCulture,
+                    "检测到 NVIDIA 显卡（约 {0} GB 显存）：可流畅运行本地音频/歌唱/修音/同曲鉴定，自动跳过画面 AI 模型，选择「本地音频优先版」。", h.VramMb / 1024.0);
+            }
+            else if (h.HasNvidia)
+            {
+                h.RecommendedProfile = "audio";
+                h.RequiredFreeGb = needAudio;
+                h.Reason = String.Format(CultureInfo.InvariantCulture,
+                    "检测到 NVIDIA 显卡但显存约 {0} GB，低于 8 GB：自动安装「本地音频优先版」，视频检测可能显存不足，可在「算力设置」改用远程 GPU 节点。", h.VramMb / 1024.0);
+            }
+            else
+            {
+                h.RecommendedProfile = "audio";
+                h.RequiredFreeGb = needAudio;
+                h.Reason = "未检测到 NVIDIA 显卡：自动安装「本地音频优先版」（CPU 推理会较慢；可在「算力设置」连接远程 GPU 节点，实时麦克风仍需本机算力）。";
+            }
+            DriveItem finalDrive = h.FindDrive(h.RecommendedDir);
+            if (finalDrive != null && finalDrive.FreeGb < h.RequiredFreeGb)
+            {
+                h.Reason += String.Format(CultureInfo.InvariantCulture, " 当前推荐盘可用 {0:0.0} GB，低于建议 {1:0} GB，请选择空间更大的磁盘或清理磁盘。", finalDrive.FreeGb, h.RequiredFreeGb);
+            }
+            string vers = h.ExistingVersion.Length > 0 ? " v" + h.ExistingVersion : "";
+            if (!String.IsNullOrEmpty(h.ExistingDir))
+            {
+                h.Reason += " 检测到已有安装：" + h.ExistingDir + vers + "，将直接在该目录补齐或修复。";
+            }
+        }
+
+        private static int ToInt(object o)
+        {
+            try { return Convert.ToInt32(o, CultureInfo.InvariantCulture); } catch { return 0; }
+        }
+
+        private static double ToDouble(object o)
+        {
+            try { return Convert.ToDouble(o, CultureInfo.InvariantCulture); } catch { return 0; }
+        }
+
+        internal static string RunCapture(string exe, string args, int timeoutMs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                using (Process p = Process.Start(psi))
+                {
+                    StringBuilder sb = new StringBuilder();
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) sb.AppendLine(e.Data); };
+                    p.BeginOutputReadLine();
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    p.WaitForExit();
+                    return sb.ToString().Trim();
+                }
+            }
+            catch { return ""; }
+        }
+    }
+
+    internal enum StepStatus
+    {
+        Pending = 0,
+        Running = 1,
+        Done = 2,
+        Skipped = 3,
+        Error = 4
+    }
+
+    internal sealed class InstallStep
+    {
+        public string Id = "";
+        public string Title = "";
+        public string Hint = "";
+        public int Weight;
+        public StepStatus Status = StepStatus.Pending;
+        public double Fraction;
+        public bool HasExplicitFraction;
+        public bool Excluded;
+        public string Detail = "";
+        public DateTime StartedAt;
+
+        public InstallStep Clone()
+        {
+            InstallStep s = new InstallStep();
+            s.Id = Id; s.Title = Title; s.Hint = Hint; s.Weight = Weight;
+            s.Status = Status; s.Fraction = Fraction; s.HasExplicitFraction = HasExplicitFraction;
+            s.Excluded = Excluded;
+            s.Detail = Detail; s.StartedAt = StartedAt;
+            return s;
+        }
+    }
+
+    internal sealed class InstallerEngine
+    {
+        private readonly SetupOptions _opt;
+        private readonly string _installerExe;
+        private readonly string _installerDir;
+        private readonly string _targetDir;
+        private readonly string _profile;
+        private readonly object _sync = new object();
+        private readonly object _procLock = new object();
+        private readonly List<InstallStep> _steps = new List<InstallStep>();
+        private readonly List<string> _logLines = new List<string>();
+        private Process _activeProcess;
+        private volatile bool _cancelRequested;
+        private string _zipPath = "";
+        private string _extractDetail = "";
+        private string _finishDetail = "";
+        private EnvironmentReport _envReport;
+
+        public Action<bool, bool, string> OnFinished;
+        public bool Succeeded;
+        public bool Cancelled;
+        public bool Launched;
+        public string ErrorMessage = "";
+        public string TargetDir { get { return _targetDir; } }
+        public string Profile { get { return _profile; } }
+
+        public InstallerEngine(SetupOptions opt, string installerExe, string targetDir, string profile)
+        {
+            _opt = opt;
+            _installerExe = installerExe;
+            _installerDir = Path.GetDirectoryName(installerExe);
+            _targetDir = Path.GetFullPath(targetDir);
+            _profile = (profile == "full") ? "full" : "audio";
+            BuildSteps();
+        }
+
+        private InstallStep AddStep(string id, string title, string hint, int weight)
+        {
+            InstallStep s = new InstallStep();
+            s.Id = id; s.Title = title; s.Hint = hint; s.Weight = weight;
+            _steps.Add(s);
+            return s;
+        }
+
+        private void BuildSteps()
+        {
+            AddStep("preflight", "检测运行环境并自动补齐", "Windows 64 位、PowerShell、VC++ 运行库、目录权限、旧进程与网络", 3);
+            AddStep("download", "准备一键安装包", "约 75 MB · 自动选择本地、Gitee / GitHub 可用源", 6);
+            AddStep("extract", "解压程序与基础资源", "源码、网页界面与 SOFIA / MediaPipe 小模型", 3);
+            AddStep("copy", "写入客户端启动器", "安装完成后同一个 exe 即启动入口", 1);
+            AddStep("python", "准备 Python 3.12 运行环境", "已安装则复用；缺失时自动从国内镜像静默安装并校验", 4);
+            AddStep("venv", "创建独立虚拟环境 (.venv)", "不污染系统 Python", 2);
+            AddStep("deps", "安装并校验 Python 依赖", "PyTorch / FastAPI 等约 5 GB · 多镜像自动重试 + 导入自检", 16);
+            AddStep("ffmpeg", "准备并校验 FFmpeg 音视频工具", "优先复用依赖内置版本，多源回退", 3);
+            AddStep("model_core", "下载并校验核心声纹检测模型", "AASIST4 / Spectra 等 · 约 3.8 GB", 27);
+            AddStep("model_extra", "下载并校验扩展声纹与音频模型", "AST-ASVspoof5 / AudioSet / WavLM · 约 1.0 GB", 8);
+            AddStep("model_music", "下载并校验整曲 AI 音乐检测模型", "AST-Music-60s · 约 0.35 GB", 3);
+            if (_profile == "full")
+                AddStep("model_vision", "下载并校验画面 AI 检测模型", "Smaug / CommunityForensics · 约 1.0 GB", 7);
+            AddStep("model_small", "准备并校验 SOFIA / MediaPipe 资源", "约 76 MB（安装包已自带，自动校验）", 2);
+            AddStep("finish", "创建快捷方式与最终全量自检", "校验文件、Python、依赖、FFmpeg 与全部所选模型", 2);
+            InstallStep launch = AddStep("launch", "启动声鉴 VoiceTrace", "自动打开启动窗口与本地检测台", 2);
+            if (_opt.NoLaunch)
+            {
+                launch.Status = StepStatus.Skipped;
+                launch.Excluded = true;
+                launch.Detail = "已关闭自动启动";
+            }
+        }
+
+        public List<InstallStep> GetStepsSnapshot()
+        {
+            lock (_sync)
+            {
+                List<InstallStep> list = new List<InstallStep>();
+                foreach (InstallStep s in _steps) list.Add(s.Clone());
+                return list;
+            }
+        }
+
+        public bool IsFinished { get; private set; }
+
+        public void RequestCancel()
+        {
+            _cancelRequested = true;
+            KillActiveProcess();
+        }
+
+        private void KillActiveProcess()
+        {
+            Process p = null;
+            lock (_procLock) { p = _activeProcess; }
+            if (p == null) return;
+            try
+            {
+                if (!p.HasExited)
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/PID " + p.Id + " /T /F");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (Process k = Process.Start(psi))
+                    {
+                        try { k.WaitForExit(2500); } catch { }
+                    }
+                }
+            }
+            catch { }
+            try { if (!p.HasExited) p.Kill(); } catch { }
+        }
+
+        private void Log(string msg)
+        {
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg;
+            lock (_sync)
+            {
+                _logLines.Add(line);
+                if (_logLines.Count > 4000) _logLines.RemoveRange(0, 800);
+            }
+            if (!String.IsNullOrEmpty(_opt.LogFile))
+            {
+                try { File.AppendAllText(_opt.LogFile, line + Environment.NewLine, new UTF8Encoding(false)); } catch { }
+            }
+        }
+
+        public string GetLogText()
+        {
+            lock (_sync) { return String.Join(Environment.NewLine, _logLines.ToArray()); }
+        }
+
+        private void UpdateStep(int idx, string detail, double fraction)
+        {
+            lock (_sync)
+            {
+                if (idx < 0 || idx >= _steps.Count) return;
+                InstallStep s = _steps[idx];
+                if (detail != null) s.Detail = detail;
+                if (fraction >= 0)
+                {
+                    s.HasExplicitFraction = true;
+                    s.Fraction = Math.Max(0, Math.Min(0.99, fraction));
+                }
+            }
+        }
+
+        private void SetDetail(int idx, string detail)
+        {
+            lock (_sync)
+            {
+                if (idx >= 0 && idx < _steps.Count) _steps[idx].Detail = detail ?? "";
+            }
+        }
+
+        public int GetOverallPercent()
+        {
+            lock (_sync)
+            {
+                double total = 0;
+                double done = 0;
+                DateTime now = DateTime.Now;
+                foreach (InstallStep s in _steps)
+                {
+                    if (s.Excluded) continue;
+                    total += s.Weight;
+                    if (s.Status == StepStatus.Done) done += s.Weight;
+                    else if (s.Status == StepStatus.Running)
+                    {
+                        double f;
+                        if (s.HasExplicitFraction) f = s.Fraction;
+                        else
+                        {
+                            double sec = Math.Max(0, (now - s.StartedAt).TotalSeconds);
+                            f = Math.Min(0.94, 0.04 + 0.90 * (1.0 - Math.Exp(-sec / 70.0)));
+                        }
+                        done += s.Weight * f;
+                    }
+                }
+                if (total <= 0) return IsFinished && Succeeded ? 100 : 0;
+                int pct = (int)Math.Round(100.0 * done / total);
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                return pct;
+            }
+        }
+
+        public void Run()
+        {
+            ErrorMessage = "";
+            Succeeded = false;
+            Cancelled = false;
+            Launched = false;
+            try
+            {
+                int count;
+                lock (_sync) { count = _steps.Count; }
+                for (int i = 0; i < count; i++)
+                {
+                    InstallStep st;
+                    lock (_sync) { st = _steps[i]; }
+                    if (st.Status == StepStatus.Skipped) continue;
+                    if (_cancelRequested)
+                    {
+                        Cancelled = true;
+                        SkipRemaining(i, "已取消");
+                        break;
+                    }
+                    lock (_sync)
+                    {
+                        st.Status = StepStatus.Running;
+                        st.StartedAt = DateTime.Now;
+                        st.Fraction = 0;
+                        st.HasExplicitFraction = false;
+                        st.Detail = "准备中…";
+                    }
+                    Log("==> [" + (i + 1) + "/" + count + "] " + st.Title);
+                    try
+                    {
+                        ExecuteStep(i, st);
+                        if (_cancelRequested) throw new OperationCanceledException();
+                        string doneDetail = null;
+                        lock (_sync)
+                        {
+                            doneDetail = _steps[i].Detail;
+                            _steps[i].Status = StepStatus.Done;
+                            _steps[i].Fraction = 1;
+                            _steps[i].HasExplicitFraction = true;
+                        }
+                        Log("<== 完成：" + st.Title + (String.IsNullOrEmpty(doneDetail) ? "" : " — " + doneDetail));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        Cancelled = true;
+                        lock (_sync) { _steps[i].Status = StepStatus.Skipped; _steps[i].Detail = "已取消"; }
+                        SkipRemaining(i + 1, "已取消");
+                        Log("用户取消安装。");
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        ErrorMessage = st.Title + "：" + ex.Message;
+                        lock (_sync) { _steps[i].Status = StepStatus.Error; _steps[i].Detail = ex.Message; }
+                        Log("!! 失败：" + st.Title + " — " + ex.Message);
+                        SkipRemaining(i + 1, "未执行（前一步失败）");
+                        break;
+                    }
+                    if (!String.IsNullOrEmpty(_opt.MaxPhase) && String.Equals(st.Id, _opt.MaxPhase, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SkipRemaining(i + 1, "已按测试参数停止");
+                        _finishDetail = "已按测试参数在阶段 [" + st.Id + "] 后停止";
+                        break;
+                    }
+                }
+                if (ErrorMessage.Length == 0 && !Cancelled) Succeeded = true;
+            }
+            catch (Exception ex)
+            {
+                ErrorMessage = ex.Message;
+                Succeeded = false;
+                Log("!! 安装引擎异常：" + ex.Message);
+            }
+            finally
+            {
+                IsFinished = true;
+                try { if (OnFinished != null) OnFinished(Succeeded, Cancelled, ErrorMessage); } catch { }
+            }
+        }
+
+        private void SkipRemaining(int from, string detail)
+        {
+            lock (_sync)
+            {
+                for (int j = from; j < _steps.Count; j++)
+                {
+                    if (_steps[j].Status == StepStatus.Pending)
+                    {
+                        _steps[j].Status = StepStatus.Skipped;
+                        _steps[j].Detail = detail;
+                    }
+                }
+            }
+        }
+
+        private void ExecuteStep(int idx, InstallStep st)
+        {
+            switch (st.Id)
+            {
+                case "preflight": DoPreflight(idx); break;
+                case "download": DoDownload(idx); break;
+                case "extract": DoExtract(idx); break;
+                case "copy": DoCopyClient(idx); break;
+                case "python":
+                    RunPhase(idx, "python", null);
+                    {
+                        string pyExe = EnvironmentDoctor.FindPython312Exe();
+                        if (pyExe.Length == 0) throw new Exception("Python 3.12 安装后校验失败：未找到可用的 Python 3.12 解释器");
+                        SetDetail(idx, "Python 3.12 环境已就绪（" + pyExe + "）");
+                    }
+                    break;
+                case "venv":
+                    RunPhase(idx, "venv", null);
+                    {
+                        string vd;
+                        if (!EnvironmentDoctor.VerifyVenvPython(Path.Combine(_targetDir, @".venv\Scripts\python.exe"), out vd))
+                            throw new Exception("虚拟环境校验失败：" + vd);
+                        SetDetail(idx, "独立虚拟环境 .venv 已就绪（Python 3.12）");
+                    }
+                    break;
+                case "deps": DoDeps(idx); break;
+                case "ffmpeg":
+                    RunPhase(idx, "ffmpeg", null);
+                    {
+                        string fd;
+                        if (!EnvironmentDoctor.VerifyFfmpeg(Path.Combine(_targetDir, @"tools\ffmpeg\bin\ffmpeg.exe"), out fd))
+                            throw new Exception("FFmpeg 校验失败：" + fd);
+                        SetDetail(idx, "FFmpeg 已就绪并通过运行校验");
+                    }
+                    break;
+                case "model_core":
+                    RunPhase(idx, "models", "core");
+                    VerifyModels(idx, new string[] { "core" }, "核心声纹检测模型");
+                    SetDetail(idx, "核心声纹检测模型已下载并通过校验");
+                    break;
+                case "model_extra":
+                    RunPhase(idx, "models", "extra");
+                    VerifyModels(idx, new string[] { "extra" }, "扩展声纹与音频模型");
+                    SetDetail(idx, "扩展声纹与音频模型已下载并通过校验");
+                    break;
+                case "model_music":
+                    RunPhase(idx, "models", "music");
+                    VerifyModels(idx, new string[] { "music" }, "整曲 AI 音乐检测模型");
+                    SetDetail(idx, "整曲 AI 音乐检测模型已下载并通过校验");
+                    break;
+                case "model_vision":
+                    RunPhase(idx, "models", "vision");
+                    VerifyModels(idx, new string[] { "vision" }, "画面 AI 检测模型");
+                    SetDetail(idx, "画面 AI 检测模型已下载并通过校验");
+                    break;
+                case "model_small":
+                    RunPhase(idx, "models", "sofia");
+                    RunPhase(idx, "models", "mediapipe");
+                    VerifyModels(idx, new string[] { "sofia", "mediapipe" }, "SOFIA / MediaPipe 资源");
+                    SetDetail(idx, "SOFIA / MediaPipe 资源已就绪并通过校验");
+                    break;
+                case "finish": DoFinish(idx); break;
+                case "launch": DoLaunch(idx); break;
+                default: throw new Exception("未知安装步骤：" + st.Id);
+            }
+        }
+
+        // ---------------- 环境体检与自动补齐 ----------------
+
+        private void DoPreflight(int idx)
+        {
+            Action<string> progress = delegate(string msg) { SetDetail(idx, msg); };
+            Log("========== 运行环境体检与自动补齐 ==========");
+            EnvironmentReport rep = EnvironmentDoctor.Preflight(_targetDir, Log, progress);
+            _envReport = rep;
+            if (rep.Fatal)
+            {
+                throw new Exception(rep.FatalMessage);
+            }
+            SetDetail(idx, rep.Summary);
+            Log("========== 环境体检完成 ==========");
+        }
+
+        private void DoDeps(int idx)
+        {
+            RunPhase(idx, "deps", null);
+            string venvPy = Path.Combine(_targetDir, @".venv\Scripts\python.exe");
+            string detail;
+            bool cuda;
+            string gpuNote;
+            bool ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote);
+            if (!ok)
+            {
+                Log("依赖导入自检未通过，自动重新执行一次依赖安装/修复…");
+                UpdateStep(idx, "依赖自检未通过，正在自动修复重装…", -1);
+                RunPhase(idx, "deps", null);
+                ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote);
+            }
+            if (!ok) throw new Exception("Python 依赖自检失败：" + detail);
+            Log("依赖导入自检通过：" + detail);
+            if (cuda)
+            {
+                Log("GPU 运行环境：PyTorch CUDA 可用");
+                SetDetail(idx, "Python 依赖已安装并通过自检（PyTorch CUDA 可用）");
+            }
+            else
+            {
+                Log("警告：" + gpuNote);
+                SetDetail(idx, "Python 依赖已安装并通过自检（CUDA 不可用，将使用 CPU 模式）");
+            }
+            string mpDir = Path.Combine(_targetDir, @"tools\mp_libs");
+            if (!Directory.Exists(mpDir)) Log("提示：未发现 tools\\mp_libs 目录（MediaPipe 声画模块可能受限），稍后模型校验阶段会继续检查。");
+        }
+
+        private void VerifyModels(int idx, string[] groups, string label)
+        {
+            string venvPy = Path.Combine(_targetDir, @".venv\Scripts\python.exe");
+            if (!File.Exists(venvPy)) throw new Exception("缺少 .venv，无法校验模型文件");
+            string script = Path.Combine(_targetDir, @"scripts\setup_models.py");
+            if (!File.Exists(script)) throw new Exception("缺少模型校验脚本 scripts\\setup_models.py");
+            string groupArgs = String.Join(" ", groups);
+            string args = "-u scripts\\setup_models.py " + groupArgs + " --check";
+            UpdateStep(idx, "校验" + label + "文件完整性…", -1);
+            Log("---- 模型完整性校验：" + groupArgs + " ----");
+            string outp = RunChildProcess(idx, venvPy, args, "模型校验（" + groupArgs + "）", 180000, false, delegate(string line)
+            {
+                if (line == null) return;
+                if (line.IndexOf("缺失", StringComparison.Ordinal) >= 0 || line.IndexOf("失败", StringComparison.Ordinal) >= 0 ||
+                    line.IndexOf("MISSING", StringComparison.OrdinalIgnoreCase) >= 0 || line.IndexOf("全部模型文件就绪", StringComparison.Ordinal) >= 0)
+                {
+                    Log(line);
+                    if (line.Length < 100) SetDetail(idx, "模型校验：" + line.Trim());
+                }
+            });
+            if (outp.IndexOf("全部模型文件就绪", StringComparison.Ordinal) < 0 && outp.IndexOf("全部", StringComparison.Ordinal) < 0)
+            {
+                // setup_models.py --check 在成功时返回 0 且最后输出“全部模型文件就绪”；以防日志格式变化，仅退出码非 0 才失败
+            }
+            Log("模型校验通过：" + groupArgs);
+        }
+
+        private string RunChildProcess(int idx, string exe, string args, string label, int timeoutMs, bool logLines, Action<string> onLine)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+            psi.WorkingDirectory = _targetDir;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = new UTF8Encoding(false);
+            psi.StandardErrorEncoding = new UTF8Encoding(false);
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            StringBuilder sb = new StringBuilder();
+            object sbLock = new object();
+            Process p = new Process();
+            p.StartInfo = psi;
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                lock (sbLock) { sb.AppendLine(e.Data); }
+                if (logLines) Log(e.Data);
+                try { if (onLine != null) onLine(e.Data); } catch { }
+            };
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                lock (sbLock) { sb.AppendLine(e.Data); }
+                if (logLines) Log("[stderr] " + e.Data);
+                try { if (onLine != null) onLine(e.Data); } catch { }
+            };
+            try
+            {
+                if (!p.Start()) throw new Exception("无法启动校验进程：" + label);
+                lock (_procLock) { _activeProcess = p; }
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                DateTime start = DateTime.Now;
+                while (!p.WaitForExit(200))
+                {
+                    if (_cancelRequested)
+                    {
+                        KillActiveProcess();
+                        throw new OperationCanceledException();
+                    }
+                    if ((DateTime.Now - start).TotalMilliseconds > timeoutMs)
+                    {
+                        KillActiveProcess();
+                        throw new Exception(label + " 超时（" + (timeoutMs / 1000) + " 秒）");
+                    }
+                }
+                p.WaitForExit();
+                if (_cancelRequested) throw new OperationCanceledException();
+                int code = p.ExitCode;
+                string outp;
+                lock (sbLock) { outp = sb.ToString(); }
+                if (code != 0)
+                {
+                    string tail = Shorten(outp.Replace("\r", " ").Replace("\n", " "), 500);
+                    throw new Exception(label + " 未通过（退出码 " + code + "）：" + tail);
+                }
+                return outp;
+            }
+            finally
+            {
+                lock (_procLock) { if (_activeProcess == p) _activeProcess = null; }
+                try { p.Dispose(); } catch { }
+            }
+        }
+
+        // ---------------- 下载与解压 ----------------
+
+        private void DoDownload(int idx)
+        {
+            string src = _opt.Source ?? "";
+            if (src.Length > 0 && File.Exists(src))
+            {
+                _zipPath = Path.GetFullPath(src);
+                VerifyLocalShaIfPresent(_zipPath);
+                ValidatePackageZip(_zipPath);
+                SetDetail(idx, "使用本地安装包：" + Path.GetFileName(_zipPath));
+                Log("使用本地安装包：" + _zipPath);
+                return;
+            }
+            if (src.Length > 0 && IsHttpUrl(src))
+            {
+                DownloadFromUrls(idx, new string[] { src });
+                return;
+            }
+            string adjacent = Path.Combine(_installerDir, "VoiceTrace-OneClick-Setup.zip");
+            if (File.Exists(adjacent))
+            {
+                _zipPath = adjacent;
+                VerifyLocalShaIfPresent(_zipPath);
+                ValidatePackageZip(_zipPath);
+                SetDetail(idx, "使用同目录安装包：" + Path.GetFileName(adjacent));
+                Log("发现同目录安装包，直接使用：" + adjacent);
+                return;
+            }
+
+            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
+            string cache = Path.Combine(cacheDir, "VoiceTrace-OneClick-Setup-v" + Program.AppVersion + ".zip");
+            if (File.Exists(cache))
+            {
+                try
+                {
+                    ValidatePackageZip(cache);
+                    _zipPath = cache;
+                    SetDetail(idx, "使用已缓存安装包（校验通过）");
+                    Log("使用已缓存安装包：" + cache);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Log("缓存安装包无效，重新下载：" + ex.Message);
+                    try { File.Delete(cache); } catch { }
+                }
+            }
+            string ver = Program.AppVersion;
+            List<string> urls = new List<string>();
+            urls.Add("https://gitee.com/span98/voice-trace/releases/download/v" + ver + "/VoiceTrace-OneClick-Setup.zip");
+            urls.Add("https://github.com/span1120/voice-trace/releases/download/v" + ver + "/VoiceTrace-OneClick-Setup.zip");
+            urls.Add("https://gitee.com/span98/voice-trace/releases/latest/download/VoiceTrace-OneClick-Setup.zip");
+            urls.Add("https://github.com/span1120/voice-trace/releases/latest/download/VoiceTrace-OneClick-Setup.zip");
+            DownloadFromUrls(idx, urls.ToArray());
+        }
+
+        private void DownloadFromUrls(int idx, string[] urls)
+        {
+            string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
+            string cache = Path.Combine(cacheDir, "VoiceTrace-OneClick-Setup-v" + Program.AppVersion + ".zip");
+            string part = cache + ".part";
+            string lastErr = "没有可用下载源";
+            try { Directory.CreateDirectory(cacheDir); } catch { }
+            foreach (string url in urls)
+            {
+                if (_cancelRequested) throw new OperationCanceledException();
+                try
+                {
+                    Log("尝试下载源：" + url);
+                    UpdateStep(idx, "连接下载源：" + HostOf(url), -1);
+                    DownloadOnce(idx, url, part);
+                    TryVerifyRemoteSha(url, part);
+                    ValidatePackageZip(part);
+                    if (File.Exists(cache)) File.Delete(cache);
+                    File.Move(part, cache);
+                    _zipPath = cache;
+                    long len = new FileInfo(cache).Length;
+                    SetDetail(idx, "下载完成并校验通过（" + (len / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）");
+                    Log("安装包下载完成：" + cache + "（" + len + " 字节）");
+                    return;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    lastErr = ex.Message;
+                    Log("下载源失败：" + HostOf(url) + " — " + ex.Message);
+                    if (ex.Message.IndexOf("校验", StringComparison.Ordinal) >= 0 ||
+                        ex.Message.IndexOf("版本", StringComparison.Ordinal) >= 0 ||
+                        ex.Message.IndexOf("安装包", StringComparison.Ordinal) >= 0)
+                    {
+                        try { if (File.Exists(part)) File.Delete(part); } catch { }
+                    }
+                }
+            }
+            throw new Exception("下载失败（已尝试所有镜像）：" + lastErr);
+        }
+
+        private void DownloadOnce(int idx, string url, string dest)
+        {
+            Exception last = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (_cancelRequested) throw new OperationCanceledException();
+                try
+                {
+                    long existing = File.Exists(dest) ? new FileInfo(dest).Length : 0;
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.UserAgent = "VoiceTrace-Setup/" + Program.AppVersion + " (Windows NT 10.0; Win64; x64)";
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 60000;
+                    req.AllowAutoRedirect = true;
+                    req.Method = "GET";
+                    if (existing > 0) req.AddRange(existing);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int code = (int)resp.StatusCode;
+                        string ct = resp.ContentType ?? "";
+                        if (ct.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0)
+                            throw new Exception("下载源返回网页而非安装包");
+                        long total = resp.ContentLength;
+                        bool append = existing > 0 && code == 206;
+                        if (!append) existing = 0;
+                        if (total > 0) total += existing;
+                        using (Stream rs = resp.GetResponseStream())
+                        using (FileStream fs = new FileStream(dest, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buf = new byte[65536];
+                            long got = existing;
+                            DateTime lastReport = DateTime.MinValue;
+                            int n;
+                            while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (_cancelRequested) throw new OperationCanceledException();
+                                fs.Write(buf, 0, n);
+                                got += n;
+                                if ((DateTime.UtcNow - lastReport).TotalMilliseconds >= 160)
+                                {
+                                    lastReport = DateTime.UtcNow;
+                                    string detail;
+                                    double frac = -1;
+                                    if (total > 0)
+                                    {
+                                        frac = Math.Min(0.99, (double)got / total);
+                                        detail = "下载中 " + (got / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " / " + (total / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB（" + (int)(frac * 100) + "%）";
+                                    }
+                                    else detail = "下载中 " + (got / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB";
+                                    UpdateStep(idx, detail, frac);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (WebException we)
+                {
+                    last = we;
+                    HttpWebResponse wr = we.Response as HttpWebResponse;
+                    int status = wr != null ? (int)wr.StatusCode : 0;
+                    if (status == 404 || status == 403 || status == 410) throw new Exception("HTTP " + status);
+                    if (attempt == 2) throw new Exception(we.Status + "：" + we.Message);
+                    Thread.Sleep(700);
+                }
+                catch (IOException ioe)
+                {
+                    last = ioe;
+                    if (attempt == 2) throw;
+                    Thread.Sleep(700);
+                }
+            }
+            if (last != null) throw last;
+        }
+
+        private void VerifyLocalShaIfPresent(string path)
+        {
+            try
+            {
+                string side = path + ".sha256";
+                if (!File.Exists(side)) return;
+                string expected = ParseSha(File.ReadAllText(side, Encoding.UTF8));
+                if (expected.Length != 64) return;
+                string actual = ComputeSha256(path);
+                if (!String.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("本地安装包 SHA-256 校验失败，请重新下载安装包");
+                Log("本地安装包 SHA-256 校验通过");
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message.IndexOf("SHA-256", StringComparison.Ordinal) >= 0) throw;
+                Log("本地 SHA-256 校验跳过：" + ex.Message);
+            }
+        }
+
+        private void TryVerifyRemoteSha(string url, string path)
+        {
+            try
+            {
+                if (url.IndexOf("github.com", StringComparison.OrdinalIgnoreCase) < 0) return;
+                string text = HttpGetText(url + ".sha256", 5000);
+                string expected = ParseSha(text);
+                if (expected.Length != 64)
+                {
+                    Log("未获取到远程 .sha256，跳过哈希校验（继续做压缩包结构与版本校验）");
+                    return;
+                }
+                string actual = ComputeSha256(path);
+                if (!String.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("SHA-256 校验失败");
+                Log("SHA-256 校验通过（GitHub .sha256）");
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message.IndexOf("SHA-256", StringComparison.Ordinal) >= 0) throw;
+                Log("远程 SHA-256 校验跳过：" + ex.Message);
+            }
+        }
+
+        private void ValidatePackageZip(string path)
+        {
+            if (!File.Exists(path)) throw new Exception("安装包不存在：" + path);
+            long len = new FileInfo(path).Length;
+            if (len < 30L * 1024 * 1024) throw new Exception("安装包文件过小或不是有效 zip（" + len + " 字节）");
+            try
+            {
+                using (ZipArchive za = ZipFile.OpenRead(path))
+                {
+                    bool hasApp = false, hasCore = false, hasStatic = false, hasVersion = false;
+                    string ver = "";
+                    int count = 0;
+                    foreach (ZipArchiveEntry e in za.Entries)
+                    {
+                        count++;
+                        string n = e.FullName.Replace('\\', '/');
+                        if (n == "app.py") hasApp = true;
+                        else if (n == "core/config.py") hasCore = true;
+                        else if (n == "static/index.html") hasStatic = true;
+                        else if (n == "VERSION")
+                        {
+                            hasVersion = true;
+                            using (StreamReader sr = new StreamReader(e.Open(), Encoding.UTF8))
+                                ver = sr.ReadToEnd().Trim();
+                        }
+                    }
+                    if (!hasApp || !hasCore || !hasStatic || !hasVersion)
+                        throw new Exception("安装包结构不完整（缺少 app.py / core / static / VERSION）");
+                    if (count < 50) throw new Exception("安装包文件数异常（" + count + "）");
+                    if (!String.Equals(ver, Program.AppVersion, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("安装包版本 v" + ver + " 与客户端 v" + Program.AppVersion + " 不一致，请下载对应版本");
+                }
+            }
+            catch (InvalidDataException) { throw new Exception("安装包不是有效的 ZIP 文件"); }
+        }
+
+        private void DoExtract(int idx)
+        {
+            if (String.IsNullOrEmpty(_zipPath) || !File.Exists(_zipPath)) throw new Exception("缺少安装包，无法解压");
+            Directory.CreateDirectory(_targetDir);
+            string rootFull = Path.GetFullPath(_targetDir);
+            if (!rootFull.EndsWith(Path.DirectorySeparatorChar.ToString())) rootFull += Path.DirectorySeparatorChar;
+            int total = 0, done = 0;
+            using (ZipArchive za = ZipFile.OpenRead(_zipPath))
+            {
+                foreach (ZipArchiveEntry e in za.Entries)
+                {
+                    if (String.IsNullOrEmpty(e.Name) && e.FullName.EndsWith("/")) continue;
+                    total++;
+                }
+                if (total == 0) throw new Exception("安装包为空");
+                Log("开始解压到：" + _targetDir + "（共 " + total + " 个文件）");
+                foreach (ZipArchiveEntry e in za.Entries)
+                {
+                    if (_cancelRequested) throw new OperationCanceledException();
+                    string raw = e.FullName.Replace('\\', '/');
+                    if (raw.StartsWith("__MACOSX/", StringComparison.Ordinal)) continue;
+                    string rel = raw.Replace('/', Path.DirectorySeparatorChar);
+                    string dest = Path.GetFullPath(Path.Combine(_targetDir, rel));
+                    if (!dest.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (String.IsNullOrEmpty(e.Name) && raw.EndsWith("/"))
+                    {
+                        Directory.CreateDirectory(dest);
+                        continue;
+                    }
+                    string parent = Path.GetDirectoryName(dest);
+                    if (!String.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    if (File.Exists(dest))
+                    {
+                        try { File.SetAttributes(dest, FileAttributes.Normal); } catch { }
+                    }
+                    e.ExtractToFile(dest, true);
+                    done++;
+                    UpdateStep(idx, "解压 " + Shorten(Path.GetFileName(dest), 32) + "（" + done + "/" + total + "）", (double)done / total);
+                    if (done % 15 == 0) Log("已解压 " + done + "/" + total + "：" + raw);
+                }
+            }
+            _extractDetail = "已解压 " + done + " 个文件到安装目录";
+            SetDetail(idx, _extractDetail);
+            Log("解压完成：" + _extractDetail);
+        }
+
+        private void DoCopyClient(int idx)
+        {
+            string src = Application.ExecutablePath;
+            string dest = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
+            if (String.Equals(Path.GetFullPath(src), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+            {
+                SetDetail(idx, "客户端已在安装目录中");
+                return;
+            }
+            string tmp = dest + ".new";
+            try
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+                File.Copy(src, tmp, true);
+                if (File.Exists(dest))
+                {
+                    try { File.SetAttributes(dest, FileAttributes.Normal); } catch { }
+                    File.Delete(dest);
+                }
+                File.Move(tmp, dest);
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw new Exception("无法写入 " + Path.GetFileName(dest) + "（如已有声鉴正在运行，请先关闭它的启动窗口）：" + ex.Message);
+            }
+            Log("已写入客户端启动器：" + dest);
+            SetDetail(idx, "客户端已写入 声鉴VoiceTrace.exe");
+        }
+
+        // ---------------- PowerShell 分阶段安装 ----------------
+
+        private void RunPhase(int idx, string phase, string modelGroup)
+        {
+            string script = Path.Combine(_targetDir, @"scripts\setup_windows.ps1");
+            if (!File.Exists(script)) throw new Exception("缺少安装脚本：" + script);
+            string args = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Phase " + phase;
+            if (!String.IsNullOrEmpty(modelGroup)) args += " -ModelGroups " + modelGroup;
+            string label = phase == "models" ? "models/" + modelGroup : phase;
+            Log("---- setup_windows.ps1 -Phase " + phase + (modelGroup != null ? " -ModelGroups " + modelGroup : "") + " ----");
+            string phaseLabel = phase == "python" ? "检查 Python 3.12" :
+                                phase == "venv" ? "创建虚拟环境" :
+                                phase == "deps" ? "安装 Python 依赖" :
+                                phase == "ffmpeg" ? "准备 FFmpeg" :
+                                phase == "models" ? "下载模型：" + modelGroup : phase;
+            UpdateStep(idx, phaseLabel + "…", -1);
+
+            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", args);
+            psi.WorkingDirectory = _targetDir;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = new UTF8Encoding(false);
+            psi.StandardErrorEncoding = new UTF8Encoding(false);
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            try
+            {
+                string tmpDir = Path.Combine(_targetDir, @"data\.tmp");
+                string pipCache = Path.Combine(_targetDir, @"data\.pip-cache");
+                Directory.CreateDirectory(tmpDir);
+                Directory.CreateDirectory(pipCache);
+                // 把临时目录与 pip 缓存放在安装盘，避免占满空间较小的 C 盘
+                psi.EnvironmentVariables["TEMP"] = tmpDir;
+                psi.EnvironmentVariables["TMP"] = tmpDir;
+                psi.EnvironmentVariables["PIP_CACHE_DIR"] = pipCache;
+                psi.EnvironmentVariables["PIP_DISABLE_PIP_VERSION_CHECK"] = "1";
+            }
+            catch { }
+
+            Process p = new Process();
+            p.StartInfo = psi;
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data != null) HandlePhaseLine(idx, phase, modelGroup, e.Data);
+            };
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                string line = e.Data.Trim();
+                if (line.Length == 0) return;
+                Log("[stderr] " + line);
+                if (phase != "models" && line.Length > 4 && line.Length < 100) SetDetail(idx, Shorten(line, 60));
+            };
+            try
+            {
+                if (!p.Start()) throw new Exception("无法启动 PowerShell 安装进程");
+                lock (_procLock) { _activeProcess = p; }
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                while (!p.WaitForExit(200))
+                {
+                    if (_cancelRequested)
+                    {
+                        KillActiveProcess();
+                        break;
+                    }
+                }
+                p.WaitForExit();
+                if (_cancelRequested) throw new OperationCanceledException();
+                int code = p.ExitCode;
+                if (code != 0) throw new Exception("阶段 " + label + " 失败（退出码 " + code + "），请点击「日志」查看详细原因");
+            }
+            finally
+            {
+                lock (_procLock) { if (_activeProcess == p) _activeProcess = null; }
+                try { p.Dispose(); } catch { }
+            }
+        }
+
+        private void HandlePhaseLine(int idx, string phase, string modelGroup, string line)
+        {
+            if (line == null) return;
+            string t = line.TrimEnd();
+            if (t.Length > 0) Log(t);
+            if (t.Length == 0) return;
+            if (phase == "models")
+            {
+                Match m = Regex.Match(t, @"(\d+)/(\d+)\s*MB\s*\((\d+)%\)");
+                if (m.Success)
+                {
+                    int pct = 0;
+                    int.TryParse(m.Groups[3].Value, out pct);
+                    string name = "";
+                    int colon = t.IndexOf(':');
+                    if (colon > 0)
+                    {
+                        string prefix = t.Substring(0, colon).Trim();
+                        int sp = prefix.LastIndexOf(' ');
+                        name = sp >= 0 ? prefix.Substring(sp + 1).Trim() : prefix;
+                    }
+                    string detail = (name.Length > 0 ? Shorten(name, 28) + " · " : "") + m.Groups[1].Value + "/" + m.Groups[2].Value + " MB · " + pct + "%";
+                    UpdateStep(idx, detail, Math.Min(0.97, pct / 100.0));
+                    return;
+                }
+                Match g = Regex.Match(t, @"GET\s+(\S+)\s+->");
+                if (g.Success) { SetDetail(idx, "下载 " + Shorten(g.Groups[1].Value, 44)); return; }
+                if (t.IndexOf("SKIP ", StringComparison.Ordinal) >= 0) { SetDetail(idx, "已有模型文件，校验通过"); return; }
+                if (t.IndexOf("全部模型文件就绪", StringComparison.Ordinal) >= 0) { SetDetail(idx, "模型校验通过"); return; }
+                if (t.IndexOf("引导资源包", StringComparison.Ordinal) >= 0 || t.IndexOf("OK ", StringComparison.Ordinal) == 0)
+                {
+                    if (t.Length < 90) SetDetail(idx, t.StartsWith("OK", StringComparison.Ordinal) ? "校验通过 " + Shorten(t.Substring(2).Trim(), 44) : Shorten(t, 48));
+                    return;
+                }
+            }
+            if (t.StartsWith("[声鉴]", StringComparison.Ordinal))
+            {
+                string msg = t.Substring(4).Trim();
+                if (msg.Length > 0 && msg.Length < 120) SetDetail(idx, Shorten(msg, 60));
+            }
+        }
+
+        // ---------------- 收尾与启动 ----------------
+
+        private void DoFinish(int idx)
+        {
+            if (_cancelRequested) throw new OperationCanceledException();
+            UpdateStep(idx, "最终自检：核对核心文件…", 0.08);
+            string[] required = new string[]
+            {
+                "app.py", "VERSION", @"core\config.py", @"core\updater.py", @"core\pipeline.py", @"core\same_song.py",
+                @"static\index.html", @"static\app.js", @"static\styles.css",
+                @"scripts\setup_windows.ps1", @"scripts\setup_models.py", @"scripts\fast_download.py",
+                @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
+            };
+            List<string> missing = new List<string>();
+            foreach (string rel in required)
+            {
+                string full = Path.Combine(_targetDir, rel);
+                if (!File.Exists(full) || new FileInfo(full).Length == 0) missing.Add(rel);
+            }
+            if (missing.Count > 0) throw new Exception("安装校验缺少文件：" + String.Join("、", missing.ToArray()));
+
+            if (_cancelRequested) throw new OperationCanceledException();
+            UpdateStep(idx, "最终自检：Python 虚拟环境与 FFmpeg 可执行性…", 0.22);
+            string venvPy = Path.Combine(_targetDir, @".venv\Scripts\python.exe");
+            string detail;
+            if (!EnvironmentDoctor.VerifyVenvPython(venvPy, out detail)) throw new Exception("最终自检失败：" + detail);
+            if (!EnvironmentDoctor.VerifyFfmpeg(Path.Combine(_targetDir, @"tools\ffmpeg\bin\ffmpeg.exe"), out detail)) throw new Exception("最终自检失败：" + detail);
+            Log("最终自检：Python 3.12 虚拟环境与 FFmpeg 运行正常");
+
+            if (_cancelRequested) throw new OperationCanceledException();
+            UpdateStep(idx, "最终自检：验证 PyTorch 等全部依赖可导入…", 0.36);
+            bool cuda;
+            string gpuNote;
+            if (!EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote))
+                throw new Exception("最终自检失败：Python 依赖不可用（" + detail + "）");
+            Log("最终自检：依赖导入通过（" + detail + "）");
+            if (!cuda) Log("提示：" + gpuNote);
+
+            if (_cancelRequested) throw new OperationCanceledException();
+            List<string> groups = new List<string>();
+            groups.Add("core"); groups.Add("extra"); groups.Add("music");
+            if (_profile == "full") groups.Add("vision");
+            groups.Add("sofia"); groups.Add("mediapipe");
+            string groupArgs = String.Join(" ", groups.ToArray());
+            UpdateStep(idx, "最终自检：校验全部所选模型文件完整性与校验和…", 0.55);
+            Log("---- 最终全量模型校验：" + groupArgs + " ----");
+            string modelOut = RunChildProcess(idx, venvPy, "-u scripts\\setup_models.py " + groupArgs + " --check",
+                "最终模型完整性校验", 420000, false, delegate(string line)
+                {
+                    if (line == null) return;
+                    if (line.IndexOf("缺失", StringComparison.Ordinal) >= 0 || line.IndexOf("失败", StringComparison.Ordinal) >= 0 ||
+                        line.IndexOf("全部模型文件就绪", StringComparison.Ordinal) >= 0 || line.IndexOf("=== 模型就绪检查", StringComparison.Ordinal) >= 0)
+                        Log(line);
+                });
+            string lastLine = "";
+            if (!String.IsNullOrEmpty(modelOut))
+            {
+                string[] lines = modelOut.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length > 0) lastLine = lines[lines.Length - 1].Trim();
+            }
+            Log("最终自检：模型完整性校验通过（" + groupArgs + "）" + (lastLine.Length > 0 ? " — " + lastLine : ""));
+            if (_cancelRequested) throw new OperationCanceledException();
+
+            UpdateStep(idx, "最终自检：记录安装信息与创建快捷方式…", 0.85);
+            try
+            {
+                string info = "version=" + Program.AppVersion + Environment.NewLine + "profile=" + _profile + Environment.NewLine
+                    + "installed_at=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine
+                    + "install_dir=" + _targetDir + Environment.NewLine + "environment=" + (_envReport != null ? _envReport.Summary : "checked") + Environment.NewLine;
+                File.WriteAllText(Path.Combine(_targetDir, @"data\install_info.txt"), info, new UTF8Encoding(false));
+            }
+            catch { }
+
+            string shortcutDetail = "";
+            if (_opt.NoShortcut)
+            {
+                shortcutDetail = "已跳过创建桌面快捷方式";
+                Log("按参数跳过创建桌面快捷方式");
+            }
+            else
+            {
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string lnk = Path.Combine(desktop, "声鉴 VoiceTrace.lnk");
+                string exe = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
+                string icon = Path.Combine(_targetDir, @"static\assets\favicon.ico");
+                if (!File.Exists(icon)) icon = Path.Combine(_targetDir, "声鉴VoiceTrace.exe") + ",0";
+                CreateShortcut(lnk, exe, _targetDir, icon);
+                if (!File.Exists(lnk)) throw new Exception("桌面快捷方式创建失败：" + lnk);
+                shortcutDetail = "已创建桌面快捷方式「声鉴 VoiceTrace」";
+                Log(shortcutDetail + "：" + lnk);
+            }
+
+            try
+            {
+                string tmp = Path.Combine(_targetDir, @"data\.tmp");
+                if (Directory.Exists(tmp))
+                {
+                    foreach (string f in Directory.GetFiles(tmp)) { try { File.Delete(f); } catch { } }
+                    foreach (string d in Directory.GetDirectories(tmp)) { try { Directory.Delete(d, true); } catch { } }
+                }
+            }
+            catch { }
+
+            string vcMissing;
+            if (!EnvironmentDoctor.GetVcRuntimeFilesOk(out vcMissing))
+                Log("提示：最终检查发现 VC++ 运行库文件仍不完整（" + vcMissing + "）；PyTorch 导入已通过，如后续出现 DLL 错误请手动安装 vc_redist.x64.exe。");
+
+            UpdateStep(idx, "全部环境、依赖与模型校验通过", 1.0);
+            _finishDetail = "全量自检通过（Python 3.12 / 依赖 / FFmpeg / 全部所选模型），" + shortcutDetail + "；以后双击桌面图标或 声鉴VoiceTrace.exe 即可启动";
+            SetDetail(idx, _finishDetail);
+        }
+
+        private static void CreateShortcut(string lnk, string target, string workDir, string icon)
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) throw new Exception("系统未注册 WScript.Shell，无法创建快捷方式");
+            object shell = Activator.CreateInstance(shellType);
+            object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+            Type scType = sc.GetType();
+            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
+            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
+            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证" });
+            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+        }
+
+        private void DoLaunch(int idx)
+        {
+            string exe = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
+            if (!File.Exists(exe)) throw new Exception("未找到启动器：" + exe);
+            ProcessStartInfo psi = new ProcessStartInfo(exe);
+            psi.WorkingDirectory = _targetDir;
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+            Launched = true;
+            SetDetail(idx, "已启动 声鉴VoiceTrace.exe");
+            Log("已启动客户端：" + exe);
+        }
+
+        // ---------------- 小工具 ----------------
+
+        private static bool IsHttpUrl(string s)
+        {
+            return s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string HostOf(string url)
+        {
+            try { return new Uri(url).Host; } catch { return url; }
+        }
+
+        private static string Shorten(string s, int max)
+        {
+            if (String.IsNullOrEmpty(s)) return "";
+            s = s.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (s.Length <= max) return s;
+            return s.Substring(0, Math.Max(1, max - 1)) + "…";
+        }
+
+        private static string ParseSha(string text)
+        {
+            Match m = Regex.Match(text ?? "", @"\b[0-9a-fA-F]{64}\b");
+            return m.Success ? m.Value.ToLowerInvariant() : "";
+        }
+
+        private static string ComputeSha256(string path)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream fs = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder();
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string HttpGetText(string url, int timeoutMs)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.UserAgent = "VoiceTrace-Setup/" + Program.AppVersion;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.AllowAutoRedirect = true;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    return sr.ReadToEnd();
+            }
+            catch { return ""; }
+        }
+    }
+}
