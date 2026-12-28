@@ -187,9 +187,15 @@ def analyze_accent_tone(audio16k: np.ndarray, sr: int = 16000, *, content_type: 
 
     try:
         from .pitch import _track_f0
-        f0, pd, _ = _track_f0(y, sr)
+        f0, pd, f0_backend = _track_f0(y, sr)
     except Exception as e:  # noqa: BLE001
         return accent_tone_unavailable(f"F0 提取失败：{type(e).__name__}: {e}", content_type=content_type, source=source, elapsed=time.time() - t0)
+    # librosa.pyin 的 voiced flag 已完成 HMM 平滑并以 fill_na=np.nan 写入 f0；其 vprob
+    # 在声线快速大跨度起伏时会降到 0.35 以下（但 f0 仍准确）。若再按 vprob 阈值二次
+    # 过滤，会把大部分真实发声帧误判为清音，导致 Linux/无 torchcrepe 环境与 GPU 环境
+    # 结果不一致。因此 pyin 分支以「f0 有限」作为浊音依据；torchcrepe 仍用 pd 阈值。
+    if f0_backend == "librosa.pyin":
+        pd = np.where(np.isfinite(f0), 1.0, 0.0)
 
     f1 = f2 = None
     formant_error = None
