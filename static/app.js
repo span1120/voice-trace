@@ -431,7 +431,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.30.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.31.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -549,7 +549,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.30</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.31</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
@@ -605,6 +605,7 @@ function renderHome() {
   </section>
 
   <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>清唱 / 无伴奏 ≠ 真唱：</b>部分 AI 可以直接输出清唱干声、去除伴奏或重新渲染人声；没有伴奏只说明少了伴奏掩蔽，不是真人证据。上传清唱素材时仍照常看模型指纹、气口、咬字、口型、声画关系与原始文件完整性；报告里的「疑似无伴奏 / 清唱」提示不参与评分，也不代表真人。</span></div>
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>战术性破绽 ≠ 真唱：</b>有些 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场或微小瑕疵，用少量「不完美」伪装真人。个别破音、小问题或一次失误只说明这一处不完美，不能作为真人或真唱的证据；请结合模型指纹、全曲音色/共鸣一致性、发声生理约束、口型声画同步、气口与原始文件完整性综合判断。</span></div>
 
   <div class="section-head reveal">
     <div><div class="eyebrow">PIPELINE</div><h2>从声音到证据链，只要一条流水线</h2><p>每一步都输出可复核的中间量；最终分数不是拍脑袋加权，而是概率校准后的对数几率融合。</p></div>
@@ -1321,14 +1322,15 @@ function drawVisualTimeline(vis) {
 
 function evGroupToneInfo(g) {
   const members = typeof evDedupeAnnMembers === 'function' ? evDedupeAnnMembers(g && g.members || []) : (g && g.members || []);
-  let ai = 0, real = 0;
+  let ai = 0, real = 0, obs = 0;
   members.forEach((m) => {
     const s = String(m && m.side || '').toLowerCase();
-    if (s === 'for_ai' || s === 'ai' || s === 'suspicious' || s === 'ai_soft') ai++;
+    if (m && m.tactical_prone) obs++;
+    else if (s === 'for_ai' || s === 'ai' || s === 'suspicious' || s === 'ai_soft') ai++;
     else if (s === 'for_real' || s === 'against_ai' || s === 'against' || s === 'real') real++;
   });
   const tone = ai > 0 && real > 0 ? (ai > real ? 'ai' : real > ai ? 'real' : 'mixed') : ai > 0 ? 'ai' : real > 0 ? 'real' : 'neutral';
-  return { ai, real, tone, unique: members.length, members };
+  return { ai, real, obs, tone, unique: members.length, members };
 }
 
 function buildEvidenceMapBlock(r, timeline, evGroupList) {
@@ -1380,7 +1382,7 @@ function buildEvidenceMapBlock(r, timeline, evGroupList) {
     const g = p.g, gid = String(g.id);
     const label = g.label || `${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)}`;
     const scopesTxt = p.scopes.join('、');
-    const counts = [p.ti.ai ? `${p.ti.ai} 疑` : '', p.ti.real ? `${p.ti.real} 反` : ''].filter(Boolean).join(' · ') || `${p.ti.unique} 条注释`;
+    const counts = [p.ti.ai ? `${p.ti.ai} 疑` : '', p.ti.real ? `${p.ti.real} 真人侧` : '', p.ti.obs ? `${p.ti.obs} 观察` : ''].filter(Boolean).join(' · ') || `${p.ti.unique} 条注释`;
     const titleText = `证据切片 ${gid} · ${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)} · ${counts} · ${p.ti.unique} 条独立注释`;
     const detail = `来源：${scopesTxt}。点击后在悬浮窗播放该切片，右侧同步标注此时间窗内的全部疑点与反证，并随进度高亮。`;
     const attrs = `data-clip-id="evmap-${esc(gid)}" data-clip-group="${esc(gid)}" data-clip-member="" data-clip-title="${esc(titleText)}" data-clip-detail="${esc(detail)}" data-clip-label="${esc(label)}" data-clip-start="${p.start.toFixed(1)}" data-clip-end="${p.end.toFixed(1)}" data-clip-side="${p.ti.tone}" data-clip-kind`;
@@ -1389,8 +1391,9 @@ function buildEvidenceMapBlock(r, timeline, evGroupList) {
       : `${attrs}="audio" data-clip-src="${esc(g.audio_url || '')}" data-clip-download="${esc(g.audio_url || '')}"`;
     const left = pct(p.start), width = Math.max(1.2, pct(p.end) - left);
     const shortTxt = p.isVid ? '视频' : '音频';
+    const parts = [p.ti.ai ? `${p.ti.ai} 疑` : '', p.ti.real ? `${p.ti.real} 真` : '', p.ti.obs ? `${p.ti.obs} 观` : ''].filter(Boolean);
     return `<button type="button" class="ev-clip-btn ev-map-block tone-${p.ti.tone}" ${media} style="left:${left.toFixed(2)}%;width:${Math.min(100 - left, width).toFixed(2)}%;top:${p.lane * 30 + 5}px" title="${esc(`${titleText}。点击悬浮窗播放（${shortTxt}）`)}">
-      <b>${esc(gid)}</b><span>${esc(p.ti.ai ? `${p.ti.ai} 疑` : '')}${p.ti.ai && p.ti.real ? ' · ' : ''}${esc(p.ti.real ? `${p.ti.real} 反` : (!p.ti.ai ? `${p.ti.unique} 注` : ''))}</span>
+      <b>${esc(gid)}</b><span>${esc(parts.length ? parts.join(' · ') : `${p.ti.unique} 注`)}</span>
     </button>`;
   }).join('') : `<div class="ev-map-empty">没有达到入链阈值的证据切片；仍可查看下方各专项模块与模型曲线</div>`;
   const itemsHtml = placed.length ? `<div class="ev-map-items">${placed.map((p) => `<span class="ev-map-item tone-${p.ti.tone}"><b>${esc(p.g.id)}</b> ${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)} · ${p.ti.ai ? `${p.ti.ai} 疑` : ''}${p.ti.ai && p.ti.real ? ' / ' : ''}${p.ti.real ? `${p.ti.real} 反` : ''}${!p.ti.ai && !p.ti.real ? `${p.ti.unique} 条注释` : ''} · ${esc(p.scopes.join('、'))}</span>`).join('')}</div>` : '';
@@ -1405,9 +1408,10 @@ function buildEvidenceMapBlock(r, timeline, evGroupList) {
       <div class="ev-map-badges"><span class="chip ${sus.length ? 'ai' : 'neutral'}">模型高疑时段 ${sus.length} 段</span><span class="chip cyan">去重切片 ${groups.length} 组</span>${info.is_video ? `<span class="chip">视频切片 · 带画面与声音</span>` : `<span class="chip">音频切片</span>`}</div>
     </div>
     <div class="ev-map-legend">
-      <span><i class="ev-map-dot tone-ai"></i>以疑点/反证数较多的一侧着色</span>
-      <span><i class="ev-map-dot tone-real"></i>反证/自然线索占多</span>
-      <span><i class="ev-map-dot tone-mixed"></i>疑点与反证数量相当</span>
+      <span><i class="ev-map-dot tone-ai"></i>以 AI 疑点 / 真人侧线索较多的一侧着色</span>
+      <span><i class="ev-map-dot tone-real"></i>真人侧线索占多（旁证）</span>
+      <span><i class="ev-map-dot tone-mixed"></i>疑点与真人侧线索数量相当</span>
+      <span><i class="ev-map-dot tone-neutral"></i>仅局部破绽观察（易被战术模仿）</span>
       <span><i class="ev-map-dot sus"></i>模型高疑窗（≥78%）</span>
     </div>
     <div class="ev-map-row">
@@ -1493,7 +1497,10 @@ function renderResult(r) {
   ];
   // 证据：后端按强度截取前 8 条，前端完整展示，避免新证据被旧的 6 条上限截掉
   const reasonsAi = (ex.for_ai || []).slice(0, 8);
-  const reasonsReal = (ex.for_real || []).slice(0, 8);
+  // v1.31 证据分级：统计型/结构性真人侧线索 vs 易被 AI 战术模仿的局部破绽观察
+  const allRealReasons = (ex.for_real || []);
+  const reasonsReal = allRealReasons.filter((x) => !x || !x.tactical_prone).slice(0, 8);
+  const reasonsProne = allRealReasons.filter((x) => x && x.tactical_prone).slice(0, 6);
   let reasonUid = 0;
   // v1.19 证据切片：不再按组播放。每条证据都可单独打开悬浮窗，同切片疑点/反证在悬浮窗旁同步注释
   const evClipsMeta = r.evidence_clips || {};
@@ -1527,7 +1534,8 @@ function renderResult(r) {
   };
   const reasonList = (list, emptyText, sideKey) => list.length ? list.map((x, i) => {
     const key = `evclip-${++reasonUid}`;
-    return `<div class="reason"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)}</p><p class="reason-detail">${esc(x.detail)}</p>${clipHtml(x, key, sideKey)}</div></div>`;
+    const tacticalBadge = x.tactical_prone ? '<span class="chip neutral reason-tactical-chip" title="局部破音、小瑕疵等容易被 AI 故意模仿，不能作为真唱证据">观察 · 易被战术模仿</span>' : '';
+    return `<div class="reason${x.tactical_prone ? ' is-tactical-observation' : ''}"><div class="reason-num">${String(i + 1).padStart(2, '0')}</div><div><p class="reason-title">${esc(x.title)} ${tacticalBadge}</p><p class="reason-detail">${esc(x.detail)}</p>${x.tactical_note ? `<p class="reason-tactical-note">${icon('info', 12)} ${esc(x.tactical_note)}</p>` : ''}${clipHtml(x, key, sideKey)}</div></div>`;
   }).join('') : `<div class="reason-empty">${esc(emptyText)}</div>`;
   const clipGuideHtml = evClipCount > 0 ? `<div class="ev-clip-guide">${icon('layers', 15)}<span><b>切片悬浮窗：</b>每条证据都可独立点击「悬浮窗播放」。播放时右侧会同步标注落在同一时间窗内的全部疑点与反证；播放进度经过某个疑点的时间范围时自动高亮，点击注释里的时间可跳到对应秒。</span></div>` : '';
   const limits = (ex.limitations || []).map((x) => `<li>${esc(x)}</li>`).join('');
@@ -2516,7 +2524,7 @@ function renderResult(r) {
     ${clipGuideHtml}
     <div class="evidence-grid">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「疑似 AI」的证据</h3><span>${reasonsAi.length} 条</span></div>${reasonList(reasonsAi, '本次没有足够强的 AI 倾向证据。', 'ai')}</div>
-      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实录音」的反证</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到明确的反向证据。', 'real')}</div>
+      <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真人 / 自然演唱」的线索（旁证）</h3><span>${reasonsReal.length} 条</span></div>${reasonList(reasonsReal, '本次没有观察到统计型真人侧线索。', 'real')}${reasonsProne.length ? `<div class="tactical-obs-box"><div class="tactical-obs-head"><b>${icon('info', 14)} 易被战术模仿的局部破绽</b><span>${reasonsProne.length} 条观察 · 不计作真唱证据</span></div><p>以下条目只是局部破音、走音、小瑕疵或自然抖动等现象；高级 AI 可以故意演出来，因此不计入真唱反证，也不参与评分。仍保留切片供人工回放核对。</p>${reasonList(reasonsProne, '', 'real')}</div>` : ''}</div>
     </div>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 必须一起读的局限与复核建议</h3><ul>${limits || '<li>无额外限制。</li>'}</ul>
       <div class="formula-box"><b>融合公式</b> · ${esc(ex.formula || '')}<br><b>参与权重（按可用模型自动归一化）</b> · ${esc(weightsStr || '—')}<br><b>概率校准</b> · p(AI)=sigmoid((阈值−bona fide logit)/T)：AASIST4 阈值 −0.8047 / T=1.05；Spectra 阈值 −1.0625 / T=1.10；SOFIA（歌声）直接取 softmax(合成歌曲类)。手工声学维度只作为解释与置信度旁证，不直接抬高或拉低 P(AI)。<br><b>v1.9 跨源强一致校准（仅歌曲）</b> · 旧歌曲融合把 33% 权重给在歌声上域偏移明显的 Spectra、15% 给接近随机的 SOFIA 单分支，并在双视角冲突时 65% 压向被伴奏掩蔽的混音；当多源独立模型同时高置信指向 AI 时，设保守证据下限：<b>强一致 86%</b>（AASIST4 人声 ≥90% 且 ≥90% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%），<b>中高一致 74%</b>（AASIST4 人声 ≥65% 且 ≥65% 窗口过半 + Spectra 人声 ≥50% 且 ≥50% 窗口过半 + SOFIA ≥45% + AST-Music ≥90%）。只抬高被稀释的强一致样本，不重复加 logit、不改未触发样本的融合分。</div>
@@ -2582,7 +2590,7 @@ function renderResult(r) {
   // 优先复核：从证据链中挑最值得先看的 3 条 AI 线索 + 1 条反证，一条点击直达悬浮窗切片
   const quickItems = [
     ...reasonsAi.slice(0, 3).map((x, i) => ({ x, key: `evclip-${i + 1}`, side: 'ai', sideLabel: 'AI 线索' })),
-    ...reasonsReal.slice(0, 1).map((x, j) => ({ x, key: `evclip-${reasonsAi.length + j + 1}`, side: 'real', sideLabel: '真实反证' })),
+    ...reasonsReal.slice(0, 1).map((x, j) => ({ x, key: `evclip-${reasonsAi.length + j + 1}`, side: 'real', sideLabel: '真人侧线索' })),
   ];
   const quickReviewHtml = quickItems.length ? `
     <section class="panel quick-review reveal" aria-label="优先复核证据">
@@ -2610,6 +2618,11 @@ function renderResult(r) {
   const acc = (content && typeof content.accompaniment === 'object' && content.accompaniment) ? content.accompaniment : {};
   const acapellaHtml = (acc.available && acc.likely_vocal_only) ? `
     <div class="guide-note guide-note--amber acapella-alert reveal" role="note">${icon('alert', 15)}<span><b>疑似无伴奏 / 清唱提示${acc.accompaniment_ratio_pct != null ? `（伴奏能量约 ${Number(acc.accompaniment_ratio_pct).toFixed(1)}%，仅作提示）` : ''}：</b>清唱 / 无伴奏只说明少了伴奏掩蔽，<b>不等于真唱</b>——部分 AI 可以直接生成干声、去除伴奏或重新渲染人声。该提示仅依据 Demucs 分离能量估计，<b>不参与评分与判决</b>；请继续看模型指纹、气口、咬字、口型与原始文件完整性。</span></div>` : '';
+  const tactical = (r.tactical_flaw && typeof r.tactical_flaw === 'object') ? r.tactical_flaw : {};
+  const tacticalApplies = !noVoice && tactical.applies !== false;
+  const tacticalProneCount = Number(tactical.prone_count || reasonsProne.length || 0);
+  const tacticalHtml = tacticalApplies ? `
+    <div class="guide-note guide-note--amber tactical-alert reveal" role="note">${icon('alert', 15)}<span><b>战术性破绽 ≠ 真唱：</b>部分 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、微小瑕疵或战术性停顿，用少量「不完美」伪装真人。真实演唱也会有瑕疵，但<b>个别破音、小问题或一次失误只说明这一处不完美，不能作为真人或真唱的证据</b>——高级 AI 可以故意「演」出破绽。${tacticalProneCount > 0 ? `本次已将 <b>${tacticalProneCount} 条</b>局部破绽/自然表象观察降级展示，不计入真唱反证。` : ''}请继续结合模型指纹、全曲音色/共鸣一致性、发声生理约束、口型声画同步、气口与原始文件完整性综合判断。<b>本边界不参与评分、置信度或判决。</b></span></div>` : '';
   const hasAudioBlocks = [pitchBlock, physiologyBlock, articulationBlock, environmentBlock, prosodyBlock, multivoiceBlock, speechSongBlock, accentToneBlock, mechanicalFeelBlock].some(Boolean);
   const navItems = [['verdictHero', '总览']];
   if (interactionCardHtml) navItems.push(['sec-interaction', '互动记录']);
@@ -2660,6 +2673,7 @@ function renderResult(r) {
   </section>
 
   ${acapellaHtml}
+  ${tacticalHtml}
   ${quickReviewHtml}
   ${interactionCardHtml}
 
@@ -2720,7 +2734,7 @@ function renderResult(r) {
   ${(!noVoice && rowsHtml) ? `<div id="sec-windows"><div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
   <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section></div>` : ''}
 
-  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。<b>清唱 / 无伴奏只说明少了伴奏掩蔽，不等于真唱：部分 AI 可直接生成干声、去除伴奏或重新渲染人声，请勿把“清唱 / 无伴奏”当真人证据。</b>视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
+  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。<b>清唱 / 无伴奏只说明少了伴奏掩蔽，不等于真唱：部分 AI 可直接生成干声、去除伴奏或重新渲染人声，请勿把“清唱 / 无伴奏”当真人证据。战术性破绽也不等于真唱：部分 AI 会故意漏出破音、走音、沙哑、喘息或小瑕疵伪装真人，个别局部不完美只作观察，不能作为真人或真唱的证据。</b>视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
 
   // 动效：环形分数、sparkline、时间轴
   requestAnimationFrame(() => {
@@ -2814,7 +2828,7 @@ function initResultInteractions(r, ctx) {
           </div>
           <aside class="ev-float-side" aria-label="同切片疑点注释">
             <div class="ev-float-side-head"><b>同切片疑点注释</b><span id="evFloatAnnCount" class="ev-float-count">0 条</span></div>
-            <p class="ev-float-side-sub">同一时间窗内的全部疑点与反证（含口腔、表情、多声源等辅助模块）。<b class="tone-ai-t">红</b>=支持疑似 AI，<b class="tone-warn-t">琥珀</b>=支持修音，<b class="tone-real-t">绿</b>=支持真实反证。播放到某个疑点区间会自动高亮；点时间即可跳到对应秒。</p>
+            <p class="ev-float-side-sub">同一时间窗内的全部疑点与反证（含口腔、表情、多声源等辅助模块）。<b class="tone-ai-t">红</b>=支持疑似 AI，<b class="tone-warn-t">琥珀</b>=支持修音，<b class="tone-real-t">绿</b>=真人侧线索（仅旁证；破音/小瑕疵等易被战术模仿的局部破绽只作观察，不计作真唱证据）。播放到某个疑点区间会自动高亮；点时间即可跳到对应秒。</p>
             <div id="evFloatAnnMeta" class="ev-float-ann-meta"></div>
             <div id="evFloatAnnList" class="ev-float-ann-list"></div>
           </aside>
@@ -2858,6 +2872,7 @@ function initResultInteractions(r, ctx) {
           id: m.id || `m${idx + 1}`, scope: m.scope || '证据', side,
           sideLabel: m.side_label || side || '证据', tone: evSideTone(side),
           title: m.title || '未命名证据', detail: m.detail || '',
+          tacticalProne: !!m.tactical_prone, tacticalNote: m.tactical_note || '',
           ranges, anchor: m.anchor || (ranges.length ? 'evidence' : 'fallback'),
           you: !!(memberId && mergedIds.includes(memberId)),
         };
@@ -2867,7 +2882,7 @@ function initResultInteractions(r, ctx) {
       const side = btn.dataset.clipSide === 'real' ? 'for_real' : 'for_ai';
       anns = [{
         id: memberId || 'current', scope: '当前证据', side,
-        sideLabel: side === 'for_real' ? '支持真实反证' : '支持疑似 AI', tone: evSideTone(side),
+        sideLabel: side === 'for_real' ? '真人侧线索（非定性）' : '支持疑似 AI', tone: evSideTone(side),
         title: btn.dataset.clipTitle || '当前证据', detail: btn.dataset.clipDetail || '', ranges: [], anchor: 'fallback', you: true,
       }];
     }
@@ -2909,10 +2924,11 @@ function initResultInteractions(r, ctx) {
       const pts = m.ranges.length
         ? `<div class="ev-ann-points">${m.ranges.map((rr) => `<button type="button" class="ev-ann-point" data-seek="${rr[0]}" title="让悬浮窗播放器跳到 ${esc(fmtTimeShort(rr[0]))}（切片段内 +${Math.max(0, rr[0] - clipStart).toFixed(1)} s）"><span class="ev-ann-point-ico">⏱</span>${esc(fmtTimeShort(rr[0]))}–${esc(fmtTimeShort(rr[1]))} · 跳到此处</button>`).join('')}</div>`
         : `<div class="ev-ann-points"><span class="ev-ann-anchor">${m.anchor === 'fallback' ? '无独立时间点 · 按时间轴高疑窗回放' : '随整个切片回放'}</span></div>`;
-      return `<article class="ev-ann tone-${m.tone}${you ? ' is-clicked' : ''}" data-ann-idx="${idx}"${m.ranges.length ? ' role="button" tabindex="0" title="点击跳到该疑点的起始时刻"' : ''}>
-        <div class="ev-ann-head"><span class="ev-ann-num">${idx + 1}</span><span class="ev-ann-scope">${esc(m.scope)}</span><span class="ev-ann-side tone-${m.tone}">${esc(m.sideLabel)}</span>${you ? '<span class="ev-ann-you">你点的证据</span>' : ''}<span class="ev-ann-hitlabel">正在命中</span></div>
+      return `<article class="ev-ann tone-${m.tone}${you ? ' is-clicked' : ''}${m.tacticalProne ? ' is-tactical-observation' : ''}" data-ann-idx="${idx}"${m.ranges.length ? ' role="button" tabindex="0" title="点击跳到该疑点的起始时刻"' : ''}>
+        <div class="ev-ann-head"><span class="ev-ann-num">${idx + 1}</span><span class="ev-ann-scope">${esc(m.scope)}</span><span class="ev-ann-side tone-${m.tone}">${esc(m.sideLabel)}</span>${m.tacticalProne ? '<span class="ev-ann-you">仅观察 · 易被战术模仿</span>' : ''}${you ? '<span class="ev-ann-you">你点的证据</span>' : ''}<span class="ev-ann-hitlabel">正在命中</span></div>
         <div class="ev-ann-title">${esc(m.title)}</div>
         <p class="ev-ann-detail">${esc(m.detail || '该条没有更详细的文字说明，请结合时间点与原切片判断。')}</p>
+        ${m.tacticalProne ? `<p class="ev-ann-detail">${esc(m.tacticalNote || '局部破音/小瑕疵只作观察，不能作为真唱证据。')}</p>` : ''}
         ${pts}
       </article>`;
     }).join('');
@@ -3465,6 +3481,7 @@ const GUIDE_MYTHS = [
   ['“画面精致、滤镜重，就是 AI 换脸”', '美颜瘦脸、补帧、夜景降噪和低码率压缩都会让牙齿、手指、边缘变形。要看<b>连续多帧</b>的结构是否稳定，单帧截图不能当证据。'],
   ['“有一个镜头口型对不上，就是假唱”', '转码、蓝牙、直播链路、镜头切换、麦克风挡嘴都会造成错位。只有<b>不同句子、不同口型都系统性对不上</b>，才值得进一步取证。'],
   ['“修音分高，就是 AI 假唱”', '修音是给真人音高“校直线”，AI 是生成声音；前者保留真人的呼吸、咬字与唇齿噪声。报告里修音分与音频 AI 分是两套独立结论，要分开读。'],
+  ['“破音、走音、小瑕疵，就是真人”', '高级 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场或微小停顿，用少量“不完美”伪装真人。个别局部破绽只说明这一处不完美，<b>不能作为真人或真唱的证据</b>；要看破绽是否牵动整条生理链、是否留下恢复成本、换任务后是否还会出现，以及模型与多源证据是否一致。'],
 ];
 
 function guideCueCard(c) {
@@ -3690,6 +3707,8 @@ function renderGuide() {
 
   <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>先纠正一个常见误判：清唱 / 无伴奏 ≠ 真唱。</b>有些 AI 可以直接输出清唱干声，或用去伴奏、重渲染把人声单独留下来；没有伴奏只说明少了“伴奏掩蔽”，不是真人证据。互动时可以让对方清唱来听气息、咬字与口型，但不要因为“清唱很稳、有换气、没有伴奏”就放下怀疑；如果报告提示「疑似无伴奏 / 清唱」，那只是提示，不参与评分，也不代表真人。</span></div>
 
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>再纠正一个常见误判：战术性破绽 ≠ 真唱。</b>高级 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、微小瑕疵或战术性停顿，用少量“不完美”伪装真人。真实演唱也会有瑕疵，但个别破音或一次小问题只说明这一处不完美，<b>不能当真人证据</b>；要看破绽前后颈肩、呼吸、口型与共鸣是否连成一条生理链，是否留下恢复成本，换一种任务后是否复现，再用检测台做多证据复核。</span></div>
+
   <div class="section-head">
     <div><div class="eyebrow">START HERE</div><h2>30 秒选路线：你手上是哪一种素材？</h2><p>素材不同，先看的地方不同。三条路线可以叠加，不必只选一条。</p></div>
   </div>
@@ -3854,7 +3873,7 @@ function renderGuide() {
   </section>
 
   <div class="section-head">
-    <div><div class="eyebrow">PART 06 · MYTHS &amp; LIMITS</div><h2>七个常见误判：不要冤枉真人，也不要放过拼贴</h2><p>人工听看最容易出错的地方，往往是把某一个现象当成铁证，包括把“清唱 / 无伴奏”误当成真唱。每条“可疑”都要先找得到合理解释。</p></div>
+    <div><div class="eyebrow">PART 06 · MYTHS &amp; LIMITS</div><h2>八个常见误判：不要冤枉真人，也不要放过拼贴</h2><p>人工听看最容易出错的地方，往往是把某一个现象当成铁证，包括把“清唱 / 无伴奏”或“故意露出的破音、小瑕疵”误当成真唱。每条“可疑”都要先找得到合理解释。</p></div>
   </div>
   <div class="guide-myth-grid">${mythCards}</div>
   <div class="ethics-banner reveal">
@@ -3993,13 +4012,13 @@ const INTERACT_LAYERS = [
     strength: '中强线索 · 需控尺度',
     tests: [
       {
-        id: 't10', name: '破音、喊唱、真假声切换', brief: '让声音离开精修舒适区：听破音是否带真实声带失控和身体反应，还是像贴上去的效果。',
-        script: '“这句高音可以用真声顶一下吗，破音也没关系，不用修得那么完美。”或“先轻轻唱，再用喊唱的感觉唱同一句。”',
-        watch: '破音瞬间音高是否掉、有没有气声/嘶哑、颈部与下颌是否用力、有没有吸气或笑场；之后恢复是否自然；真声/假声切换时音色和共鸣是否变化。',
-        human: '真人顶高音可能出现音高失守、破音、换气变急、脸和脖子用力，之后笑着重来；专业歌手也可能稳稳唱住。',
-        ai: 'AI/修音可能始终光滑无失控，或“破音”像单独贴上去的音效：音色与前后不连续、身体没反应；换声区可能全程同一音色。',
-        caution: '一次破音不证明真人，完美高音也不证明 AI；故意逼唱高音/破音可能伤嗓，只试一次，对方不舒服立刻停止。',
-        next: '记录破音/换声时身体与声音是否同步；继续做笑咳或遮挡测试。',
+        id: 't10', name: '破音、喊唱、真假声切换（破音不等于真唱）', brief: '让声音离开精修舒适区：看破音是否牵动整条生理链与恢复成本，还是像提前设计好的“战术性瑕疵”；单次破音不能当真人证据。',
+        script: '“这句高音可以用真声顶一下吗，破音也没关系，不用修得那么完美。”或“先轻轻唱，再用喊唱的感觉唱同一句。”只在对方愿意且嗓子舒服时试一次。',
+        watch: '破音前后 3 秒连起来看：音高是否真的失守、有没有气声/嘶哑、颈肩与下颌是否用力、呼吸是否被打乱、之后恢复是否带短暂不稳或笑场；再换一句或换任务，看破绽是否只在被要求时“按时出现”。',
+        human: '真人顶高音可能出现音高失守、破音、换气变急、脸和脖子用力，之后笑着重来或需要清嗓；专业歌手也可能稳稳唱住。但真人的破绽有体能成本，通常不会演完立刻零成本回到完美参数。',
+        ai: '高级 AI 假唱会故意漏出破音、走音、沙哑、喘息或小瑕疵，专门用来伪装真人；可疑处是“破音”像单独贴上去的音效、音色与前后不连续、颈肩和口型没有对应发力、演完立即回到完全相同的完美参数，或每次都在同一位置用同一种模板失误。',
+        caution: '关键边界：无论破音多逼真，都不能单独证明真人——战术性破绽只作观察，不进入真唱反证，也不计分。完美高音也不证明 AI；故意逼唱高音/破音可能伤嗓，只试一次，对方不舒服立刻停止。',
+        next: '记录破音/换声前后 3 秒身体与声音的连贯性；继续做笑咳或遮挡测试，把原文件交检测台做多证据复核。',
       },
       {
         id: 't11', name: '笑、咳、叹气、喝水打断', brief: '突发非歌曲声音最难提前对齐：听声音是否被真实呼吸事件打断。',
@@ -4160,13 +4179,22 @@ const INTERACT_DEEP = [
     record: '对应记录项：T08 改调',
   },
   {
-    id: 'crack', tag: '高频 03 · 破音', title: '“破音也没关系”：听破音前后的身体反应',
-    mechanism: '真实破音是声带闭合与气息控制瞬间失守，会牵动颈部、下颌、呼吸和后续恢复；AI/修音通常保留完美输出，或把破音作为采样贴在音轨上。',
-    how: '在对方愿意且嗓子舒服的前提下，只试一次“用真声顶一下，破音没关系”；观察破音前后 3 秒，而不是只听破音本身。',
-    human: '真破音带音高掉落、气声/嘶哑、颈肩用力、吸气、笑场和重来；恢复后声音会有一小段不稳。',
-    ai: 'AI/修音常见一直完美、破音像贴片（音色/空间与前后不一致）、身体没有用力反应；也可能高音全程同一音色。',
-    caution: '专业歌手可以稳稳唱住；故意破音可能伤嗓，绝不催促、不反复逼唱、不嘲笑；完美高音或一次破音都不是单独证据。',
+    id: 'crack', tag: '高频 03 · 破音', title: '“破音也没关系”：真破音有成本，战术性破音可能演得很像',
+    mechanism: '真实破音是声带闭合与气息控制瞬间失守，会牵动颈部、下颌、呼吸和后续恢复成本；但高级 AI 假唱也会故意漏出破音、走音或沙哑，用少量“不完美”伪装真人，所以破音本身既不能证明真人，也不能证明 AI。',
+    how: '在对方愿意且嗓子舒服的前提下，只试一次“用真声顶一下，破音没关系”；观察破音前后 3 秒，而不是只听破音本身，再换一句或换任务看是否复现。',
+    human: '真破音带音高掉落、气声/嘶哑、颈肩用力、吸气、笑场和重来；恢复后常有一小段不稳或需要清嗓，有体能成本。',
+    ai: '高级 AI 会故意“演”出破音、小瑕疵；可疑处是破音像贴片（音色/空间与前后不一致）、身体没有发力反应、演完立刻回到同样的完美参数、总在同一位置重复同一种模板失误，或只在你提出要求后才出现。',
+    caution: '关键边界：<b>个别破音、走音、小瑕疵不能作为真人或真唱证据</b>，只作观察记录，不进入真唱反证。专业歌手可以稳稳唱住；故意破音可能伤嗓，绝不催促、不反复逼唱、不嘲笑；完美高音或一次破音都不是单独证据。',
     record: '对应记录项：T10 破音/喊唱/真假声',
+  },
+  {
+    id: 'tactical', tag: '高频 07 · 战术性破绽', title: '故意唱错、破音、喘一下：怎么识别“演出来的不完美”',
+    mechanism: '高级 AI 假唱知道“太完美反而假”，会故意漏出破音、走音、沙哑、喘息、笑场、微小停顿或一次小失误，用少量“不完美”换取真人观感。真实破绽是生理链失控后的连锁反应；演出来的破绽更像局部贴片或按脚本触发的表演。',
+    how: '不要只盯着“有没有瑕疵”，而是做三组对照：① 破绽前后 3–5 秒看颈肩、吸气、口型、恢复成本是否连成一条链；② 换一句歌词、换一个音区或换一种任务，看破绽是否只在被要求时按时出现；③ 观察是否总在同一位置用同一种模板失误（同一种破音、同一种喘息长度、演完立即恢复同一完美参数）。',
+    human: '真人的小失误通常有上下文：气息不足、音区顶不住、嗓子疲劳、动作分心；失误后会短暂不稳、清嗓、笑场、调整气息或换一种处理，多次尝试的破绽位置和形态会有自然差异。',
+    ai: 'AI 或预录轨可能“故意漏破绽”：破音/喘息像单独插入的音效，与前后音色、空间、音量不连续；身体没有相应用力或恢复；失误后立刻零成本回到完全相同的完美参数；换任务后同一破绽消失或只在固定句反复出现。',
+    caution: '关键边界：<b>就算破绽看起来很像真人，也只能记作观察点，不能作为真唱或真人证据。</b>不要因为“故意破绽”反向认定对方一定是 AI 演的，也不要逼对方连续唱破音——保护嗓子和尊严优先；把原文件送检测台看模型指纹、全曲音色/共鸣一致性、口型声画同步与气口。',
+    record: '对应记录项：T10 破音/喊唱、T09 战术性停顿；仅观察、不计作真唱证据',
   },
   {
     id: 'pause', tag: '高频 04 · 战术停顿', title: '突然停两秒：看哪几层在同一毫秒消失',
@@ -4209,13 +4237,15 @@ const INTERACT_BRANCHES = [
   ['一闭嘴哼鸣/遮嘴/侧脸就断声', '视觉嘴型门控，或播放在看“嘴是否可见”。', '先确认没挡麦；重复两次并换侧脸/低头；记录每次触发的时间点。'],
   ['手拿远麦、转身，声音完全不变', '声音可能不经过现场拾音链；预录/固定轨尤其常见。', '检查是否头戴麦/压限器；录屏并送检测台做物理一致性与声画复核。'],
   ['破音/高音时身体和声音完全脱节', 'AI/修音或预制效果可能；真人也可能紧张。', '只试一次，不逼唱；看颈肩、吸气、恢复与音色衔接，结合生理证据链。'],
+  ['对方故意破音、走音、喘一下、唱错一句', '可能真是状态失误，也可能是 AI “战术性破绽”演出来的不完美。', '不要立刻判真人；看破绽前后 3–5 秒生理链、恢复成本、换任务后是否复现；记观察点并送检测台，不逼对方重复伤嗓动作。'],
+  ['破音、卡顿后立刻回到一模一样的完美参数', '可能是预录/实时驱动插入的战术性瑕疵，也可能是修音与垫音；仍只是线索。', '核对破绽处音色、空间与口型是否连续；换一句再试；保留原文件用模型与多源证据收敛。'],
   ['所有互动都完成得完美', '高配实时 AI 可能通过；也可能是很强、状态很好的真人。', '不能判真人；看长时疲劳、即兴微差、原文件与检测台，保留不确定性。'],
 ];
 
 const INTERACT_STORE_KEY = 'vt_interact_record_v1';
 const INTERACT_PENDING_KEY = 'vt_interact_pending_attach_v1';
 const INTERACT_SCHEMA = 'voicetrace.interaction.v1';
-const INTERACT_STATE_LABELS = { normal: '正常 / 像真人', abnormal: '发现异常', unknown: '待复核', done: '已记录' };
+const INTERACT_STATE_LABELS = { normal: '正常 / 未见异常', abnormal: '发现异常', unknown: '待复核', done: '已记录' };
 const INTERACT_DISCLAIMER = '互动记录只是疑点线索，不是判决或分数；需结合原始音视频、检测报告与人工复核，不能作为公开指控、网暴或骚扰他人的依据。';
 const interactTid = (id) => String(id || '').replace(/^t/i, 'T');
 const interactNowIso = () => new Date().toISOString();
@@ -4660,7 +4690,7 @@ function renderInteract() {
   const recGroups = INTERACT_LAYERS.map((l) => {
     const opts = l.id === 'l0'
       ? '<option value="">未做</option><option value="done">已记录</option>'
-      : '<option value="">未测</option><option value="normal">正常 / 像真人</option><option value="abnormal">发现异常</option><option value="unknown">待复核</option>';
+      : '<option value="">未测</option><option value="normal">正常 / 未见异常</option><option value="abnormal">发现异常</option><option value="unknown">待复核</option>';
     return `<div class="interact-rec-group">
       <h4><span>${l.num} · ${l.tag}</span><span class="interact-rec-progress" data-rec-progress="${l.id}">0/${l.tests.length}</span></h4>
       ${l.tests.map((t) => `<label class="interact-rec-item"><span><b>${interactTid(t.id)}</b> ${t.name}<i>${t.brief}</i></span><select class="interact-select" data-interact-state="${t.id}" aria-label="${interactTid(t.id)} ${t.name}">${opts}</select></label>`).join('')}
@@ -4678,7 +4708,8 @@ function renderInteract() {
     ['“改词改不动，就一定是 AI”', '也可能是预录真唱、没听清、不会即兴或平台限制。记录声、画、字幕哪一轨没变，交检测台判断是不是 AI 合成。'],
     ['“闭口没声，就一定是 AI”', '正常歌手被要求闭嘴唱歌也会停；必须明确测试“闭口哼鸣”，还要排除手挡住麦克风、离麦太远。'],
     ['“一停全停，就一定是 AI”', '导播、声卡一键静音、平台延迟也会让整轨同时停；要看伴奏是否也停、有无混响尾音，并重复两次。'],
-    ['“破音、笑场，就一定是真人”', '真人和高配 AI 都可能出现或模拟这些现象；一次破音只说明那一刻像人，不能单独证明整套声音是真人。'],
+    ['“破音、笑场，就一定是真人”', '真人和高级 AI 都可能出现或故意模拟这些现象；一次破音只说明那一刻出现了不完美，<b>不能单独证明整套声音是真人，也不能作为真唱证据</b>。'],
+    ['“AI 只会唱得完美，不可能有破音和小瑕疵”', '高级 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、微小停顿或一次小失误，用少量“不完美”伪装真人。要看破绽前后生理链、恢复成本、换任务后是否复现与多源证据，不能把瑕疵当真人证据。'],
     ['“画质糊、口型慢半拍，就是 AI”', '美颜滤镜、低码率、蓝牙耳返、投屏、切镜头、平台延迟都会造成错位；看连续多句是否系统性脱节。'],
     ['“所有互动都过了，就是真人”', '高配端到端实时生成可能通过常规互动；反过来真人也可能拒绝配合或状态不好。互动只是漏斗的一层。'],
   ];
@@ -4712,6 +4743,8 @@ function renderInteract() {
 
   <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>先纠正一个常见误判：清唱 / 无伴奏 ≠ 真唱。</b>部分 AI 可以直接生成干声、去除伴奏或重新渲染人声，专业歌手清唱也可以很稳。互动时可以让对方清唱来剥掉伴奏掩蔽、听换气与咬字，但不要因为“清唱很稳、有换气、没伴奏”就放下怀疑；如果检测报告提示「疑似无伴奏 / 清唱」，那只是不参与评分的提示，不代表真人。还要结合口型、声画、唱说差异与模型证据一起判断。</span></div>
 
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>再纠正一个常见误判：战术性破绽 ≠ 真唱。</b>有些 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、小瑕疵或战术性停顿，用少量“不完美”伪装真人。真人的破绽通常有生理链和恢复成本，但演出来的破绽也可能很像；<b>无论破音、唱错或小失误多逼真，都只能记作观察点，不能当真人或真唱的证据</b>。不要凭一次破音就放下怀疑，也不要逼对方反复伤嗓。</span></div>
+
   <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>先听一层“机械感”：</b>廉价 AI 假唱常带很重的电子味、金属味、机器人味——高频过纯缺少气声、每个长音都是同频同幅的固定颤音、长音力度像被钉死。这类对手<b>互动时可能露破绽，听感上也较好分辨</b>；高级 AI 会把气声、颤音漂移与力度微动态一起做出来，更像真人，需要靠改词、改调、破音、战术停顿、气口、口颌与声画一致性等更多层去问。听到机械感可作第一条线索，但不要只凭“像电子音”就公开指控，请把原文件交给检测台的「廉价 AI 声学机械感」面板核对对应音频切片。</span></div>
 
   <div class="section-head">
@@ -4737,7 +4770,7 @@ function renderInteract() {
   <div class="interact-layers">${INTERACT_LAYERS.map(interactLayerCard).join('')}</div>
 
   <div class="section-head">
-    <div><div class="eyebrow">PART 03 · HIGH-FREQUENCY BREAKPOINTS</div><h2>六个高频破绽，单独拆开讲清楚</h2><p>改词、改调、破音、战术停顿、嘴型门控、遮挡换麦——这六类最容易在直播里观察到，也最容易被误读。每一张卡都把原理、做法、真实现场、常见破绽和误判边界放在一起。</p></div>
+    <div><div class="eyebrow">PART 03 · HIGH-FREQUENCY BREAKPOINTS</div><h2>七个高频破绽，单独拆开讲清楚</h2><p>改词、改调、破音、战术停顿、嘴型门控、遮挡换麦，以及“故意漏破绽”的战术性瑕疵——这七类最容易在直播里观察到，也最容易被误读。每一张卡都把原理、做法、真实现场、常见破绽和误判边界放在一起。</p></div>
   </div>
   <div class="interact-deep-grid">${INTERACT_DEEP.map(interactDeepCard).join('')}</div>
 
@@ -4799,7 +4832,7 @@ function renderInteract() {
   <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>一个必须说清楚的边界：</b>互动法更擅长识别“假唱 / 对口型 / 实时驱动”的声画—生理脱节，但它不能单独证明声音一定是 AI 合成——预录真人原唱对口型也是假唱，真唱也可能用实时修音/变声。反过来，高配 AI 也可能通过很多互动。要回答“是不是 AI 生成”，请把原文件交给 VoiceTrace 的声音模型、证据链与同曲鉴定，互动记录只负责帮你找到该查哪一段。</span></div>
 
   <div class="section-head">
-    <div><div class="eyebrow">PART 07 · COMMON MISREADINGS</div><h2>七个常见误读：不要冤枉真人，也不要放过拼贴</h2><p>互动中最容易犯的错，是把“和我想的不一样”直接当成“AI”，或者把“清唱无伴奏”直接当成“真人”。每一条异常都先找一个非 AI 的解释。</p></div>
+    <div><div class="eyebrow">PART 07 · COMMON MISREADINGS</div><h2>八个常见误读：不要冤枉真人，也不要放过拼贴</h2><p>互动中最容易犯的错，是把“和我想的不一样”直接当成“AI”，或者把“清唱无伴奏”“故意露出的破音、小瑕疵”直接当成“真人”。每一条异常都先找一个非 AI 的解释，每一条瑕疵都先问一句“是否可能是战术性破绽”。</p></div>
   </div>
   <div class="guide-myth-grid">${mythItems.map(([t, p], i) => `<article class="panel guide-myth reveal"><span class="guide-myth-x">误读 ${String(i + 1).padStart(2, '0')}</span><h3>${t}</h3><p><b>更合理的解释：</b>${p}</p></article>`).join('')}</div>
 
@@ -4855,6 +4888,7 @@ function renderTech() {
     ].map(([ic, t, d]) => `<div class="flow-node"><div class="fn-ico">${icon(ic, 17)}</div><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
   <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>特别提醒：清唱 / 无伴奏不是真唱证据。</b>有些 AI 支持直接输出清唱干声，或用去伴奏 / 重渲染单独留下人声；没有伴奏只说明缺少伴奏掩蔽，不能降低怀疑。检测台的人声分离能量估计仅用于提示“疑似无伴奏 / 清唱”，不参与任何评分、置信度或判决；看到清唱提示仍要看模型指纹、气口、咬字、声画与原始文件完整性。</span></div>
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>特别提醒：战术性破绽不是真唱证据。</b>部分 AI 假唱会故意漏出破音、走音、沙哑、喘息、笑场、微小瑕疵或战术性停顿，用少量“不完美”伪装真人。真实演唱也会有瑕疵，但个别破音、小问题或一次失误只说明这一处不完美，<b>既不能证明真人，也不能证明真唱</b>；本版把这类依赖局部破绽/自然表象的“真人侧线索”自动标记为战术易模仿观察（<code>tactical_prone</code>），降级到观察区，不进入真唱反证、不计分，但仍保留证据切片供人工回放。该边界只调整解释与呈现，不改任何模型权重、评分公式、阈值或判决。</span></div>
   <div class="tech-grid-2">
     <section class="panel tech-block reveal">
       <h2>${icon('cpu', 19)} 为什么选这几套模型</h2>

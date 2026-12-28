@@ -63,6 +63,7 @@ from core.config import (
     SR,
 )
 from core.models import ModelManager, calibrate_p_fake, sigmoid
+from core.tactical_flaw import TACTICAL_FLAW_BOUNDARY, split_tactical_observations
 from core.pipeline import finalize_quick_from_array, process_file, _run_speech_models
 from core.same_song import (
     SAME_SONG_VERSION,
@@ -2000,9 +2001,22 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
     reasons_ai = "".join(
         f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_ai", [])
     )
+    _real_core, _real_prone = split_tactical_observations(ex.get("for_real", []))
     reasons_real = "".join(
-        f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in ex.get("for_real", [])
+        f"<li><b>{_esc(x['title'])}</b><br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>" for x in _real_core
     )
+    reasons_observations = ""
+    if _real_prone:
+        _obs_items = "".join(
+            f"<li><b>{_esc(x['title'])}</b>（观察，不计作真唱证据）<br>{_esc(x['detail'])}{_clip_ref_html(x)}</li>"
+            for x in _real_prone
+        )
+        reasons_observations = (
+            "<div class='card' style='border-left:4px solid #8fa4b8'>"
+            "<b>易被 AI 战术模仿的局部破绽（观察，不计作真唱证据）</b>"
+            f"<p class='muted' style='margin:6px 0 0'>{_esc(TACTICAL_FLAW_BOUNDARY['proof_note'])}。</p>"
+            f"<ul>{_obs_items}</ul></div>"
+        )
     # v1.19 同切片证据索引：同一时间窗的多条疑点/反证聚合展示（不再按组播放；结果页为悬浮窗独立播放+旁注）
     _ec = r.get("evidence_clips") or {}
     _shared_groups = [g for g in (_ec.get("groups") or []) if int(g.get("evidence_count") or 1) > 1]
@@ -2703,6 +2717,19 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             "</div>"
         )
     score_html = f"{p:.1f}%" if p is not None else "—"
+    _tac = r.get("tactical_flaw") if isinstance(r.get("tactical_flaw"), dict) else {}
+    _tac_applies = bool(_tac.get("applies", r.get("content", {}).get("content_type") != "music"))
+    tactical_html = ""
+    if _tac_applies:
+        _prone_n = int(_tac.get("prone_count") or 0)
+        tactical_html = (
+            "<div class='card' style='border-left:4px solid #e8b84b'>"
+            "<b>战术性破绽 ≠ 真唱</b>"
+            f"<p style='margin:6px 0 0'>{_esc(TACTICAL_FLAW_BOUNDARY['note'])}</p>"
+            f"<p class='muted' style='margin-top:6px'>{_esc(TACTICAL_FLAW_BOUNDARY['rule'])}"
+            + (f" 本次有 {_prone_n} 条局部破音/小瑕疵/自然表象观察已降级展示，不计入真唱反证。" if _prone_n else "")
+            + " 本边界不参与任何评分、置信度或判决。</p></div>"
+        )
     interaction_html = ""
     _ir = r.get("interaction_record") or {}
     _irs = _ir.get("summary") if isinstance(_ir, dict) else None
@@ -2760,10 +2787,11 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
 <div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
 {acapella_html}
+{tactical_html}
 {interaction_html}
 {clip_groups_html}
 <h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒；相同/近似窗口的共享切片已归纳到上方「证据切片归纳」，每条证据下方只标组号与共用条数。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
-<h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>
+<h2>支持「真人 / 自然演唱」的线索（旁证，非定性）</h2><ul>{reasons_real or '<li>无</li>'}</ul>{reasons_observations}
 <h2>多模型独立判别</h2><table><tr><th>模型</th><th>AI 概率</th><th>平均得分</th><th>阈值</th><th>判决</th><th>耗时</th></tr>{rows_models}</table>
 {dual_view_html}
 <p class="muted">融合公式：{_esc(ex.get('formula',''))}；权重：{_esc(json.dumps(sc.get('weights',{}), ensure_ascii=False))}</p>

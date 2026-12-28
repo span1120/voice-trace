@@ -257,9 +257,11 @@ def _iter_evidence_lists(result: dict[str, Any]):
                     yield "修音检测", side, pex[side]
 
 
-def _side_label(side: str) -> str:
+def _side_label(side: str, tactical_prone: bool = False) -> str:
+    if tactical_prone:
+        return "观察（易被战术模仿）"
     return {
-        "for_ai": "支持疑似 AI", "for_real": "支持真实",
+        "for_ai": "支持疑似 AI", "for_real": "支持真人侧线索",
         "against_ai": "反向线索", "for_corrected": "支持修音", "against": "不支持修音",
     }.get(side, side)
 
@@ -304,6 +306,8 @@ def attach_evidence_clips(
                 "detail": str(item.get("detail") or ""),
                 "time_ranges": norm_ranges,
                 "has_ranges": bool(norm_ranges),
+                "tactical_prone": bool(item.get("tactical_prone")),
+                "tactical_note": str(item.get("tactical_note") or ""),
             })
 
     # 2) 相同/近似窗口归入同一个“同切片集合”（起止各相差 ≤ GROUP_TOL_S）
@@ -330,8 +334,10 @@ def attach_evidence_clips(
         members = [
             {
                 "id": r["id"],
-                "scope": r["scope"], "side": r["side"], "side_label": _side_label(r["side"]),
+                "scope": r["scope"], "side": r["side"], "side_label": _side_label(r["side"], bool(r.get("tactical_prone"))),
                 "title": r["title"], "detail": r["detail"],
+                "tactical_prone": bool(r.get("tactical_prone")),
+                "tactical_note": r.get("tactical_note") or "",
                 "start": r["clip"]["start"], "end": r["clip"]["end"],
                 "time_ranges": [list(x) for x in r.get("time_ranges") or []],
                 "has_time_ranges": bool(r.get("has_ranges")),

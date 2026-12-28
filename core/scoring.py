@@ -15,6 +15,7 @@ from .config import (
     SONG_CONSENSUS_FLOOR,
 )
 from .models import calibrate_p_fake, sigmoid
+from .tactical_flaw import TACTICAL_FLAW_BOUNDARY, annotate_tactical_flaw_result, mark_tactical_prone
 
 EPS = 1e-4
 
@@ -250,6 +251,9 @@ def build_explanations(
         for _k, _v in extra.items():
             if _v is not None:
                 item[_k] = _v
+        if lst is for_real:
+            # v1.31：局部破音/小瑕疵/自然抖动等易被 AI 战术模仿，降为观察，不能进入真唱反证摘要
+            mark_tactical_prone(item)
         lst.append(item)
 
     # —— 模型证据 ——
@@ -752,6 +756,9 @@ def build_explanations(
 
     for_ai.sort(key=lambda x: x["strength"], reverse=True)
     for_real.sort(key=lambda x: x["strength"], reverse=True)
+    # 统计型/结构性真人侧线索 vs 易被 AI 战术模仿的局部破绽观察
+    core_real = [r for r in for_real if not r.get("tactical_prone")]
+    prone_real = [r for r in for_real if r.get("tactical_prone")]
 
     # —— 局限 ——
     mg_sum = result.get("music_gen") or {}
@@ -950,6 +957,11 @@ def build_explanations(
                 "检测的是整段混音是否带 AI 音乐生成指纹；若整曲判人类、但人声模型判 AI，可能对应「AI 歌声翻唱/换声 + 人类伴奏」，"
                 "此时整曲低分不能当作真实演唱的反证。"
             )
+    if content.get("content_type") != "music":
+        limitations.append(
+            f"战术性破绽不是真唱证据：{TACTICAL_FLAW_BOUNDARY['note']} "
+            f"{TACTICAL_FLAW_BOUNDARY['rule']}"
+        )
     if fusion.get("spread", 0.0) >= 0.55:
         limitations.append(f"模型意见分歧：不同模型的 AI 概率最大相差 {fusion['spread']*100:.0f} 个百分点；高分歧会自动降低置信度。")
     for issue in quality.get("issues", []):
@@ -983,22 +995,26 @@ def build_explanations(
         summary_text = (
             f"综合 {model_desc}的加权证据，AI 合成概率为 {pct:.1f}%。"
             f"最强证据：{top_titles}。"
-            + (f" 同时，{len(for_real)} 条反向线索（如 {'、'.join(r['title'].split('：')[0] for r in for_real[:2])}）不足以抵消合成证据，已计入置信度。" if for_real else " 未观察到足以抵消结论的反向证据。")
+            + (f" 同时，{len(core_real)} 条真人侧弱线索（如 {'、'.join(r['title'].split('：')[0] for r in core_real[:2])}）不足以抵消合成证据，已计入置信度。" if core_real else " 未观察到足以抵消结论的统计型反向证据。")
+            + (f" 另有 {len(prone_real)} 条局部破音/小瑕疵/自然表象观察：这些属于容易被 AI 战术模仿的破绽，只作观察记录，不计入真唱反证。" if prone_real else "")
         )
         why_title = "为什么判断为疑似 AI？"
     elif key == "inconclusive":
         summary_text = (
             f"综合 AI 概率 {pct:.1f}%，落在无法判定的区间。"
             + (f"支持 AI 的证据包括：{'；'.join(r['title'] for r in for_ai[:2])}。" if for_ai else "")
-            + (f"支持真实的证据包括：{'；'.join(r['title'] for r in for_real[:2])}。" if for_real else "")
+            + (f"真人侧统计型线索包括：{'；'.join(r['title'] for r in core_real[:2])}。" if core_real else "")
+            + (f"另有 {len(prone_real)} 条局部破音/小瑕疵/自然表象观察，仅作观察，不能作为真唱证据。" if prone_real else "")
             + " 建议补充更长的无损原始音频再做复核。"
         )
         why_title = "为什么难以判定？"
     else:
-        top_titles = "；".join(r["title"] for r in for_real[:3])
+        main_real = core_real or for_real
+        top_titles = "；".join(r["title"] for r in main_real[:3])
         summary_text = (
             f"综合 {model_desc}的加权证据，AI 合成概率仅 {pct:.1f}%。"
-            f"主要依据：{top_titles}。"
+            + (f"主要依据：{top_titles}。" if main_real else "主要依据为统计型模型与校准线索。")
+            + (f" 另有 {len(prone_real)} 条局部破音/小瑕疵/自然表象观察：这些属于容易被 AI 战术模仿的破绽，不能当作真唱证据。" if prone_real else "")
             + (f" 仍存在的疑点：{'；'.join(r['title'] for r in for_ai[:2])}，但强度不足以改变总体判断。" if for_ai else " 未观察到实质性的合成证据。")
         )
         why_title = "为什么倾向真实录音？"
@@ -1501,6 +1517,7 @@ def finalize_result(
         "spectra": {"threshold": -1.0625009, "temperature": 1.10},
     }
     result["explanations"] = build_explanations(result, model_results, dimensions, fusion, quality, content, confidence, dual_view=dual_view)
+    annotate_tactical_flaw_result(result)
     result["dual_view"] = dual_view or {"applicable": False, "gate_passed": False, "views": {}}
     result["content"] = content
     result["quality"] = quality

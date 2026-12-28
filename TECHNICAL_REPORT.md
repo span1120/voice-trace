@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.30.0（2026-12-28；v1.30.0 为体验与界面全量优化 + 清唱边界修正，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：① 清唱/无伴奏不等于真唱——歌曲路径新增 Demucs 伴奏能量代理与结果页/打印报告提示（仅提示、不参与评分）；② 结果页优先复核卡、报告目录进度条与按钮语义；③ 全局跳过导航/回到顶部/焦点环/互动记录筛选/移动端与打印适配；④ 修复 Demucs 全局默认 dtype 残留导致分离误回退，详见 §5.33；v1.29.0 报告可读性、疑点时间轴、互动辨假 2.0 与可复现评测详见 §5.32；v1.28.0 保留音频旁证「廉价 AI 声学机械感」`core/mechanical_feel.py`：只分析前 60 秒、16 kHz 单声道，把廉价 AI 假唱/声码器的电子味、金属味、机器人味拆成声码器式高频谐波纹理（2–7 kHz HF-HNR 中位 + 谱平坦度中位，0.40）、音高/颤音机械规整（长音固定正弦颤音覆盖/纯度，或平直长音去趋势微扰残差，0.34）、力度/包络机械规整（100 ms RMS 能量去 0.31 s 滑动均值的微起伏，0.26）；可用分量按剩余权重归一，`conf=clip(0.68+0.14×min(1,浊音秒/20)+0.08×min(1,可测窗/20),0.68,0.90)`，仅单分量 ×0.88，`score=50+(raw−50)×conf`；强旁证 raw≥64 且（≥两分量≥62 或单分量≥84）、可疑≥1.0 s、浊音≥3.0 s，弱疑点 raw≥56 且≥一分量≥62、可疑≥0.6 s、浊音≥2.5 s；高级神经声码器可加气声、颤音漂移与微动态伪装，未检出不能反推真人；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。v1.27.0 保留视频旁证「舞台动作—气息稳定性与高音表情」`core/stage_effort.py`：2.4 s 窗/0.8 s 步合成头动速度/摆幅/倾角/脸宽尺度与去换音过渡后的音高/响度慢漂移（大幅动作 × 气息异常稳定，权重 0.45）；按本曲音高分布自动找高难/高音段并比较常规段与高难段动作（高难段动作不收敛，0.30）；以个人常规演唱为基线比较高难段闭眼/挤眼/面颊/皱眉/下颌的稳健 z（高音区眉眼—面颊—口颌多通道协同，0.25；平脸、只皱眉、只有嘴张而眉眼不参与计表演式用力；磨皮/侧脸/通道退化自动不评分）；可用分量按权重归一，分离人声 conf=1.0、混音 0.78，`score=50+(raw−50)×conf`，≥66 且达门槛强疑点、≥56.5 弱疑点、≤43 动作收敛气息一致，其余封顶 54.5；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。
+**版本**：1.31.0（2026-12-28；v1.31.0 为「战术性破绽 ≠ 真唱」边界修正，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `core/tactical_flaw.py`，把解释文本中依赖局部破音/走音/沙哑/喘气/笑场/小瑕疵/战术停顿/自然抖动等易被 AI 战术模仿的真人侧线索标为 `tactical_prone=True`、排序强度压到 ≤0.08，排除出真唱反证摘要与优先复核但保留切片；结果 JSON 新增 `tactical_flaw`，`limitations` 统一追加边界；结果页/打印报告/时间轴/悬浮窗/互动辨假全链路分区，详见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1270,6 +1270,36 @@ v1.30.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 - 新增 `tests/test_accompaniment.py` 6 项：同轨能量比 0、伴奏占优比例 0.9（`1 - 0.1/1.0` 近似）、静音/空输入返回 `None`、`summarize_accompaniment` 在 0.03 / 0.15 / 0.65 的三档与 `None` 文案边界；全套 **173 项** Python 单测通过；`node --check static/app.js` 与 `py_compile` 通过。
 - 真实 GPU 端到端：缓存视频 `data/jobs/24087f542c30/source.mp4`（18.6 s 歌曲）任务 `cd8302262d43` 完成：`used_vocals=true`、无模型错误、综合 `P(AI)=55.68%`（与 v1.29 基线一致）；`content.accompaniment = {"available":true,"level":"vocal_only_suspected","label":"疑似无伴奏 / 清唱","likely_vocal_only":true,"accompaniment_ratio_pct":6.1,...}`；`explanations.limitations` 包含清唱/无伴奏提示且注明不参与评分或判决。
 - 浏览器验收：结果页 `#/result/4ce382c0b763` 优先复核 4 项、点击「悬浮窗回放」打开 `#ev-float-win` 切片 `00:10.0–00:15.6`；新任务 `#/result/cd8302262d43` 展示 6.1% 清唱横幅与页脚说明；首页/互动页清唱提示、互动筛选（只看异常）与 T05 文案正常。
+
+### 5.34 v1.31 战术性破绽边界修正（不修改任何评分）
+
+v1.31.0 **不改变任何模型权重、评分融合公式、AV 五分量、置信度、综合概率阈值、同曲鉴定五维与判定**。本次仅修正解释文本的定性边界与展示方式：把“局部不完美”降级为观察项，不当作真人/真唱证据。
+
+#### 5.34.1 规则与数据结构（`core/tactical_flaw.py`）
+
+- **边界对象 `TACTICAL_FLAW_BOUNDARY`**：`available=True`、`label="战术性破绽 ≠ 真唱"`、`scoring_impact="none"`；`note` 说明部分 AI 会故意漏出破音、走音、沙哑、喘息、笑场、微小瑕疵或战术性停顿伪装真人，个别问题只说明这一处不完美、不能作为真人或真唱证据；`rule` 说明易被战术模仿的局部不完美只作观察记录、不进入真唱反证、不计分，应继续结合模型指纹、全曲音色/共鸣一致性、发声生理约束、口型声画同步、气口与原始文件完整性综合判断；`proof_note` 用于打印与证据标签。
+- **文本分级 `is_tactical_flaw_prone(title, detail)`**：拼接标题与详情后，正则匹配破音/走音/跑调/沙哑/破嗓/瑕疵/微瑕/不完美/小失误/小问题/唱错/口误/笑场/呛咳/咳嗽/喘气/喘声/喘息/自然抖动/轻微抖动/微小抖动/轻微不稳/嗓音不稳/尾音不稳，以及 `故意.{0,6}(破|错|抖|哑)`；若文本包含否定边界（`不能作为|不等于|不算|并非…证据|不是…证据|请勿把`）则不标记，避免把边界说明句误判成线索。
+- **降级 `mark_tactical_prone(item)`**：设置 `tactical_prone=True` 与 `tactical_note`，并将 `strength` 压到 `min(strength, 0.08)`，仅影响排序权重，不改任何概率或分数。
+- **全模块标注 `annotate_tactical_flaw_result(result)`**：遍历顶层 `explanations.for_real`、`physiology / articulation / environment / prosody / multivoice / speech_song / accent_tone / mechanical_feel` 的 `explanations.for_real`、`av_sync` 及其子模块（`expression_dynamics / prosody_expression / affect_congruence / oral_state / preparation / technique_state / consonant_posture / breath_capacity / mic_posture / high_jump_posture / stage_effort`）的 `explanations.for_real`、`visual.explanations.against_ai`、`pitch.explanation.against`；命中项写入标记；顶层 `for_real` 重排为非观察项在前；写入 `result["tactical_flaw"]`，包含 `applies`（`content_type != "music"`）、`prone_count`、`prone_items[:12]`、`scoring_impact="none"`；`split_tactical_observations(items)` 返回 `(core, prone)` 供报告与前端分区。
+
+#### 5.34.2 评分摘要、证据切片与展示
+
+- **`core/scoring.py`**：`build_explanations.add()` 在写入 `for_real` 前调用 `mark_tactical_prone`，排序后拆出 `core_real` 与 `prone_real`；AI 高疑、AI 疑似、不确定、真人倾向四类摘要都只用 `core_real` 作为真唱反证，有观察项时追加“另有 N 条局部破音/小瑕疵/自然表象观察：这些属于容易被 AI 战术模仿的破绽，只作观察记录，不计入真唱反证/不能作为真唱证据”；非纯音乐 `limitations` 统一追加“战术性破绽不是真唱证据”及规则；`finalize_result` 在 `build_explanations` 后调用 `annotate_tactical_flaw_result`。纯音乐仍保持 `applies=False`。
+- **`core/evidence_clips.py`**：`_side_label(side, tactical_prone=False)` 对观察项返回“观察（易被战术模仿）”，`for_real` 返回“支持真人侧线索”；记录与组内成员增加 `tactical_prone`、`tactical_note`；切片 URL 不变，仍可回放与下载。
+- **打印报告 `app.py::_render_report_html`**：将 `for_real` 拆为 `_real_core / _real_prone`；核心线索标题改为“支持「真人 / 自然演唱」的线索（旁证，非定性）”；观察项放入“易被 AI 战术模仿的局部破绽（观察，不计作真唱证据）”；在清唱提示后新增 `tactical_html` 提示卡，展示 `prone_count` 并声明不参与评分。
+- **前端 `static/app.js` / `static/styles.css`**：证据链只把非观察项放入 `reasonsReal`（前 8 条），观察项放 `reasonsProne`（前 6 条）并加“观察 · 易被战术模仿”标记、`.is-tactical-observation` 虚线样式与 `tactical_note`；结果页在清唱提示后新增 `tacticalHtml` 琥珀横幅（非纯音乐显示），右栏改名“支持「真人 / 自然演唱」的线索（旁证）”并新增 `.tactical-obs-box` 观察区；优先复核只用核心线索；时间轴 `evGroupToneInfo` 对 `tactical_prone` 单独记 `obs`、用中性色 `#8ea4ba`，证据块计数“疑/真/观”、图例说明局部破绽不计作证据；悬浮窗旁注保留 `tacticalProne / tacticalNote`，观察卡片加虚线框与“仅观察 · 易被战术模仿”标记；首页新增提示，听看页误判增至“八个常见误判”，技术页新增特别提醒；互动辨假 T10、破音卡、`INTERACT_DEEP` 新增“高频 07 · 战术性破绽”专题卡与两条分支、误读增至 8 条、记录器选项改为“正常 / 未见异常”。
+
+#### 5.34.3 v1.31 工程验证
+
+- 新增 `tests/test_tactical_flaw.py` 6 项（边界文案；命中局部破绽；不命中统计/否定/空文本；只标 `for_real` 且 `strength≤0.08`、模块同步与重排；纯音乐 `applies=False`；`build_explanations` 摘要不把战术条目当真人侧证据且 `limitations` 含边界）；全套 **179 项** Python 单测通过；`node --check static/app.js` 与 `py_compile` 通过。
+- 真实 GPU 端到端：缓存视频 `data/jobs/24087f542c30/source.mp4`（18.6 s 歌曲）任务 `9ebe4d2cb789` 完成：综合 `P(AI)=55.68%` 与 v1.30 基线一致；`tactical_flaw={"available":true,"label":"战术性破绽 ≠ 真唱","applies":true,"prone_count":0,"prone_items":[],"scoring_impact":"none",...}`（该样本无局部破绽文本，`prone_count=0` 属正常）；`explanations.limitations` 含“战术性破绽不是真唱证据”；`content.accompaniment` 仍为“疑似无伴奏 / 清唱”。
+- 打印报告注入“尾音轻微破音后自然恢复”验证：核心线索与观察项分区、`tactical_html` 提示卡、`limitations` 边界、不参与评分声明与观察区计数 5 项检查全部通过。
+
+#### 5.34.4 边界与风险
+
+- `is_tactical_flaw_prone` 是**解释文本分级规则**，不是声学破音/走音检测器，无法自动判断一次破音是真人失控还是 AI 故意“演”出来的；它只决定解释文本的展示区与排序，不构成新的 AI 证据。
+- 规则宁可将可疑的局部瑕疵表述归入观察区，也不把其当作真人反证；否定边界句不会被标记；未命中（`prone_count=0`）只表示没有匹配到局部破绽文本，不代表“没有战术性破绽”。
+- 不修改模型权重、融合公式、阈值、AV 五分量、综合概率与同曲判定；所有结论仍为统计性取证，不构成司法鉴定或公开指控依据。
 
 ## 6. 实时麦克风路径
 
