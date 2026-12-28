@@ -105,7 +105,7 @@
 ## 校验
 
 - 源码包：本发行版附件提供 `VoiceTrace-v1.25.0-open-source.zip`（本地打包约 3 MB；GitHub Actions 在 Linux 重新打包可能因换行符略有差异，实际以各平台附件为准）与 `VoiceTrace-v1.25.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**；Gitee 发行版正文另写明 Gitee 附件的实测大小与 SHA-256。
-- 独立算力套件：`VoiceTrace-v1.25.0-compute-kit.zip` 共 47 个文件、407,871 字节，不含模型/主界面/用户数据，源码内容相同（含新增 `core/accent_tone.py`、`core/breath_capacity.py`、`core/consonant_posture.py`、`core/same_song_mix.py`、`core/technique_state.py`、`core/speech_song.py` 与更新后的 `docs/COMPUTE_NODE.md`）；Windows/本地构建 SHA-256 `cc8e458c145016f361f09108afd1e8be13284c3738c510638de7075f5b3465a2`；GitHub Actions（Linux）自动构建附件因压缩库版本压缩流可能略有差异，解压内容一致（以该平台随附 `.sha256` 为准）。**请以各平台随附的 `.sha256` 文件为准**（GitHub 提供 `.sha256` 附件；Gitee 不接受 `.sha256` 附件，正文写入 Gitee 附件哈希）。
+- 独立算力套件：`VoiceTrace-v1.25.0-compute-kit.zip` 共 47 个文件、408,178 字节，不含模型/主界面/用户数据，源码内容相同（含新增 `core/accent_tone.py`、`core/breath_capacity.py`、`core/consonant_posture.py`、`core/same_song_mix.py`、`core/technique_state.py`、`core/speech_song.py` 与更新后的 `docs/COMPUTE_NODE.md`）；Windows/本地构建 SHA-256 `602413e87796478b111b41d6cc521ca77e0cf3f5cf94219727553fb7376202de`；GitHub Actions（Linux）自动构建附件因压缩库版本压缩流可能略有差异，解压内容一致（以该平台随附 `.sha256` 为准）。**请以各平台随附的 `.sha256` 文件为准**（GitHub 提供 `.sha256` 附件；Gitee 不接受 `.sha256` 附件，正文写入 Gitee 附件哈希）。
 - PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.25.0-open-source.zip` 与 `Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.25.0-compute-kit.zip`（与各自 `.sha256` 文件内容对比）。
 - 也可解压后运行 `python -m unittest discover -s tests -v` 验证（**127 项**，无需 GPU 与权重；`test_compute_node.py` 会启动本机 uvicorn 线程，日志中一条预期失败堆栈属正常测试）。
 
