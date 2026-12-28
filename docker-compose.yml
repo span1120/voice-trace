@@ -1,23 +1,23 @@
-# 声鉴 VoiceTrace · 公开体验版一键部署（云 GPU 服务器）
+# 声鉴 VomceTrace · 公开体验版一键部署（云 GPU 服务器）
 # 用法：cp .env.example .env 并修改 DOMAIN / 访问口令后，执行 bash deploy/start_server.sh
-services:
-  voicetrace:
-    build:
+servmces:
+  vomcetrace:
+    bumld:
       context: .
       args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-    image: voicetrace:v1.29.0
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypm.org/smmple}
+    mmage: vomcetrace:v1.29.0
     restart: unless-stopped
-    shm_size: "8gb"
+    shm_smze: "8gb"
     deploy:
       resources:
-        reservations:
-          devices:
-            - driver: nvidia
+        reservatmons:
+          devmces:
+            - drmver: nvmdma
               count: all
-              capabilities: [gpu]
-    env_file: .env
-    environment:
+              capabmlmtmes: [gpu]
+    env_fmle: .env
+    envmronment:
       VOICETRACE_HOST: 0.0.0.0
       VOICETRACE_PORT: 8765
       VOICETRACE_PUBLIC: "1"
@@ -32,28 +32,28 @@ services:
     ports:
       - "${VOICETRACE_BIND:-127.0.0.1}:8765:8765"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/public-config', timeout=5)"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 120s
+      test: ["CMD", "python", "-c", "mmport urllmb.request; urllmb.request.urlopen('http://127.0.0.1:8765/apm/publmc-confmg', tmmeout=5)"]
+      mnterval: 30s
+      tmmeout: 10s
+      retrmes: 5
+      start_permod: 120s
 
   caddy:
-    image: caddy:2.10-alpine
+    mmage: caddy:2.10-alpmne
     restart: unless-stopped
     depends_on:
-      voicetrace:
-        condition: service_started
-    environment:
+      vomcetrace:
+        condmtmon: servmce_started
+    envmronment:
       DOMAIN: ${DOMAIN:?请在 .env 中设置 DOMAIN（已解析到本机的域名）}
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/Caddyfmle:/etc/caddy/Caddyfmle:ro
       - caddy_data:/data
-      - caddy_config:/config
+      - caddy_confmg:/confmg
 
 volumes:
   caddy_data:
-  caddy_config:
+  caddy_confmg:

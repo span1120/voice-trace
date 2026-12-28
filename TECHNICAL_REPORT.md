@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.29.0（2026-12-28；v1.29.0 为报告可读性、疑点时间轴、互动辨假 2.0 与可复现评测升级，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：① 结果页吸顶报告目录 `#reportNav` 与滚动高亮；② 疑点时间轴总览；③ 互动辨假 2.0 记录规范化与任务附带；④ `scripts/benchmark.py` 可复现评测，详见 §5.32；v1.28.0 保留音频旁证「廉价 AI 声学机械感」`core/mechanical_feel.py`：只分析前 60 秒、16 kHz 单声道，把廉价 AI 假唱/声码器的电子味、金属味、机器人味拆成声码器式高频谐波纹理（2–7 kHz HF-HNR 中位 + 谱平坦度中位，0.40）、音高/颤音机械规整（长音固定正弦颤音覆盖/纯度，或平直长音去趋势微扰残差，0.34）、力度/包络机械规整（100 ms RMS 能量去 0.31 s 滑动均值的微起伏，0.26）；可用分量按剩余权重归一，`conf=clip(0.68+0.14×min(1,浊音秒/20)+0.08×min(1,可测窗/20),0.68,0.90)`，仅单分量 ×0.88，`score=50+(raw−50)×conf`；强旁证 raw≥64 且（≥两分量≥62 或单分量≥84）、可疑≥1.0 s、浊音≥3.0 s，弱疑点 raw≥56 且≥一分量≥62、可疑≥0.6 s、浊音≥2.5 s；高级神经声码器可加气声、颤音漂移与微动态伪装，未检出不能反推真人；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。v1.27.0 保留视频旁证「舞台动作—气息稳定性与高音表情」`core/stage_effort.py`：2.4 s 窗/0.8 s 步合成头动速度/摆幅/倾角/脸宽尺度与去换音过渡后的音高/响度慢漂移（大幅动作 × 气息异常稳定，权重 0.45）；按本曲音高分布自动找高难/高音段并比较常规段与高难段动作（高难段动作不收敛，0.30）；以个人常规演唱为基线比较高难段闭眼/挤眼/面颊/皱眉/下颌的稳健 z（高音区眉眼—面颊—口颌多通道协同，0.25；平脸、只皱眉、只有嘴张而眉眼不参与计表演式用力；磨皮/侧脸/通道退化自动不评分）；可用分量按权重归一，分离人声 conf=1.0、混音 0.78，`score=50+(raw−50)×conf`，≥66 且达门槛强疑点、≥56.5 弱疑点、≤43 动作收敛气息一致，其余封顶 54.5；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。
+**版本**：1.30.0（2026-12-28；v1.30.0 为体验与界面全量优化 + 清唱边界修正，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：① 清唱/无伴奏不等于真唱——歌曲路径新增 Demucs 伴奏能量代理与结果页/打印报告提示（仅提示、不参与评分）；② 结果页优先复核卡、报告目录进度条与按钮语义；③ 全局跳过导航/回到顶部/焦点环/互动记录筛选/移动端与打印适配；④ 修复 Demucs 全局默认 dtype 残留导致分离误回退，详见 §5.33；v1.29.0 报告可读性、疑点时间轴、互动辨假 2.0 与可复现评测详见 §5.32；v1.28.0 保留音频旁证「廉价 AI 声学机械感」`core/mechanical_feel.py`：只分析前 60 秒、16 kHz 单声道，把廉价 AI 假唱/声码器的电子味、金属味、机器人味拆成声码器式高频谐波纹理（2–7 kHz HF-HNR 中位 + 谱平坦度中位，0.40）、音高/颤音机械规整（长音固定正弦颤音覆盖/纯度，或平直长音去趋势微扰残差，0.34）、力度/包络机械规整（100 ms RMS 能量去 0.31 s 滑动均值的微起伏，0.26）；可用分量按剩余权重归一，`conf=clip(0.68+0.14×min(1,浊音秒/20)+0.08×min(1,可测窗/20),0.68,0.90)`，仅单分量 ×0.88，`score=50+(raw−50)×conf`；强旁证 raw≥64 且（≥两分量≥62 或单分量≥84）、可疑≥1.0 s、浊音≥3.0 s，弱疑点 raw≥56 且≥一分量≥62、可疑≥0.6 s、浊音≥2.5 s；高级神经声码器可加气声、颤音漂移与微动态伪装，未检出不能反推真人；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。v1.27.0 保留视频旁证「舞台动作—气息稳定性与高音表情」`core/stage_effort.py`：2.4 s 窗/0.8 s 步合成头动速度/摆幅/倾角/脸宽尺度与去换音过渡后的音高/响度慢漂移（大幅动作 × 气息异常稳定，权重 0.45）；按本曲音高分布自动找高难/高音段并比较常规段与高难段动作（高难段动作不收敛，0.30）；以个人常规演唱为基线比较高难段闭眼/挤眼/面颊/皱眉/下颌的稳健 z（高音区眉眼—面颊—口颌多通道协同，0.25；平脸、只皱眉、只有嘴张而眉眼不参与计表演式用力；磨皮/侧脸/通道退化自动不评分）；可用分量按权重归一，分离人声 conf=1.0、混音 0.78，`score=50+(raw−50)×conf`，≥66 且达门槛强疑点、≥56.5 弱疑点、≤43 动作收敛气息一致，其余封顶 54.5；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1237,6 +1237,39 @@ v1.29.0 是界面、流程与评测工具升级，**不改变任何模型权重�
 - 真实 FastAPI + GPU 端到端：上传缓存视频 `data/jobs/24087f542c30/source.mp4`（18.6 s，36,240,374 bytes）并附带 4 项互动记录 → 任务完成；结果 `interaction_record.summary` 重算为 `tested=4, abnormal=2, unknown=0, completed_layers=3, abnormal_layers=2, tone=mid`，`/api/jobs` 摘要 `has_interaction_record=true, interaction_abnormal=2`；打印报告含附带章节、备注、异常项与「仅作线索，不计分」字样。
 - 浏览器（Chromium）实测：结果页 `#reportNav` 12 个目录项点击「证据链」后滚动至锚点且高亮切换；疑点时间轴生成 7 个证据切片块（上轨高疑段 0 段空态）、点击 G2 块打开 `#ev-float-win` 悬浮窗并显示 1 条同片注释与音视频元素；互动页选择状态后统计实时更新并写入 `localStorage`，下载 Markdown 与 JSON 文件内容正确，清空后导入 JSON 恢复为 `已测 12/20 项 · 异常 1 项 · 完成 3/6 层`，复制记录成功，带到检测台后首页待附带卡片出现且可移除。
 - 归因：v1.29 未触及评分路径；同一缓存视频在 v1.28.0 的回归基线为综合 AI 概率 55.68%、AV 52.5%、`mechanical_feel` natural 44.5/events=0；本轮 E2E 仅验证记录附带与前端渲染，不重新发布新的准确率数字。
+
+### 5.33 v1.30 体验与界面全量优化 + 清唱边界修正（不修改评分）
+
+v1.30.0 **不改变任何模型权重、评分融合公式、AV 五分量、置信度、综合概率阈值、同曲鉴定五维与判定**。核心变更如下。
+
+#### 5.33.1 清唱 / 无伴奏 ≠ 真唱：伴奏能量代理
+
+- **动机**：部分 AI 可以直接输出干声、去除伴奏或重新渲染人声；没有伴奏只说明少了“伴奏掩蔽”，不能当作真人证据，也不能因此降低怀疑。
+- **计算**（`core/singing.py::estimate_accompaniment_ratio(mix, vocals)`）：Demucs 分离成功后，取 44.1 kHz 单声道混音 `x` 与人声 `v`，对齐到 `n = min(len(x), len(v))`；`mix_power = mean(x[:n]²)`、`voc_power = mean(v[:n]²)`；若 `n < 16`、能量非有限或 `mix_power < 1e-10` 返回 `None`，否则
+  `ratio = clip(1 − voc_power / mix_power, 0, 1)`。
+  该值是 **Demucs 分离能量代理**，不是音乐检测、音源识别或声乐判断；受分离误差、混响、和声、重编码影响。
+- **分档**（`summarize_accompaniment(ratio)`）：`ratio ≤ 0.10` → `vocal_only_suspected`（疑似无伴奏 / 清唱）；`0.10 < ratio ≤ 0.22` → `light_accompaniment`（伴奏能量偏弱，可能清唱 / 轻伴奏）；`ratio > 0.22` → `accompaniment_present`（检测到伴奏能量）；`None` → `unknown`（无法估计伴奏占比）。前两档 `likely_vocal_only = true`，是结果页横幅与打印报告提示卡的显示条件；所有分档统一附“清唱/无伴奏只说明缺少伴奏掩蔽，不等于真唱：部分 AI 可以直接生成干声、去除伴奏或重新渲染人声”的边界说明。
+- **落库**（`core/pipeline.py`）：歌曲路径成功分离人声并启用 `used_vocals=true` 时写入 `content.accompaniment = summarize_accompaniment(sep["accompaniment_ratio"])`；若 `accompaniment_ratio` 非空，额外发出进度事件 `伴奏能量估计 X%（仅提示，不计分）`。分离失败/不可用时保留旧路径并记录错误，不写伪提示。
+- **不改分**：上述字段不进入 `score / verdict / confidence / av_score / same_song`，也不进入证据链权重。
+- **评分与文案联动**：`core/scoring.py` 对歌曲内容在 `used_vocals` 为真时一律加入“无伴奏不是真唱反证”，若 `likely_vocal_only` 为真再追加「清唱/无伴奏提示：… 该提示仅依据 Demucs 分离能量估计，不参与任何评分或判决」；`core/pitch.py` 修音局限与复核建议同步修改。前端首页、听看辨别、互动辨假、技术原理页与打印报告页脚统一增加“清唱 / 无伴奏 ≠ 真唱”提示；互动辨假 T05 改为“请他不带伴奏清唱一句（不能直接当真人证据）”，明确 AI 能输出干声、去伴奏或重渲染，清唱完美/不完美都不能单独定性；听看辨别与互动页常见误读各新增一条“清唱/没有伴奏像/就是真人”并统一为 7 条。
+- **展示**：结果页 `static/app.js` 在 verdict hero 后根据 `content.accompaniment.available && likely_vocal_only` 渲染 `.acapella-alert` 琥珀横幅，显示伴奏能量估计与“不参与评分与判决”；`app.py::_render_report_html` 新增同主题提示卡；旧任务无 `content.accompaniment` 时不显示、不报错。
+
+#### 5.33.2 结果页与全局界面/交互
+
+- **优先复核**：`quickReviewHtml` 取 `explanations.for_ai` 前 3 条 + `explanations.for_real` 首条，显示编号、立场 chip、切片时间、标题、详情、「悬浮窗回放」与「在证据链中查看 ↓」；回放通过 `data-quick-clip` 触发对应 `.ev-clip-btn[data-clip-id]` 打开既有悬浮窗播放器，查看通过匹配 `data-reason-key` 滚动到 `.reason` 并加 `.is-flash` 高亮。
+- **报告目录**：`#reportNav` 新增 `.report-nav-progress > i#reportProgress`，滚动时按 `scrollY / (scrollHeight − innerHeight)` 设置宽度；活动链接维护 `aria-current="page"` 并在横向滚动容器内自动居中。结果页操作按钮补 `title`/`aria-label`。
+- **全局细节**：`index.html` 新增 `.skip-link[href="#app"]` 与 `#backToTop`，静态资源 `?v=1.30.0`；`initGlobalChrome` 在滚动时为 `.topbar` 加 `is-scrolled`、超过 560 px 显示回到顶部按钮，点击平滑回顶并把焦点移回当前导航项；导航项同步 `aria-current`。新增互动记录筛选 `applyInteractFilter(mode)`（`all / untested / abnormal / pending`），隐藏空分组并处理空态；样式新增 `:focus-visible`、`.skip-link`、`.back-to-top`、`.report-nav-progress`、`.quick-review`、`.reason.is-flash`、`.acapella-alert`、`.interact-filter` 以及移动端、`prefers-reduced-motion`、`@media print` 规则。
+
+#### 5.33.3 顺带修复：Demucs 默认精度残留
+
+- **现象**：端到端验证时 Demucs 报 `RuntimeError: Input type (float) and bias type (struct c10::BFloat16) should be the same`，`separate_vocals` 返回不可用，歌曲直接走混音路径：同一缓存视频综合分从 55.68% 变为 46.14%，`content.accompaniment` 缺失。根因是其他模型加载器改动全局默认 dtype 后，Demucs 参数以 BFloat16 构建，与 float32 输入不匹配。
+- **修复**：`core/singing.py::_get_demucs()` 创建 `Separator` 前记录并临时 `torch.set_default_dtype(torch.float32)`，`finally` 还原调用方默认 dtype；随后显式 `_DEMUCS.model.to(dtype=torch.float32)`。修复后同一缓存视频恢复人声分离与基线综合分 55.68%。
+
+#### 5.33.4 v1.30 工程验证
+
+- 新增 `tests/test_accompaniment.py` 6 项：同轨能量比 0、伴奏占优比例 0.9（`1 - 0.1/1.0` 近似）、静音/空输入返回 `None`、`summarize_accompaniment` 在 0.03 / 0.15 / 0.65 的三档与 `None` 文案边界；全套 **173 项** Python 单测通过；`node --check static/app.js` 与 `py_compile` 通过。
+- 真实 GPU 端到端：缓存视频 `data/jobs/24087f542c30/source.mp4`（18.6 s 歌曲）任务 `cd8302262d43` 完成：`used_vocals=true`、无模型错误、综合 `P(AI)=55.68%`（与 v1.29 基线一致）；`content.accompaniment = {"available":true,"level":"vocal_only_suspected","label":"疑似无伴奏 / 清唱","likely_vocal_only":true,"accompaniment_ratio_pct":6.1,...}`；`explanations.limitations` 包含清唱/无伴奏提示且注明不参与评分或判决。
+- 浏览器验收：结果页 `#/result/4ce382c0b763` 优先复核 4 项、点击「悬浮窗回放」打开 `#ev-float-win` 切片 `00:10.0–00:15.6`；新任务 `#/result/cd8302262d43` 展示 6.1% 清唱横幅与页脚说明；首页/互动页清唱提示、互动筛选（只看异常）与 T05 文案正常。
 
 ## 6. 实时麦克风路径
 

@@ -366,8 +366,8 @@ def build_explanations(
         if low_p <= 38.0:
             add(for_real, f"时间轴存在明显低分区：最低窗口仅 {low_p:.1f}%（{_fmt_time(fusion['low_time'])}）",
                 f"全片窗口峰值 {fusion['peak_p']:.1f}%（{_fmt_time(fusion['peak_time'])}）而最低仅 {low_p:.1f}%（{_fmt_time(fusion['low_time'])}），"
-                f"标准差 {fusion['window_std']:.1f} 个百分点。说明并非全片都呈现 AI 指纹：低分区可能是清唱/谈话/纯伴奏/静音或真实片段，"
-                "会拉低整段音频的平均 AI 概率；也可能是局部受噪声影响，需逐段回放确认。",
+                f"标准差 {fusion['window_std']:.1f} 个百分点。说明并非全片都呈现 AI 指纹：低分区可能是谈话/纯伴奏/静音、未触发模型指纹的片段，"
+                "也可能是清唱但同样可能来自能输出干声或去除伴奏的 AI；这些片段会拉低整段音频的平均 AI 概率，需逐段回放确认。",
                 0.45)
     elif fusion["window_std"] >= 22 and p_ai >= 0.65:
         add(for_ai, "伪造分数在多个时间段反复升高",
@@ -920,6 +920,17 @@ def build_explanations(
             )
         if content.get("used_vocals"):
             limitations.append("歌曲内容：已先做人声/伴奏分离再检测；分离会引入轻微伪影，且现有语音伪造模型在歌声上的公开 EER 明显高于说话。")
+            _acc = content.get("accompaniment") if isinstance(content.get("accompaniment"), dict) else {}
+            if _acc.get("likely_vocal_only"):
+                limitations.append(
+                    f"清唱/无伴奏提示：{_acc.get('note') or '请勿把清唱或没有伴奏当作真人证据。'} "
+                    "该提示仅依据 Demucs 分离能量估计，不参与任何评分或判决。"
+                )
+            else:
+                limitations.append(
+                    "无伴奏不是真唱反证：清唱或没有伴奏只说明缺少伴奏掩蔽，部分 AI 可直接生成干声、去除伴奏或重新渲染人声；"
+                    "请勿把「清唱」「没有伴奏」当作真人证据。"
+                )
             if dual_view and dual_view.get("applicable"):
                 dv_mode = dual_view.get("mode") or ("envelope" if dual_view.get("gate_passed") else "legacy")
                 if dv_mode == "envelope":

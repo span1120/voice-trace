@@ -36,9 +36,67 @@ def _get_demucs():
     from demucs.api import Separator
     device = "cuda" if torch.cuda.is_available() else "cpu"
     repo = CACHE_DIR / "demucs_repo"
-    _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
-                        device=device, shifts=1, overlap=0.25, split=True, progress=False)
+    # 其他模型加载器（如 bf16 画面模型 / transformers）可能改动全局默认 dtype；Demucs 必须在
+    # float32 下重建并推理，否则会报 “Input type (float) and bias type (BFloat16) should be the same”
+    # 并被误判为“人声分离不可用”，导致歌曲直接走混音路径、伴奏能量提示也丢失。
+    prev_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
+                            device=device, shifts=1, overlap=0.25, split=True, progress=False)
+    finally:
+        torch.set_default_dtype(prev_dtype)
+    try:
+        _DEMUCS.model.to(dtype=torch.float32)
+    except Exception:  # noqa: BLE001
+        log.warning("demucs model float32 cast skipped", exc_info=True)
     return _DEMUCS
+
+
+# --------------------------------------------------------------------------- #
+# 无伴奏 / 清唱提示（仅说明，不参与任何评分）
+# --------------------------------------------------------------------------- #
+def estimate_accompaniment_ratio(mix: np.ndarray, vocals: np.ndarray) -> float | None:
+    """用分离前后能量估计伴奏占比（0=只有人声，1=几乎全是伴奏）。
+
+    这是 Demucs 能量代理，不是音乐检测或音源识别：分离误差、混响、和声、
+    重编码都会影响结果，仅用于提醒“清唱/无伴奏不等于真唱”。
+    """
+    try:
+        mix_a = np.asarray(mix, dtype=np.float64).reshape(-1)
+        voc_a = np.asarray(vocals, dtype=np.float64).reshape(-1)
+        n = min(len(mix_a), len(voc_a))
+        if n < 16:
+            return None
+        mix_power = float(np.mean(mix_a[:n] ** 2))
+        voc_power = float(np.mean(voc_a[:n] ** 2))
+        if not np.isfinite(mix_power) or not np.isfinite(voc_power) or mix_power < 1e-10:
+            return None
+        return float(np.clip(1.0 - voc_power / mix_power, 0.0, 1.0))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def summarize_accompaniment(ratio: float | None) -> dict[str, Any]:
+    """把伴奏能量占比转换为稳定的文案结构，不改变任何评分。"""
+    base_note = ("清唱/无伴奏只说明没有伴奏掩蔽，不等于真唱：部分 AI 可以直接生成干声、"
+                 "去除伴奏或重新渲染人声，仍需结合模型指纹、声画、口型与原始文件复核。")
+    if ratio is None or not np.isfinite(ratio):
+        return {"available": False, "level": "unknown", "label": "无法估计伴奏占比",
+                "likely_vocal_only": False, "accompaniment_ratio_pct": None,
+                "note": "未能估计伴奏能量占比；清唱/无伴奏不等于真唱，不要因为听起来是清唱或没有伴奏就当作真人证据。"}
+    pct = round(float(np.clip(ratio, 0.0, 1.0)) * 100.0, 1)
+    if ratio <= 0.10:
+        return {"available": True, "level": "vocal_only_suspected", "label": "疑似无伴奏 / 清唱",
+                "likely_vocal_only": True, "accompaniment_ratio_pct": pct,
+                "note": f"Demucs 分离能量估计伴奏仅占约 {pct:.1f}%。{base_note}"}
+    if ratio <= 0.22:
+        return {"available": True, "level": "light_accompaniment", "label": "伴奏能量偏弱（可能清唱 / 轻伴奏）",
+                "likely_vocal_only": True, "accompaniment_ratio_pct": pct,
+                "note": f"Demucs 分离能量估计伴奏约占 {pct:.1f}%，可能是清唱或很轻的伴奏。{base_note}"}
+    return {"available": True, "level": "accompaniment_present", "label": "检测到伴奏能量",
+            "likely_vocal_only": False, "accompaniment_ratio_pct": pct,
+            "note": f"Demucs 分离能量估计伴奏约占 {pct:.1f}%。即使存在伴奏，也要注意部分 AI 可以单独输出干声或去除伴奏；清唱本身不作为真人证据。"}
 
 
 def separate_vocals(
@@ -116,6 +174,7 @@ def separate_vocals(
     # 44.1k -> 16k：有理数重采样 160/441
     from scipy.signal import resample_poly
     vocals16 = resample_poly(mono.astype(np.float64), 160, 441).astype(np.float32)
+    accomp_ratio = estimate_accompaniment_ratio(wav.mean(axis=0), mono)
     # 保存供调试/回放
     try:
         import soundfile as sf
@@ -126,6 +185,7 @@ def separate_vocals(
     return {
         "available": True, "vocals16k": vocals16, "vocals_full": mono, "vocals_full_sr": 44100,
         "vocals_rms": rms, "source_samples_44k": total_len,
+        "accompaniment_ratio": None if accomp_ratio is None else round(float(accomp_ratio), 4),
     }
 
 

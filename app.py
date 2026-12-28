@@ -2690,6 +2690,18 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             f"旧融合分 {_esc(cc_adj.get('before_pct'))}% 低于多源证据下限 {float(cc_adj.get('floor_pct') or 0):.0f}%，"
             f"按证据下限校准为 {_esc(cc_adj.get('after_pct'))}%（不重复加 logit；AASIST4 / Spectra / SOFIA / 整曲 AST-Music 核对值见证据栏）</div>"
         )
+    acc = r.get("content", {}).get("accompaniment") if isinstance(r.get("content", {}).get("accompaniment"), dict) else {}
+    acapella_html = ""
+    if acc.get("available") and acc.get("likely_vocal_only"):
+        acapella_html = (
+            "<div class='card' style='border-left:4px solid #e8b84b'>"
+            f"<b>疑似无伴奏 / 清唱提示"
+            + (f"：伴奏能量估计约 {float(acc.get('accompaniment_ratio_pct')):.1f}%，仅作提示" if acc.get('accompaniment_ratio_pct') is not None else f"：{_esc(acc.get('label') or '疑似清唱')}")
+            + "</b>"
+            f"<p style='margin:6px 0 0'>{_esc(acc.get('note') or '')}</p>"
+            "<p class='muted' style='margin-top:6px'>清唱不等于真唱：AI 可以生成干声、去除伴奏或重新渲染人声；本提示不参与任何评分或判决。</p>"
+            "</div>"
+        )
     score_html = f"{p:.1f}%" if p is not None else "—"
     interaction_html = ""
     _ir = r.get("interaction_record") or {}
@@ -2747,6 +2759,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
 <div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
+{acapella_html}
 {interaction_html}
 {clip_groups_html}
 <h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒；相同/近似窗口的共享切片已归纳到上方「证据切片归纳」，每条证据下方只标组号与共用条数。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
@@ -2782,7 +2795,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {av_html}
 <h2>局限与使用边界</h2><ul>{limits}</ul>
 <h2>模型依据</h2>{model_notes}
-<div class="foot">本报告由 声鉴 VoiceTrace 自动生成；评分是概率性取证判断，不能单独作为法律、人事或处罚依据。AASIST4 与 Spectra-AASIST3 权重采用 CC BY-NC 4.0，仅限非商业用途；画面检测模型 Smaug（Apache-2.0）与 CommunityForensics（MIT）请遵循各自上游条款。视频画面检测只判断画面是否 AI 生成；声画一致性仅在检出稳定人脸时分析 2D 关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致断言 AI 假唱。</div>
+<div class="foot">本报告由 声鉴 VoiceTrace 自动生成；评分是概率性取证判断，不能单独作为法律、人事或处罚依据。清唱/无伴奏只说明没有伴奏掩蔽，不等于真唱：部分 AI 可以生成干声、去除伴奏或重新渲染人声，请勿把清唱当作真人证据。AASIST4 与 Spectra-AASIST3 权重采用 CC BY-NC 4.0，仅限非商业用途；画面检测模型 Smaug（Apache-2.0）与 CommunityForensics（MIT）请遵循各自上游条款。视频画面检测只判断画面是否 AI 生成；声画一致性仅在检出稳定人脸时分析 2D 关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致断言 AI 假唱。</div>
 </div></body></html>"""
 
 

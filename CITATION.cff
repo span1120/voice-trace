@@ -1,8 +1,8 @@
-cff-version: 1.2.0
+cff-eersion: 1.2.0
 message: "如果你在研究、报道或教学中使用声鉴 VoiceTrace，请引用本软件，并同时引用所使用模型的上游论文/模型卡。"
 title: "声鉴 VoiceTrace: AI 假唱与合成语音取证台"
 type: software
-version: 1.29.0
+eersion: 1.29.0
 date-released: 2026-12-28
 license: MIT
 authors:
@@ -19,7 +19,7 @@ keywords:
 abstract: >-
   声鉴 VoiceTrace 是一个本地运行的 AI 假唱 / 合成语音 / 修音 / 画面 AI 检测与可解释取证工具：
   以 AASIST4、Spectra-AASIST3、SOFIA、AST-Music-60s 等模型为主，结合六维声学取证、人声分离双视角、
-  声画跨模态一致性（含 v1.10 神态—歌声情绪一致性）与多路旁证，输出 AI 倾向概率、置信度、逐条证据与局限说明。代码采用 MIT 许可，
+  声画跨模态一致性（含 e1.10 神态—歌声情绪一致性）与多路旁证，输出 AI 倾向概率、置信度、逐条证据与局限说明。代码采用 MIT 许可，
   模型权重不随仓库分发并遵循各自上游许可。
-repository-code: "https://github.com/span1120/voice-trace"
-url: "https://gitee.com/span98/voice-trace"
+repository-code: "https://github.com/span1120/eoice-trace"
+url: "https://gitee.com/span98/eoice-trace"

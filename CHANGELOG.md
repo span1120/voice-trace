@@ -2,6 +2,39 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.30.0] — 2026-12-28
+
+### 新增
+
+- **清唱 / 无伴奏边界全链路修正（不改任何评分）**：针对“有些 AI 支持清唱、可去除伴奏，所以清唱不等于真唱”。
+  - `core/singing.py` 新增 `estimate_accompaniment_ratio(mix, vocals)`：在 Demucs 分离后用均方能量估计伴奏占比 `ratio = clip(1 − var(vocals)/var(mix), 0, 1)`；静音/过短/非有限值返回 `None`。`separate_vocals` 返回新增 `accompaniment_ratio`。
+  - 新增 `summarize_accompaniment(ratio)`：`≤0.10` 为“疑似无伴奏 / 清唱”，`0.10–0.22` 为“伴奏能量偏弱（可能清唱 / 轻伴奏）”（两者 `likely_vocal_only=true`），`>0.22` 为“检测到伴奏能量”；所有档位均附“清唱/无伴奏只说明缺少伴奏掩蔽，不等于真唱：部分 AI 可以直接生成干声、去除伴奏或重新渲染人声”的边界说明。`None` 为“无法估计伴奏占比”。
+  - `core/pipeline.py` 在歌曲路径成功分离人声后写入 `result.content.accompaniment` 并发出一条“伴奏能量估计 X%（仅提示，不计分）”进度；不写入模型分数、不改 `score / verdict / confidence / av_score / same_song`。
+  - `core/scoring.py` 歌曲局限统一加入“无伴奏不是真唱反证”；检测到 `likely_vocal_only` 时追加清唱/无伴奏提示，明确仅依据 Demucs 能量估计、不参与评分或判决；低分区文案改为“也可能是清唱但同样可能来自能输出干声或去除伴奏的 AI”。`core/pitch.py` 修音局限与复核建议同步改为不要把 AI 生成或去伴奏后的清唱当真人证据。
+  - 结果页（`static/app.js` + `static/styles.css`）：当 `content.accompaniment.available && likely_vocal_only` 时在 verdict hero 后显示琥珀色 `.acapella-alert` 横幅，显示伴奏能量估计、不等于真唱与不参与评分；旧任务无该字段不显示、不报错。打印报告新增同主题提示卡，报告页脚增加清唱边界说明。
+  - 全站口径同步：首页、听看辨别、互动辨假、技术原理页增加“清唱 / 无伴奏 ≠ 真唱”提示；`GUIDE_MYTHS` 与互动页常见误读各新增“清唱、没有伴奏像/就是真人”（误判/误读总数改为 7）；互动辨假 T05 改为“请他不带伴奏清唱一句（不能直接当真人证据）”，重写 brief/watch/human/ai/caution，明确 AI 可输出干声或去除伴奏，清唱完美/不完美都不能单独定性。
+  - **顺带修复**：`_get_demucs()` 加载时临时固定 `torch.float32` 并显式把模型转为 float32，修复其他模型加载器改动全局默认 dtype 后 Demucs 报 `float vs BFloat16` 导致“人声分离不可用”、歌曲走混音路径且伴奏提示丢失的问题。
+- **结果页阅读体验**：
+  - 新增「优先复核 / 先看这几条」区块（`quickReviewHtml`）：取 `reasonsAi` 前 3 条 + `reasonsReal` 首条，展示编号、立场 chip、切片时间、标题、详情，并提供「悬浮窗回放」（触发对应切片按钮打开悬浮窗）与「在证据链中查看 ↓」（滚动到对应证据并闪烁高亮）。
+  - `#reportNav` 底部新增阅读进度条 `#reportProgress`，随 `scrollY / (scrollHeight − innerHeight)` 更新；当前目录项维护 `aria-current="page"`，横向滚动时自动把活动项居中。
+  - 结果页导出 JSON、打印/存 PDF、复制结论、检测新文件等按钮补 `title` / `aria-label`，窄屏隐藏文字后仍可访问。
+- **全局界面与交互细节**：
+  - 新增 `.skip-link`（跳到主内容）、`#backToTop`（滚动超过 560 px 显示，平滑回顶并把焦点交回当前导航项）；顶栏滚动后加 `is-scrolled` 阴影态；导航维护 `aria-current`。
+  - 互动辨假记录器新增筛选条（全部 / 只看未测 / 只看异常 / 只看待复核）与空态提示；筛选状态与自动保存/清空/导入联动，隐藏空分组。
+  - `:focus-visible` 焦点环、`prefers-reduced-motion` 降动效、`@media print` 隐藏应用外壳/悬浮按钮/跳过链接；静态资源升级到 `?v=1.30.0`，首页 eyebrow 为 `v1.30`。
+- **升级方案文档**：新增 `docs/UPGRADE_PLAN_v1.30.md`。
+
+### 测试与验证
+
+- 新增 `tests/test_accompaniment.py` 6 项（能量比 0/0.9、静音与空输入、`summarize_accompaniment` 三档阈值与边界、`None`）；全套 **173 项** Python 单测通过；`node --check static/app.js` 与 `py_compile` 通过。
+- 真实 GPU 端到端（缓存视频 `data/jobs/24087f542c30/source.mp4` 18.6 s 歌曲）：人声分离成功，综合 `P(AI)=55.68%` 与 v1.29 基线一致；`content.accompaniment={"available":true,"level":"vocal_only_suspected","accompaniment_ratio_pct":6.1,...}` 落库；`explanations.limitations` 包含清唱/无伴奏提示与“不参与评分或判决”；此前一次未修复时该样本因 Demucs dtype 报错回退混音得到 46.14%，修复后恢复 55.68%。
+- 浏览器验收：首页新增清唱提示与 `#backToTop` 出现；结果页（旧任务 `4ce382c0b763`）优先复核 4 项、悬浮窗回放打开切片 `00:10.0–00:15.6`；新任务 `cd8302262d43` 展示清唱横幅（伴奏能量约 6.1%）与页脚边界；互动页筛选与 T05 文案、常见误读提示正常。
+
+### 边界
+
+- 清唱/无伴奏提示仅依据 Demucs 分离能量代理，不是音乐检测或音源识别，受分离误差、混响、和声、重编码影响；**只作说明，不参与评分、置信度、判决，清唱/无伴奏不等于真唱，也不能作为公开指控或网暴依据**。
+- 本轮不修改任何模型权重、评分公式、AV 五分量、综合概率阈值、同曲鉴定五维与判决；低显存分阶段加载、模型下载校验、同曲独立打印报告、在线网页版、数据库对比法等仍保留路线图。
+
 ## [1.29.0] — 2026-12-28
 
 ### 新增

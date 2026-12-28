@@ -634,6 +634,18 @@ def process_file(
             content["used_vocals"] = True
             content["stem_used"] = True
             content["route_note"] += "；已用 Demucs 分离人声轨后分析"
+            try:
+                from .singing import summarize_accompaniment
+                content["accompaniment"] = summarize_accompaniment(sep.get("accompaniment_ratio"))
+            except Exception:
+                content["accompaniment"] = {
+                    "available": False, "level": "unknown", "label": "无法估计伴奏占比",
+                    "likely_vocal_only": False, "accompaniment_ratio_pct": None,
+                    "note": "判断时不要因为听起来是清唱或没有伴奏就当作真人证据。",
+                }
+            if sep.get("accompaniment_ratio") is not None:
+                emit({"type": "progress", "stage": "separate", "pct": 38,
+                      "label": f"伴奏能量估计 {float(sep['accompaniment_ratio']) * 100:.1f}%（仅提示，不计分）"})
         else:
             content["route_note"] += "；人声分离不可用，直接分析混音（可靠性下降）"
             if sep.get("error"):

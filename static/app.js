@@ -187,7 +187,11 @@ function toast(msg, type = '') {
    全局：健康检查 / 路由 / 导航
    ========================================================================== */
 function setActiveNav(key) {
-  $$('#mainNav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === key));
+  $$('#mainNav a').forEach((a) => {
+    const on = a.dataset.nav === key;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
 }
 async function refreshHealth() {
   try {
@@ -427,7 +431,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.29.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.30.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -545,7 +549,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.29</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.30</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
@@ -599,6 +603,8 @@ function renderHome() {
       </div>
     </div>
   </section>
+
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>清唱 / 无伴奏 ≠ 真唱：</b>部分 AI 可以直接输出清唱干声、去除伴奏或重新渲染人声；没有伴奏只说明少了伴奏掩蔽，不是真人证据。上传清唱素材时仍照常看模型指纹、气口、咬字、口型、声画关系与原始文件完整性；报告里的「疑似无伴奏 / 清唱」提示不参与评分，也不代表真人。</span></div>
 
   <div class="section-head reveal">
     <div><div class="eyebrow">PIPELINE</div><h2>从声音到证据链，只要一条流水线</h2><p>每一步都输出可复核的中间量；最终分数不是拍脑袋加权，而是概率校准后的对数几率融合。</p></div>
@@ -1455,7 +1461,7 @@ function buildInteractionCardHtml(ir) {
 
 function reportNavHtml(items) {
   if (!items || !items.length) return '';
-  return `<nav class="report-nav" id="reportNav" aria-label="报告章节导航"><div class="report-nav-inner"><span class="report-nav-kicker">${icon('list', 13)} 报告目录</span>${items.map(([id, label], i) => `<button type="button" class="report-nav-link${i === 0 ? ' active' : ''}" data-nav-target="${esc(id)}">${esc(label)}</button>`).join('')}</div></nav>`;
+  return `<nav class="report-nav" id="reportNav" aria-label="报告章节导航"><div class="report-nav-inner"><span class="report-nav-kicker">${icon('list', 13)} 报告目录</span>${items.map(([id, label], i) => `<button type="button" class="report-nav-link${i === 0 ? ' active' : ''}" data-nav-target="${esc(id)}"${i === 0 ? ' aria-current="page"' : ''}>${esc(label)}</button>`).join('')}</div><div class="report-nav-progress" aria-hidden="true"><i id="reportProgress"></i></div></nav>`;
 }
 
 function renderResult(r) {
@@ -2573,6 +2579,37 @@ function renderResult(r) {
 
   const interactionCardHtml = buildInteractionCardHtml(r.interaction_record);
   const evidenceMapBlock = (!noVoice && timeline.length) ? buildEvidenceMapBlock(r, timeline, evGroupList) : '';
+  // 优先复核：从证据链中挑最值得先看的 3 条 AI 线索 + 1 条反证，一条点击直达悬浮窗切片
+  const quickItems = [
+    ...reasonsAi.slice(0, 3).map((x, i) => ({ x, key: `evclip-${i + 1}`, side: 'ai', sideLabel: 'AI 线索' })),
+    ...reasonsReal.slice(0, 1).map((x, j) => ({ x, key: `evclip-${reasonsAi.length + j + 1}`, side: 'real', sideLabel: '真实反证' })),
+  ];
+  const quickReviewHtml = quickItems.length ? `
+    <section class="panel quick-review reveal" aria-label="优先复核证据">
+      <div class="quick-review-head">
+        <div><div class="eyebrow">REVIEW FIRST · 优先复核</div><h3>${icon('target', 17)} 先看这几条：最值得回放的证据</h3></div>
+        <span class="chip neutral">${quickItems.length} 条 · 点击直接开悬浮窗</span>
+      </div>
+      <div class="quick-review-grid">
+        ${quickItems.map(({ x, key, side, sideLabel }, idx) => {
+          const clip = x.clip || null;
+          const hasClip = !!(clip && (clip.audio_url || clip.video_url));
+          const timeTxt = clip && clip.label ? `切片 ${clip.label}` : '无独立切片';
+          return `<article class="quick-review-item tone-${side}">
+            <div class="quick-review-top"><span class="quick-review-num">${String(idx + 1).padStart(2, '0')}</span><span class="chip ${side === 'ai' ? 'ai' : 'real'}" style="padding:1px 7px;font-size:10.5px">${sideLabel}</span><span class="quick-review-time">${esc(timeTxt)}</span></div>
+            <h4>${esc(x.title || '')}</h4>
+            <p>${esc(x.detail || '')}</p>
+            <div class="quick-review-foot">
+              ${hasClip ? `<button type="button" class="btn btn-ghost btn-sm quick-review-play" data-quick-clip="${esc(key)}" data-quick-kind="${clip.is_video && clip.video_url ? 'video' : 'audio'}" title="在右下角悬浮窗播放对应${clip.is_video ? '视频' : '音频'}切片">${icon('play', 13)} 悬浮窗回放</button>` : `<span class="quick-review-noclip">该条证据没有独立切片</span>`}
+              <button type="button" class="quick-review-jump" data-quick-jump="${esc(key)}">在证据链中查看 ↓</button>
+            </div>
+          </article>`;
+        }).join('')}
+      </div>
+    </section>` : '';
+  const acc = (content && typeof content.accompaniment === 'object' && content.accompaniment) ? content.accompaniment : {};
+  const acapellaHtml = (acc.available && acc.likely_vocal_only) ? `
+    <div class="guide-note guide-note--amber acapella-alert reveal" role="note">${icon('alert', 15)}<span><b>疑似无伴奏 / 清唱提示${acc.accompaniment_ratio_pct != null ? `（伴奏能量约 ${Number(acc.accompaniment_ratio_pct).toFixed(1)}%，仅作提示）` : ''}：</b>清唱 / 无伴奏只说明少了伴奏掩蔽，<b>不等于真唱</b>——部分 AI 可以直接生成干声、去除伴奏或重新渲染人声。该提示仅依据 Demucs 分离能量估计，<b>不参与评分与判决</b>；请继续看模型指纹、气口、咬字、口型与原始文件完整性。</span></div>` : '';
   const hasAudioBlocks = [pitchBlock, physiologyBlock, articulationBlock, environmentBlock, prosodyBlock, multivoiceBlock, speechSongBlock, accentToneBlock, mechanicalFeelBlock].some(Boolean);
   const navItems = [['verdictHero', '总览']];
   if (interactionCardHtml) navItems.push(['sec-interaction', '互动记录']);
@@ -2592,10 +2629,10 @@ function renderResult(r) {
   <div class="result-top">
     <div class="crumbs"><a href="#/">${icon('arrow', 13)} 检测台</a><span class="sep">/</span><span>取证报告</span><span class="sep">/</span><span class="file" title="${esc(r.filename)}">${esc(r.filename)}</span></div>
     <div class="result-actions">
-      <button class="btn btn-ghost btn-sm" id="btnExportJson" type="button">${icon('download', 15)} <span>导出 JSON</span></button>
-      <button class="btn btn-ghost btn-sm" id="btnPrint" type="button">${icon('print', 15)} <span>打印 / 存 PDF</span></button>
-      <button class="btn btn-ghost btn-sm" id="btnCopy" type="button">${icon('copy', 15)} <span>复制结论</span></button>
-      <a class="btn btn-primary btn-sm" href="#/">${icon('refresh', 15)} <span>检测新文件</span></a>
+      <button class="btn btn-ghost btn-sm" id="btnExportJson" type="button" title="导出完整 JSON 报告" aria-label="导出完整 JSON 报告">${icon('download', 15)} <span>导出 JSON</span></button>
+      <button class="btn btn-ghost btn-sm" id="btnPrint" type="button" title="打印或另存为 PDF 报告" aria-label="打印或另存为 PDF 报告">${icon('print', 15)} <span>打印 / 存 PDF</span></button>
+      <button class="btn btn-ghost btn-sm" id="btnCopy" type="button" title="复制文字结论" aria-label="复制文字结论">${icon('copy', 15)} <span>复制结论</span></button>
+      <a class="btn btn-primary btn-sm" href="#/" title="返回检测台，检测新文件" aria-label="返回检测台，检测新文件">${icon('refresh', 15)} <span>检测新文件</span></a>
     </div>
   </div>
 
@@ -2622,6 +2659,8 @@ function renderResult(r) {
     <div class="verdict-rec">${icon('info', 16)}<div><b>建议动作：</b>${esc(v.recommendation || '')}</div></div>
   </section>
 
+  ${acapellaHtml}
+  ${quickReviewHtml}
   ${interactionCardHtml}
 
   ${evidenceMapBlock}
@@ -2681,7 +2720,7 @@ function renderResult(r) {
   ${(!noVoice && rowsHtml) ? `<div id="sec-windows"><div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
   <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section></div>` : ''}
 
-  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
+  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。<b>清唱 / 无伴奏只说明少了伴奏掩蔽，不等于真唱：部分 AI 可直接生成干声、去除伴奏或重新渲染人声，请勿把“清唱 / 无伴奏”当真人证据。</b>视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
 
   // 动效：环形分数、sparkline、时间轴
   requestAnimationFrame(() => {
@@ -2965,6 +3004,30 @@ function initResultInteractions(r, ctx) {
     m.play().catch(() => {});
   };
   $$('.ev-clip-btn').forEach((btn) => btn.addEventListener('click', () => openClipFloat(btn)));
+  // v1.30 优先复核卡：一键打开对应证据切片，或跳到证据链中对应条目
+  const findClipBtn = (key, kind) => {
+    const k = String(key || '').replace(/"/g, '\\"');
+    const sel = kind ? `.ev-clip-btn[data-clip-id="${k}"][data-clip-kind="${kind}"]` : `.ev-clip-btn[data-clip-id="${k}"]`;
+    return document.querySelector(sel) || document.querySelector(`.ev-clip-btn[data-clip-id="${k}"]`);
+  };
+  $$('.quick-review-play').forEach((btn) => btn.addEventListener('click', () => {
+    const target = findClipBtn(btn.dataset.quickClip, btn.dataset.quickKind || '');
+    if (target) target.click();
+    else toast('该条证据暂无可回放切片，请在证据链中查看文字说明', 'err');
+  }));
+  $$('.quick-review-jump').forEach((btn) => btn.addEventListener('click', () => {
+    const target = findClipBtn(btn.dataset.quickJump, '');
+    const reason = target ? target.closest('.reason') : null;
+    const el = reason || document.getElementById('sec-evidence');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (reason) {
+      reason.classList.remove('is-flash');
+      void reason.offsetWidth;
+      reason.classList.add('is-flash');
+      setTimeout(() => reason.classList.remove('is-flash'), 1700);
+    }
+  }));
   // 导出 / 打印 / 复制
   const btnExport = $('#btnExportJson');
   if (btnExport) btnExport.addEventListener('click', () => {
@@ -3065,13 +3128,25 @@ function initResultInteractions(r, ctx) {
     $$('.seg-chip[data-seek]').forEach((b) => b.addEventListener('click', () => { seek(Number(b.dataset.seek) || 0); if (!audioFailed && audio.paused) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
     $$('#segTableBody tr').forEach((tr) => tr.addEventListener('click', () => { const t = Number(tr.dataset.start) || 0; seek(t); if (!audioFailed) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
   }
-  // v1.29 报告目录：点击平滑定位 + 滚动高亮（不改变 hash，避免触发前端路由）
+  // v1.30 报告目录：点击平滑定位 + 滚动高亮 + 阅读进度 + 活动项自动滚入视口（不改变 hash，避免触发前端路由）
   const nav = $('#reportNav');
   if (nav) {
     const links = Array.from(nav.querySelectorAll('.report-nav-link'));
     const targets = links.map((a) => document.getElementById(a.dataset.navTarget)).filter(Boolean);
+    const navScroll = nav.querySelector('.report-nav-inner');
+    const progressEl = $('#reportProgress');
     let raf = 0;
-    const setActive = (id) => links.forEach((a) => a.classList.toggle('active', a.dataset.navTarget === id));
+    const setActive = (id) => {
+      links.forEach((a) => {
+        const on = a.dataset.navTarget === id;
+        if (on && !a.classList.contains('active') && navScroll && navScroll.scrollWidth > navScroll.clientWidth + 4) {
+          const left = a.offsetLeft - navScroll.clientWidth / 2 + a.offsetWidth / 2;
+          navScroll.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+        }
+        a.classList.toggle('active', on);
+        if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      });
+    };
     links.forEach((a) => a.addEventListener('click', () => {
       const el = document.getElementById(a.dataset.navTarget);
       if (!el) return;
@@ -3083,11 +3158,14 @@ function initResultInteractions(r, ctx) {
       raf = requestAnimationFrame(() => {
         raf = 0;
         if (!document.body.contains(nav)) return;
+        const doc = document.documentElement;
+        const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+        if (progressEl) progressEl.style.width = `${clamp(window.scrollY / maxScroll, 0, 1) * 100}%`;
         let current = targets[0] ? targets[0].id : '';
         const threshold = 150;
         targets.forEach((el) => { if (el.getBoundingClientRect().top <= threshold) current = el.id; });
         // 滚到页面底部时高亮最后一个章节，保证逐窗表可被选中
-        if (targets.length && (window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 4) current = targets[targets.length - 1].id;
+        if (targets.length && (window.innerHeight + window.scrollY) >= doc.scrollHeight - 4) current = targets[targets.length - 1].id;
         if (current) setActive(current);
       });
     };
@@ -3380,6 +3458,7 @@ const GUIDE_PHONEMES = [
 ];
 
 const GUIDE_MYTHS = [
+  ['“清唱、没有伴奏，更像真人”', '清唱只说明没有伴奏掩蔽，不等于真唱。部分 AI 可以直接生成清唱干声、去除伴奏或重新渲染人声；专业歌手清唱也可以很稳。请继续看气口、咬字、口型、声画关系与模型证据，<b>不要把“无伴奏”当真人反证</b>。'],
   ['“唱得稳、音准完美，就是 AI”', '专业歌手、录音棚精修、叠轨和音高校正都能让音准非常稳。真正要看的是呼吸链、咬字、音色与口型是否<b>同时在多处</b>脱节，而不是“太完美”。'],
   ['“有呼吸声、有换气，就是真人”', '现代 AI 已能合成气声和换气；后期也会保留或人为加入呼吸。关键不是有没有，而是气口的<b>位置、深浅是否随乐句长短、体能和情绪变化</b>。'],
   ['“有观众欢呼、有现场画面，就是真唱”', '观众声可能来自预录音效或另一路音轨；画面也可能是对口型。把欢呼出现的瞬间与观众抬手/张嘴对齐，并检查人声的空间感是否与现场一致。'],
@@ -3609,6 +3688,8 @@ function renderGuide() {
     </div>
   </section>
 
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>先纠正一个常见误判：清唱 / 无伴奏 ≠ 真唱。</b>有些 AI 可以直接输出清唱干声，或用去伴奏、重渲染把人声单独留下来；没有伴奏只说明少了“伴奏掩蔽”，不是真人证据。互动时可以让对方清唱来听气息、咬字与口型，但不要因为“清唱很稳、有换气、没有伴奏”就放下怀疑；如果报告提示「疑似无伴奏 / 清唱」，那只是提示，不参与评分，也不代表真人。</span></div>
+
   <div class="section-head">
     <div><div class="eyebrow">START HERE</div><h2>30 秒选路线：你手上是哪一种素材？</h2><p>素材不同，先看的地方不同。三条路线可以叠加，不必只选一条。</p></div>
   </div>
@@ -3773,7 +3854,7 @@ function renderGuide() {
   </section>
 
   <div class="section-head">
-    <div><div class="eyebrow">PART 06 · MYTHS &amp; LIMITS</div><h2>六个常见误判：不要冤枉真人，也不要放过拼贴</h2><p>人工听看最容易出错的地方，往往是把某一个现象当成铁证。每条“可疑”都要先找得到合理解释。</p></div>
+    <div><div class="eyebrow">PART 06 · MYTHS &amp; LIMITS</div><h2>七个常见误判：不要冤枉真人，也不要放过拼贴</h2><p>人工听看最容易出错的地方，往往是把某一个现象当成铁证，包括把“清唱 / 无伴奏”误当成真唱。每条“可疑”都要先找得到合理解释。</p></div>
   </div>
   <div class="guide-myth-grid">${mythCards}</div>
   <div class="ethics-banner reveal">
@@ -3853,13 +3934,13 @@ const INTERACT_LAYERS = [
         next: '记录切换处的时间点，再进入清唱测试。',
       },
       {
-        id: 't05', name: '请他不带伴奏清唱一句', brief: '去掉伴奏和混音掩护，听最原始的气息、音准、尾音与环境声。',
+        id: 't05', name: '请他不带伴奏清唱一句（不能直接当真人证据）', brief: '去掉伴奏掩蔽，听气息、咬字、尾音与环境声；注意：部分 AI 可直接生成干声或去除伴奏，清唱不等于真唱。',
         script: '“能把副歌最后一句不加伴奏清唱一下吗？就一句，我想听听现场的声音。”',
-        watch: '清唱时是否真的有呼吸、换气、轻微音高波动、尾音收束和环境混响；伴奏是否真的停掉；是否还敢拖长音。',
-        human: '真人清唱可能音准不如伴奏时稳、会找音、会笑场、会要求给个起音；这些“不完美”反而符合现场。',
-        ai: '预录/固定轨若只静音伴奏，人声仍是精修成品；实时换声/修音在无伴奏时也可能暴露机械音高或缺少气口。',
-        caution: '专业歌手清唱也可以很稳；声卡混响、耳返和修音仍然存在；“清唱完美”不能直接判 AI。',
-        next: '如果对方愿意，再试改词或改调。',
+        watch: '先确认伴奏是否真的停掉；再听清唱里的换气位置、咬字习惯、尾音收束与现场空间感。不要把“有呼吸 / 清唱很稳 / 没有伴奏”任何单点当真人证据，要结合说话—唱歌音色、口型和声画关系一起看。',
+        human: '真人清唱可能找音、笑场、音准波动，也可能因为训练有素唱得很稳很准；没有伴奏本身不说明真假。',
+        ai: '部分 AI 支持直接输出清唱干声、去除伴奏或重新渲染人声，仍能做出很稳的清唱；预录轨静音伴奏时人声也仍是精修成品，要核对口型、气口与咬字是否同步。',
+        caution: '关键边界：清唱 / 无伴奏只说明没有伴奏掩蔽，不等于真唱；AI 可以生成干声或去除伴奏。专业歌手清唱也可能很稳，声卡混响、修音仍然存在；“清唱完美”不能判 AI，“清唱不完美”也不能直接判真人。',
+        next: '如果对方愿意，再试改词或改调；有视频时记得对照口型与气口。',
       },
       {
         id: 't06', name: '打断一下：招手、看镜头、喝口水', brief: '在唱的同时请他做一个不需要中断声音的小动作，看身体—呼吸—声音是否耦合。',
@@ -4496,8 +4577,37 @@ function bindInteract() {
     clearInteractPending();
     writeInteractRecord({ states: {}, note: '', created_at: '', updated_at: '' });
     syncInteractSummary(false);
+    applyInteractFilter('all');
     toast('互动记录与待附带暂存均已清空');
   });
+  // v1.30 记录器筛选：20 项全填很长，可只看未测 / 异常 / 待复核
+  let interactFilterMode = 'all';
+  const applyInteractFilter = (mode) => {
+    interactFilterMode = mode || 'all';
+    $$('.interact-filter-btn').forEach((b) => {
+      const on = b.dataset.interactFilter === interactFilterMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('.interact-rec-group').forEach((group) => {
+      let visible = 0;
+      group.querySelectorAll('.interact-rec-item').forEach((item) => {
+        const sel = item.querySelector('[data-interact-state]');
+        const v = sel ? String(sel.value || '') : '';
+        const show = interactFilterMode === 'all'
+          || (interactFilterMode === 'untested' && !v)
+          || (interactFilterMode === 'abnormal' && v === 'abnormal')
+          || (interactFilterMode === 'unknown' && v === 'unknown');
+        item.hidden = !show;
+        if (show) visible += 1;
+      });
+      group.hidden = visible === 0;
+    });
+    const emptyEl = $('#interactFilterEmpty');
+    if (emptyEl) emptyEl.hidden = !!document.querySelector('.interact-rec-item:not([hidden])');
+  };
+  $$('.interact-filter-btn').forEach((b) => b.addEventListener('click', () => applyInteractFilter(b.dataset.interactFilter)));
+  $$('[data-interact-state]').forEach((sel) => sel.addEventListener('change', () => { if (interactFilterMode !== 'all') applyInteractFilter(interactFilterMode); }));
   const copy = $('#interactCopy');
   if (copy) copy.addEventListener('click', copyInteractRecordText);
   const md = $('#interactMd');
@@ -4564,6 +4674,7 @@ function renderInteract() {
     ['04', '多层正常 / 全部完美 = 不证明真人', '高配实时生成可能通过常规互动，真人也可能拒绝或失误；保留不确定性，交给检测台。'],
   ];
   const mythItems = [
+    ['“清唱、没有伴奏，就一定是真人”', '清唱只说明没有伴奏掩蔽。部分 AI 可直接生成干声、去除伴奏或重新渲染人声，专业歌手清唱也可以很稳；不要用“无伴奏”替代模型、口型、气口与声画证据。'],
     ['“改词改不动，就一定是 AI”', '也可能是预录真唱、没听清、不会即兴或平台限制。记录声、画、字幕哪一轨没变，交检测台判断是不是 AI 合成。'],
     ['“闭口没声，就一定是 AI”', '正常歌手被要求闭嘴唱歌也会停；必须明确测试“闭口哼鸣”，还要排除手挡住麦克风、离麦太远。'],
     ['“一停全停，就一定是 AI”', '导播、声卡一键静音、平台延迟也会让整轨同时停；要看伴奏是否也停、有无混响尾音，并重复两次。'],
@@ -4598,6 +4709,8 @@ function renderInteract() {
   </section>
 
   <div class="guide-note guide-note--amber reveal">${icon('shield', 15)}<span><b>先约定三条底线：</b>① 互动前先礼貌询问：“方便做个现场小测试吗？不方便没关系。”对方拒绝就停止。② 一次只改一个变量（改词、改调或停顿），不连珠炮式逼问，不逼高音/破音、不要求危险动作。③ 互动记录只是“疑点线索”，不是判决；不能仅凭它公开指控、网暴或骚扰任何人，尤其不要把“不会即兴、拒绝配合、一次破音”当证据。</span></div>
+
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>先纠正一个常见误判：清唱 / 无伴奏 ≠ 真唱。</b>部分 AI 可以直接生成干声、去除伴奏或重新渲染人声，专业歌手清唱也可以很稳。互动时可以让对方清唱来剥掉伴奏掩蔽、听换气与咬字，但不要因为“清唱很稳、有换气、没伴奏”就放下怀疑；如果检测报告提示「疑似无伴奏 / 清唱」，那只是不参与评分的提示，不代表真人。还要结合口型、声画、唱说差异与模型证据一起判断。</span></div>
 
   <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>先听一层“机械感”：</b>廉价 AI 假唱常带很重的电子味、金属味、机器人味——高频过纯缺少气声、每个长音都是同频同幅的固定颤音、长音力度像被钉死。这类对手<b>互动时可能露破绽，听感上也较好分辨</b>；高级 AI 会把气声、颤音漂移与力度微动态一起做出来，更像真人，需要靠改词、改调、破音、战术停顿、气口、口颌与声画一致性等更多层去问。听到机械感可作第一条线索，但不要只凭“像电子音”就公开指控，请把原文件交给检测台的「廉价 AI 声学机械感」面板核对对应音频切片。</span></div>
 
@@ -4651,6 +4764,14 @@ function renderInteract() {
         <div><b id="interactLayers">0/6</b><span>完成层数</span></div>
       </div>
     </div>
+    <div class="interact-filter-row" id="interactFilterRow" role="group" aria-label="筛选互动记录项">
+      <span class="interact-filter-label">${icon('list', 13)} 筛选记录项</span>
+      <button class="btn btn-ghost btn-sm interact-filter-btn active" type="button" data-interact-filter="all" aria-pressed="true">全部</button>
+      <button class="btn btn-ghost btn-sm interact-filter-btn" type="button" data-interact-filter="untested" aria-pressed="false">只看未测</button>
+      <button class="btn btn-ghost btn-sm interact-filter-btn" type="button" data-interact-filter="abnormal" aria-pressed="false">只看异常</button>
+      <button class="btn btn-ghost btn-sm interact-filter-btn" type="button" data-interact-filter="unknown" aria-pressed="false">只看待复核</button>
+    </div>
+    <p class="extra-note interact-filter-empty" id="interactFilterEmpty" hidden>当前筛选下没有项目；记录或切换其他筛选条件后再查看。</p>
     <div class="interact-rec-grid">${recGroups}</div>
     <label class="interact-note-label" for="interactNote">时间点 / 对方原话 / 画面备注（默认保存在本机浏览器；随任务提交后写入本次检测目录）</label>
     <textarea id="interactNote" class="interact-note" placeholder="例：02:14 请求把“月亮”换成“路灯”，字幕变了但口型和声音仍是原词；02:21 突然停两秒时人声与伴奏同时断、无尾音；平台延迟约 1 秒……"></textarea>
@@ -4678,7 +4799,7 @@ function renderInteract() {
   <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>一个必须说清楚的边界：</b>互动法更擅长识别“假唱 / 对口型 / 实时驱动”的声画—生理脱节，但它不能单独证明声音一定是 AI 合成——预录真人原唱对口型也是假唱，真唱也可能用实时修音/变声。反过来，高配 AI 也可能通过很多互动。要回答“是不是 AI 生成”，请把原文件交给 VoiceTrace 的声音模型、证据链与同曲鉴定，互动记录只负责帮你找到该查哪一段。</span></div>
 
   <div class="section-head">
-    <div><div class="eyebrow">PART 07 · COMMON MISREADINGS</div><h2>六个常见误读：不要冤枉真人，也不要放过拼贴</h2><p>互动中最容易犯的错，是把“和我想的不一样”直接当成“AI”。每一条异常都先找一个非 AI 的解释。</p></div>
+    <div><div class="eyebrow">PART 07 · COMMON MISREADINGS</div><h2>七个常见误读：不要冤枉真人，也不要放过拼贴</h2><p>互动中最容易犯的错，是把“和我想的不一样”直接当成“AI”，或者把“清唱无伴奏”直接当成“真人”。每一条异常都先找一个非 AI 的解释。</p></div>
   </div>
   <div class="guide-myth-grid">${mythItems.map(([t, p], i) => `<article class="panel guide-myth reveal"><span class="guide-myth-x">误读 ${String(i + 1).padStart(2, '0')}</span><h3>${t}</h3><p><b>更合理的解释：</b>${p}</p></article>`).join('')}</div>
 
@@ -4733,7 +4854,7 @@ function renderTech() {
       ['shield', '融合与论证', '校准 + 置信度 + 证据链'],
     ].map(([ic, t, d]) => `<div class="flow-node"><div class="fn-ico">${icon(ic, 17)}</div><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
-
+  <div class="guide-note guide-note--amber reveal">${icon('alert', 15)}<span><b>特别提醒：清唱 / 无伴奏不是真唱证据。</b>有些 AI 支持直接输出清唱干声，或用去伴奏 / 重渲染单独留下人声；没有伴奏只说明缺少伴奏掩蔽，不能降低怀疑。检测台的人声分离能量估计仅用于提示“疑似无伴奏 / 清唱”，不参与任何评分、置信度或判决；看到清唱提示仍要看模型指纹、气口、咬字、声画与原始文件完整性。</span></div>
   <div class="tech-grid-2">
     <section class="panel tech-block reveal">
       <h2>${icon('cpu', 19)} 为什么选这几套模型</h2>
@@ -6171,8 +6292,32 @@ function bindSameResult(r) {
 /* ==========================================================================
    初始化
    ========================================================================== */
+function initGlobalChrome() {
+  const header = document.querySelector('.topbar');
+  const topBtn = $('#backToTop');
+  let ticking = false;
+  const sync = () => {
+    ticking = false;
+    const y = window.scrollY || document.documentElement.scrollTop || 0;
+    if (header) header.classList.toggle('is-scrolled', y > 12);
+    if (topBtn) topBtn.classList.toggle('show', y > 560);
+  };
+  window.addEventListener('scroll', () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(sync);
+  }, { passive: true });
+  if (topBtn) topBtn.addEventListener('click', () => {
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    const mainNav = $('#mainNav a.active'); if (mainNav) { try { mainNav.focus({ preventScroll: true }); } catch (e) {} }
+  });
+  sync();
+}
+
 function startApp() {
   vtAttachPlaybackCoordinator();
+  initGlobalChrome();
   bindMicModal();
   $('#topMicBtn').addEventListener('click', openMic);
   window.addEventListener('hashchange', route);
