@@ -2,6 +2,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.32.0] — 2026-12-28
+
+### 新增
+
+- **Windows 一键整合安装包**：新增 `scripts/build_oneclick_package.py`，生成约 76 MB 的 `VoiceTrace-OneClick-Setup.zip`（完整源码 + `安装到D盘并创建快捷方式.bat` + `安装说明.txt` + SOFIA / MediaPipe 必需小模型 + 多镜像下载器）；新增 `安装到D盘并创建快捷方式.bat`、`scripts/oneclick_readme.txt`。GitHub Actions 与 Gitee 发行版同步发布。
+- **自动安装到 D 盘并保持关闭即停服**：`scripts/oneclick_windows.ps1` 新增 `-InstallDir`（默认存在 D 盘且可用空间 ≥20 GB 时安装到 `D:\VoiceTrace`）、`-NoLaunch`、`-NoShortcut`；先把源码复制到目标目录（保留已有 `.venv` / `models` / `tools` / `.cache`，并复制整合包自带的 SOFIA / MediaPipe 小模型），再调用安装脚本；在线安装同样编译 `声鉴VoiceTrace.exe` 并让桌面快捷方式指向该 exe。`scripts/portable_launcher.cs` 同时支持便携版 `runtime\python\python.exe` 与在线版 `.venv\Scripts\python.exe`。
+- **模型下载器重写（`scripts/fast_download.py`）**：
+  - 并发探测 `hf-mirror.com`、`hf-mirror.net`、`aifasthub.com`、`huggingface.co` 等镜像，只使用返回 200/206 的可用源；任一镜像故障、重定向过期、忽略 Range 或返回异常都不再中断整次下载。
+  - 大文件按 8 MB 分块并发，每块写入 `.vtdl/NNNNN.part`，断网重跑只补缺块；拼装后校验总大小再原子替换目标文件。
+  - 新增 `models/.download_manifest.json` 记录已确认文件大小，重跑可直接校验跳过，并识别大小不符的截断/损坏旧文件重新下载。
+  - 新增多 URL 断点续传通用函数 `fetch_url`，供引导资源包、SOFIA 与 RawNet 权重使用。
+- **小模型引导资源包与缺失判断修复**：新增 `scripts/build_bootstrap_assets.py` 生成 `VoiceTrace-Bootstrap-Assets.zip`（SOFIA 4 个文件 + MediaPipe 模型，约 72 MB）；`scripts/setup_models.py` 优先从 Gitee/GitHub 发行版获取，避免直连 `raw.githubusercontent.com` 与 `storage.googleapis.com`；修复 SOFIA 文件下载完成后仍被计入 `missing` 导致脚本错误返回 1 的问题；下载结束统一做本地真实核对；保留 `sofia()` / `mediapipe()` 兼容旧调用；`scripts/fetch_rawnet.py` 改用引导包 + 多 URL 断点续传。
+- **Python / pip / FFmpeg 多源回退（`scripts/setup_windows.ps1`）**：Python 3.12 安装包依次尝试华为云镜像、淘宝 npmmirror、python.org 并校验数字签名，失败再回退 winget；pip 依次尝试清华、阿里云、中科大、官方 PyPI；新增 `imageio-ffmpeg==0.8.2` 依赖并优先复用其自带静态 `ffmpeg.exe`，不再依赖 `gyan.dev` 单一下载；安装完成后自检依赖与模型。
+- **测试**：新增 `tests/test_fast_download.py` 5 项（不访问外网）：Content-Range 解析、分块范围覆盖、坏镜像回退与清单跳过、截断旧文件重下、多 URL 断点续传；全套 **184 项** Python 单测通过。
+
+### 边界
+
+- 本版仅改安装/下载链路与分发方式，不修改任何模型权重、综合概率融合公式、评分阈值、AV 五分量与同曲五维/判定；在线网页版仍暂不提供。
+
 ## [1.31.0] — 2026-12-28
 
 ### 新增

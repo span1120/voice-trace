@@ -1,6 +1,4 @@
-# 声鉴 VoiceTrace 技术白皮书
-
-**版本**：1.31.0（2026-12-28；v1.31.0 为「战术性破绽 ≠ 真唱」边界修正，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `core/tactical_flaw.py`，把解释文本中依赖局部破音/走音/沙哑/喘气/笑场/小瑕疵/战术停顿/自然抖动等易被 AI 战术模仿的真人侧线索标为 `tactical_prone=True`、排序强度压到 ≤0.08，排除出真唱反证摘要与优先复核但保留切片；结果 JSON 新增 `tactical_flaw`，`limitations` 统一追加边界；结果页/打印报告/时间轴/悬浮窗/互动辨假全链路分区，详见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
+**版本**：1.32.0（2026-12-28；v1.32.0 为「Windows 一键整合安装包 + 多镜像断点续传安装器」发行体验升级，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增约 76 MB 的 `VoiceTrace-OneClick-Setup.zip`（完整源码 + SOFIA/MediaPipe 小模型 + 安装脚本），自动安装到 `D:\VoiceTrace` 并创建桌面快捷方式；重写 `scripts/fast_download.py`（多镜像并发探测、8 MB 分块并发、块级断点续传、签名过期自动换源、`.download_manifest.json` 尺寸校验）；修复 `setup_models.py` 下载成功仍报缺失；SOFIA/MediaPipe 优先取发行版引导包；Python/pip/FFmpeg 多源回退；详见 §5.35。v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1546,6 +1544,35 @@ v1.31.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 | `scripts/pitch_selftest.py` | 合成「自然颤音 vs 硬修音」对照回归，校验修音分数与阈值 |
 | `scripts/smoke_models.py` | 单模型前向冒烟 |
 | `scripts/start_voicetrace.ps1` / `stop_voicetrace.ps1` | 启动器 / 停止脚本核心 |
+
+### 5.35 v1.32 安装链路与分发可靠性（不涉及检测算法）
+
+v1.32.0 **不改变任何模型权重、评分融合公式、AV 五分量、置信度、综合概率阈值、同曲鉴定五维与判定**，只修改 Windows 安装与模型下载链路，解决国内网络镜像失败导致"一直下载失败"的问题。
+
+#### 5.35.1 一键整合安装包
+
+- `VoiceTrace-OneClick-Setup.zip`（约 76 MB）：平铺 zip，根目录包含 `安装到D盘并创建快捷方式.bat`、`安装说明.txt`、完整源码、`core/static/scripts/data/demos/compute_kit/deploy/docs` 与 5 个必需小模型（SOFIA 4 个文件 + MediaPipe `face_landmarker.task`，共约 77 MB）。由 `scripts/build_oneclick_package.py` 构建并校验精确字节数，生成 `.sha256`。
+- `VoiceTrace-Bootstrap-Assets.zip`（约 72 MB）：同样的 5 个小资源，供源码安装器和独立算力套件在 `raw.githubusercontent.com` / Google Storage 不可达时作为引导包使用；Gitee 版本化直链优先，GitHub 版本化与 latest 直链回退。
+
+#### 5.35.2 多镜像分块续传下载器（`scripts/fast_download.py`）
+
+1. **镜像探测**：对 `hf-mirror.com`、`hf-mirror.net`、`aifasthub.com`、`huggingface.co` 等地址并发 HTTP Range 探测；首个成功后最多等待 1.2 s 收集其它快速镜像并按耗时排序，官方站超时或返回 404 不再阻塞整次下载。
+2. **分块并发与续传**：大文件按 8 MB 切块，块文件独立写入 `.vtdl/NNNNN.part`，全部块到达后按顺序拼装并原子替换目标文件；重跑只补缺块。每块最多 3 次失败即刷新镜像解析（处理签名 URL 过期/限流）。
+3. **完整性校验**：拼装后核对 Content-Length 总大小；成功写入 `models/.download_manifest.json`（文件名 → 字节数），重跑直接跳过完整文件；目标文件尺寸不符会被强制重下，避免截断旧文件被误判为完整。
+4. **多 URL 断点续传**：`fetch_url()` 为引导包、SOFIA 权重与 RawNet 权重提供多 URL 顺序回退与单文件续传。
+
+#### 5.35.3 安装脚本
+
+- `scripts/setup_models.py`：修复旧版 `sofia()` 下载成功后仍把文件名留在 `missing` 导致退出码为 1 的 bug；下载完成后统一调用 `verify_local()` 核对精确字节数，仍缺才报错；`sofia()` / `mediapipe()` 保留兼容调用供算力套件使用；HF 大模型在下载模式下走 `fetch()` 校验/续传，本地已有完整文件可直接跳过。
+- `scripts/setup_windows.ps1`：Python 3.12 安装包依次尝试华为云镜像、淘宝 npmmirror、python.org（校验 Authenticode 签名）再回退 winget；pip 依次清华、阿里云、中科大、官方 PyPI（`--prefer-binary --timeout 60 --retries 3`）；新增 `imageio-ffmpeg==0.8.2`，优先复用其 wheel 内静态 `ffmpeg.exe`，未找到才回退 gyan/GyanD zip；安装后 `python -c` 自检依赖、`setup_models.py --check` 自检模型（可加 `-SkipDeps` / `-SkipModels` 跳过单项检查）；末尾用系统 `csc.exe` 编译 `声鉴VoiceTrace.exe` 并让桌面快捷方式指向该启动器。
+- `scripts/oneclick_windows.ps1`：新增 `-InstallDir`（未指定时存在 D 盘且可用 ≥20 GB 自动安装到 `D:\VoiceTrace`，否则回退源码目录）、`-NoLaunch`、`-NoShortcut`、`-SkipModels`、`-ForceDeps`；用 robocopy 把源码复制到目标目录（排除 `.git .venv models runtime tools .cache dist logs __pycache__ jobs` 后单独复制整合包内 SOFIA/MediaPipe 小模型），再调用 `setup_windows.ps1`；在线安装同样生成并启动 `声鉴VoiceTrace.exe`，关闭窗口仍会停止本机 8765 服务。
+- `scripts/portable_launcher.cs`：自动优先使用便携版 `runtime\python\python.exe`，否则使用 `.venv\Scripts\python.exe`，使在线安装版也可使用同一启动器。
+
+#### 5.35.4 分发与验证
+
+- `.github/workflows/release.yml` 在 push `v*` 标签时从上游 Github/Google 下载 5 个必需小模型到 Ubuntu runner 的 `models/`，构建并上传 `VoiceTrace-OneClick-Setup.zip(.sha256)`、`VoiceTrace-Bootstrap-Assets.zip(.sha256)`，与源码包、算力套件一并发布。
+- 新增 `tests/test_fast_download.py` 5 项离线回归测试（本地 Range HTTP 服务）：`Content-Range` 解析、分块范围、坏镜像自动回退与清单跳过、截断旧文件重下、`fetch_url` 多 URL 续传；全套 **184 项** 单测通过，PowerShell 语法解析、`node --check`、`setup_models.py --check` 与整合包内容校验通过。
+- 边界：依赖与约 6 GB 大模型首次安装仍需联网；完整离线便携版约 11.8 GB，超过 GitHub 单附件 2 GiB 与 Gitee 单附件 100 MB 限制，不直接上传平台，仍通过文件夹拷贝/网盘分享或本机 `build_portable.ps1` 重建。
 
 复现端到端命令行：
 

@@ -51,26 +51,44 @@ jobs:
           python scripts/build_compute_kit.py
           ls -lh dist/VoiceTrace-v*-compute-kit.zip dist/VoiceTrace-v*-compute-kit.zip.sha256
 
+      - name: 生成 Windows 一键整合安装包与引导资源包（v1.32+）
+        run: |
+          mkdir -p models/SOFIA models/mediapipe
+          curl -fL --retry 4 --retry-delay 2 -o models/SOFIA/model.py \
+            https://raw.githubusercontent.com/homura23/SOFIA/main/third_party/rawnet/model.py
+          curl -fL --retry 4 --retry-delay 2 -o models/SOFIA/model_config_RawNet.yaml \
+            https://raw.githubusercontent.com/homura23/SOFIA/main/third_party/rawnet/model_config_RawNet.yaml
+          curl -fL --retry 4 --retry-delay 2 -o models/SOFIA/sofia_rawnet.pt \
+            https://raw.githubusercontent.com/homura23/SOFIA/main/checkpoint/sofia_V1_rawnet/sofia_V1_rawnet.pt
+          curl -fL --retry 4 --retry-delay 2 -o models/SOFIA/epoch_49.pth \
+            https://raw.githubusercontent.com/homura23/SOFIA/main/third_party/rawnet/epoch_49.pth
+          curl -fL --retry 4 --retry-delay 2 -o models/mediapipe/face_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          python scripts/build_bootstrap_assets.py
+          python scripts/build_oneclick_package.py
+          ls -lh dist/VoiceTrace-Bootstrap-Assets.zip* dist/VoiceTrace-OneClick-Setup.zip*
+
       - name: 创建或更新 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ASSETS=(
+            "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip"
+            "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256"
+            dist/VoiceTrace-v*-compute-kit.zip
+            dist/VoiceTrace-v*-compute-kit.zip.sha256
+            dist/VoiceTrace-OneClick-Setup.zip
+            dist/VoiceTrace-OneClick-Setup.zip.sha256
+            dist/VoiceTrace-Bootstrap-Assets.zip
+            dist/VoiceTrace-Bootstrap-Assets.zip.sha256
+          )
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" \
               --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
               --notes-file RELEASE_NOTES.md
-            gh release upload "$GITHUB_REF_NAME" \
-              "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip" \
-              "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256" \
-              dist/VoiceTrace-v*-compute-kit.zip \
-              dist/VoiceTrace-v*-compute-kit.zip.sha256 \
-              --clobber
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" \
-              "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip" \
-              "dist/VoiceTrace-${GITHUB_REF_NAME}-open-source.zip.sha256" \
-              dist/VoiceTrace-v*-compute-kit.zip \
-              dist/VoiceTrace-v*-compute-kit.zip.sha256 \
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" \
               --title "声鉴 VoiceTrace ${GITHUB_REF_NAME}" \
               --notes-file RELEASE_NOTES.md
           fi

@@ -25,6 +25,8 @@ einops==0.8.2
 PyYAML==6.0.5
 scikit-learn==1.10.0
 requests==2.34.2
+# v1.32：安装时优先复用该 wheel 自带的静态 ffmpeg.exe，避免 gyan.dev 单点下载失败
+imageio-ffmpeg==0.8.2
 # 修音（F0 轨迹）与视频画面 AI 检测新增依赖（1.1.0）
 torchcrepe==0.0.24
 resampy==0.4.3

@@ -74,7 +74,10 @@ namespace VoiceTracePortable
             _port = port;
             _noBrowser = noBrowser;
             _baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-            _pythonExe = Path.Combine(_baseDir, Path.Combine("runtime", Path.Combine("python", "python.exe")));
+            // 绿色便携版使用内置 runtime；在线一键安装版使用 .venv
+            string runtimePy = Path.Combine(_baseDir, Path.Combine("runtime", Path.Combine("python", "python.exe")));
+            string venvPy = Path.Combine(_baseDir, Path.Combine(".venv", Path.Combine("Scripts", "python.exe")));
+            _pythonExe = File.Exists(runtimePy) ? runtimePy : venvPy;
             _pidFile = Path.Combine(_baseDir, Path.Combine("data", "server.pid"));
             _outLog = Path.Combine(_baseDir, Path.Combine("data", "server.out.log"));
             _errLog = Path.Combine(_baseDir, Path.Combine("data", "server.err.log"));
@@ -109,7 +112,7 @@ namespace VoiceTracePortable
             _lblTitle.Bounds = new Rectangle(30, 20, 520, 42);
 
             _lblSub = new Label();
-            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  绿色便携版 v{{APP_VERSION}}";
+            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  VoiceTrace v{{APP_VERSION}}";
             _lblSub.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             _lblSub.ForeColor = Color.FromArgb(45, 212, 191);
             _lblSub.Bounds = new Rectangle(32, 64, 520, 22);
@@ -237,7 +240,7 @@ namespace VoiceTracePortable
             {
                 Ui(delegate
                 {
-                    OnFailed("未找到内置运行环境 runtime\\python\\python.exe。请把整个便携版文件夹完整解压后再运行，不要只复制 exe 文件。");
+                    OnFailed("未找到本地运行环境（runtime\\python\\python.exe 或 .venv\\Scripts\\python.exe）。请把安装包完整解压，或重新运行「一键安装并启动.bat」补齐环境。");
                 });
                 return;
             }

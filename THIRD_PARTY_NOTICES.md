@@ -1,7 +1,7 @@
 # 第三方组件与模型许可说明
 
 本仓库（代码、前端、脚本与文档）采用根目录 `LICENSE` 中的 **MIT License**。
-但本工具运行时依赖的模型权重、模型源码与外部二进制**不属于本仓库**，也**不随本仓库分发**；它们各自遵循上游许可。`models/`、`.cache/`、`tools/ffmpeg/`、`tools/mp_libs/`、`data/` 均已写入 `.gitignore`，请勿把权重、用户上传文件、演示媒体或第三方源码提交进仓库。
+但本工具运行时依赖的模型权重、模型源码与外部二进制**不属于本仓库代码**；v1.32 起发行版附带的 `VoiceTrace-OneClick-Setup.zip` / `VoiceTrace-Bootstrap-Assets.zip` 只重分发 5 个小文件（SOFIA 的 `model.py`、`model_config_RawNet.yaml`、`sofia_rawnet.pt`、`epoch_49.pth` 与 MediaPipe `face_landmarker.task`），它们各自遵循上游许可，其余大模型在安装时下载、不随包分发。`models/`、`.cache/`、`tools/ffmpeg/`、`tools/mp_libs/`、`data/` 均已写入 `.gitignore`，请勿把权重、用户上传文件、演示媒体或第三方源码提交进仓库。
 
 > 更完整的模型体积、下载路径、商用替换建议与可复现性边界见 **[`MODELS.md`](MODELS.md)**。下面是编写时的许可摘要，便于使用者了解限制，不构成法律意见。实际许可以各上游仓库页面与随附 LICENSE 为准；商用前请逐项核对或联系对应作者。
 
@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | Demucs（htdemucs） | 人声/伴奏分离 | MIT（Facebook Research）；模型权重首次使用时由 Demucs 官方渠道下载 |
 | CREPE / torchcrepe | 修音检测的 F0 轨迹提取 | MIT 系（以 PyPI / 上游仓库为准） |
-| FFmpeg | 音视频解码 | LGPL/GPL（取决于构建）；本仓库不打包二进制，安装脚本仅调用系统或用户自行下载的 FFmpeg，分发二进制时需自行遵守其许可 |
+| FFmpeg / imageio-ffmpeg | 音视频解码 | LGPL/GPL（取决于构建）；v1.32 起安装脚本通过 pip 安装 `imageio-ffmpeg==0.8.2` 并优先复用其自带静态 FFmpeg 二进制，或回退下载 FFmpeg ZIP；本仓库源码不打包 FFmpeg 二进制，分发二进制时需遵守对应许可 |
 | Python 依赖（`requirements.txt`） | 推理与 Web 服务 | 各 PyPI 包各自许可（PyTorch BSD-3、FastAPI MIT、Transformers Apache-2.0 等，以上游为准） |
 
 ## 重要限制

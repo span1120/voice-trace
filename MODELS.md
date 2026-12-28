@@ -1,4 +1,4 @@
-# 模型清单与许可说明（v1.31.0）
+# 模型清单与许可说明（v1.32.0）
 
 > 本文件是 `THIRD_PARTY_NOTICES.md` 的补充，面向使用者、二次开发者与商业授权评估。
 > 本文是工程整理，不构成法律意见；实际许可以各上游仓库页面、模型卡与随附 LICENSE 为准。
@@ -6,13 +6,14 @@
 ## 0. 一句话结论
 
 - **仓库里的代码、脚本、前端与文档**：MIT License（见根目录 `LICENSE`），任何人都可以 fork、修改、再分发、升级，甚至用于商业项目——**但前提是你自行解决模型权重与第三方组件的许可**。
-- **模型权重不进入 Git 仓库，也不在源码 zip 里**：`models/` 已被 `.gitignore` 忽略；安装脚本只从上游地址下载到本机。
+- **大型模型权重不进入 Git 仓库，也不在源码 zip 里**：`models/` 已被 `.gitignore` 忽略；安装脚本从上游地址/多镜像下载到本机。v1.32 起发行版另附 `VoiceTrace-OneClick-Setup.zip` 与 `VoiceTrace-Bootstrap-Assets.zip`，只内置 SOFIA 4 个文件（`model.py`、`model_config_RawNet.yaml`、`sofia_rawnet.pt`、`epoch_49.pth`）与 MediaPipe `face_landmarker.task` 这 5 个小文件，不包含数 GB 的 AASIST4 / Spectra / Demucs 等大模型；这些小文件的来源与许可见下表。
 - **当前默认模型组合只能用于非商业/研究场景**：AASIST4、Spectra-AASIST3 是 CC BY-NC 4.0；SOFIA 为研究代码/权重；AST-Music-60s 模型卡未声明许可证。收费检测、企业生产、广告/付费墙在线服务需要先替换模型或取得上游作者书面授权。
 - **v1.16 预备动作—协同发音不新增任何模型权重**：纯 numpy 复用 `av_sync.py` 已有的 MediaPipe 478 点口型/下颌/唇宽序列与 12 阶 LPC F1/F2、CREPE/音高、响度序列；仅增加 CPU 计算，不改变显存门槛与上游许可范围。
 - **v1.17 多声源旁证不新增任何模型权重**：`core/multivoice.py` 只用 numpy/scipy/librosa 做 STFT 残差谐波、YIN 基频、MFCC 与确定性 2-means 聚类，仅增加少量 CPU 计算，不改变显存门槛与上游许可范围。
 - **v1.20 互动辨假科普页不新增任何模型权重**：内容为纯前端知识库与本地浏览器记录器（`static/app.js` / `static/styles.css`），不运行新的模型推理、不改变综合概率、阈值与显存门槛。
 - **v1.21 技巧—口颌状态与唱—说声学差异不新增任何模型权重**：`core/technique_state.py` 复用 `av_sync.py` 已有的 MediaPipe 478 点口颌/面部 blendshape 与音高/响度/质心/浊音序列；`core/speech_song.py` 复用音频重采样与 numpy/scipy/librosa 特征（MFCC/谱质心/RMS/基频）；两项只增加 CPU 计算，不改变显存门槛、上游许可范围、综合概率与阈值。
 - **v1.22 同曲分轨拼合、逐窗人声切片与全站单播放不新增任何模型权重**：`core/same_song_mix.py` 只复用同曲流程已有的 Demucs `htdemucs` 分离结果（`vocals_44k_mono.wav`）与原曲 `trim.wav`，用 numpy/scipy/soundfile 做对齐、相加、相减与 FFT 互相关，再由现有 FFmpeg 的 `libmp3lame` 编码 MP3；只增加少量 CPU 计算，不改变显存门槛、上游许可范围、综合概率、同曲五维分数与阈值。
+- **v1.32 安装器与整合包不新增任何模型权重、不改变模型调用方式**：只改下载/安装链路；`VoiceTrace-OneClick-Setup.zip` 与 `VoiceTrace-Bootstrap-Assets.zip` 打包的 SOFIA 4 文件与 MediaPipe 模型字节数严格校验，上游来源、许可与研究用途边界与之前完全一致；`imageio-ffmpeg==0.8.2` 作为 pip 依赖安装（其自带 FFmpeg 静态二进制，LGPL/GPL 条款见该 wheel 与 `THIRD_PARTY_NOTICES.md`）。
 - **v1.31 战术性破绽边界修正不新增任何模型权重、不改变模型调用方式**：`core/tactical_flaw.py` 只对解释文本做规则分级（把局部破音/走音/沙哑/喘气/小瑕疵/战术停顿/自然抖动等易被 AI 战术模仿的 `for_real` 条目标为 `tactical_prone`、强度 ≤0.08、不作真唱反证、不计分），并同步结果页/打印报告/互动辨假文案；不调用新模型、不改变显存门槛、上游许可范围、AV 五分量、综合概率、同曲五维分数与阈值。
 - **v1.30 清唱边界修正与体验/界面优化不新增任何模型权重、不改变模型调用方式**：`core/singing.py` 新增 Demucs 伴奏能量代理（仅提示、不计分）与 Demucs 显式 float32 加载修复；前端/报告仅展示提示。
 - **v1.29 报告目录、疑点时间轴、互动辨假 2.0 与可复现评测不新增任何模型权重、不改变模型调用方式**：纯前端/后端流程与评测脚本（`app.py`、`core/interaction_record.py`、`scripts/benchmark.py`、`static/app.js`、`static/styles.css`），不改变显存门槛、上游许可范围、模型评分公式、AV 五分量、综合概率、同曲五维分数与阈值。
