@@ -1,4 +1,4 @@
-# 模型清单与许可说明（v1.28.0）
+# 模型清单与许可说明（v1.29.0）
 
 > 本文件是 `THIRD_PARTY_NOTICES.md` 的补充，面向使用者、二次开发者与商业授权评估。
 > 本文是工程整理，不构成法律意见；实际许可以各上游仓库页面、模型卡与随附 LICENSE 为准。
@@ -13,6 +13,7 @@
 - **v1.20 互动辨假科普页不新增任何模型权重**：内容为纯前端知识库与本地浏览器记录器（`static/app.js` / `static/styles.css`），不运行新的模型推理、不改变综合概率、阈值与显存门槛。
 - **v1.21 技巧—口颌状态与唱—说声学差异不新增任何模型权重**：`core/technique_state.py` 复用 `av_sync.py` 已有的 MediaPipe 478 点口颌/面部 blendshape 与音高/响度/质心/浊音序列；`core/speech_song.py` 复用音频重采样与 numpy/scipy/librosa 特征（MFCC/谱质心/RMS/基频）；两项只增加 CPU 计算，不改变显存门槛、上游许可范围、综合概率与阈值。
 - **v1.22 同曲分轨拼合、逐窗人声切片与全站单播放不新增任何模型权重**：`core/same_song_mix.py` 只复用同曲流程已有的 Demucs `htdemucs` 分离结果（`vocals_44k_mono.wav`）与原曲 `trim.wav`，用 numpy/scipy/soundfile 做对齐、相加、相减与 FFT 互相关，再由现有 FFmpeg 的 `libmp3lame` 编码 MP3；只增加少量 CPU 计算，不改变显存门槛、上游许可范围、综合概率、同曲五维分数与阈值。
+- **v1.29 报告目录、疑点时间轴、互动辨假 2.0 与可复现评测不新增任何模型权重、不改变模型调用方式**：纯前端/后端流程与评测脚本（`app.py`、`core/interaction_record.py`、`scripts/benchmark.py`、`static/app.js`、`static/styles.css`），不改变显存门槛、上游许可范围、模型评分公式、AV 五分量、综合概率、同曲五维分数与阈值。
 - **v1.28 廉价 AI 声学机械感旁证不新增任何模型权重**：`core/mechanical_feel.py` 只用 numpy/scipy/librosa 在 16 kHz 单声道音频上计算 2–7 kHz 带通 HF-HNR 与谱平坦度、音高/颤音正弦拟合纯度与残差、100 ms 能量包络微起伏；不调用新模型、不改变显存门槛、上游许可范围、AV 五分量、综合概率、同曲五维分数与阈值。
 - **v1.27 舞台动作—气息稳定性与高音表情旁证不新增任何模型权重**：`core/stage_effort.py` 只用 numpy 复用 `av_sync.py` 已有的 MediaPipe 478 点人脸框中心/倾角/脸宽/眼裂/表情 blendshape 与 100 Hz 音高/响度序列，纯 CPU 计算；不调用新模型、不改变显存门槛、上游许可范围、AV 五分量、综合概率、同曲五维分数与阈值。
 - **v1.26 同曲整段双干声自动对齐拼合、麦克风持握—近讲一致性、高跳跃音/快字口型响应不新增任何模型权重**：`core/mic_posture.py`、`core/high_jump_posture.py` 纯 numpy 复用 MediaPipe 478 点口颌序列与 100 Hz 音频特征；`core/same_song_mix.py` 复用同曲 Demucs 分离干声，仅新增 `librosa.sequence.dtw` 粗对齐、numpy 细对齐/重采样与互相关计算；只增加 CPU 计算，不改变显存门槛、上游许可范围、AV 五分量、综合概率、同曲五维分数与阈值。

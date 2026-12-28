@@ -1,6 +1,6 @@
 # 声鉴 VoiceTrace 技术白皮书
 
-**版本**：1.28.0（2026-12-28；v1.28.0 新增音频旁证「廉价 AI 声学机械感」`core/mechanical_feel.py`：只分析前 60 秒、16 kHz 单声道，把廉价 AI 假唱/声码器的电子味、金属味、机器人味拆成声码器式高频谐波纹理（2–7 kHz HF-HNR 中位 + 谱平坦度中位，0.40）、音高/颤音机械规整（长音固定正弦颤音覆盖/纯度，或平直长音去趋势微扰残差，0.34）、力度/包络机械规整（100 ms RMS 能量去 0.31 s 滑动均值的微起伏，0.26）；可用分量按剩余权重归一，`conf=clip(0.68+0.14×min(1,浊音秒/20)+0.08×min(1,可测窗/20),0.68,0.90)`，仅单分量 ×0.88，`score=50+(raw−50)×conf`；强旁证 raw≥64 且（≥两分量≥62 或单分量≥84）、可疑≥1.0 s、浊音≥3.0 s，弱疑点 raw≥56 且≥一分量≥62、可疑≥0.6 s、浊音≥2.5 s；高级神经声码器可加气声、颤音漂移与微动态伪装，未检出不能反推真人；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。v1.27.0 保留视频旁证「舞台动作—气息稳定性与高音表情」`core/stage_effort.py`：2.4 s 窗/0.8 s 步合成头动速度/摆幅/倾角/脸宽尺度与去换音过渡后的音高/响度慢漂移（大幅动作 × 气息异常稳定，权重 0.45）；按本曲音高分布自动找高难/高音段并比较常规段与高难段动作（高难段动作不收敛，0.30）；以个人常规演唱为基线比较高难段闭眼/挤眼/面颊/皱眉/下颌的稳健 z（高音区眉眼—面颊—口颌多通道协同，0.25；平脸、只皱眉、只有嘴张而眉眼不参与计表演式用力；磨皮/侧脸/通道退化自动不评分）；可用分量按权重归一，分离人声 conf=1.0、混音 0.78，`score=50+(raw−50)×conf`，≥66 且达门槛强疑点、≥56.5 弱疑点、≤43 动作收敛气息一致，其余封顶 54.5；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。
+**版本**：1.29.0（2026-12-28；v1.29.0 为报告可读性、疑点时间轴、互动辨假 2.0 与可复现评测升级，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：① 结果页吸顶报告目录 `#reportNav` 与滚动高亮；② 疑点时间轴总览；③ 互动辨假 2.0 记录规范化与任务附带；④ `scripts/benchmark.py` 可复现评测，详见 §5.32；v1.28.0 保留音频旁证「廉价 AI 声学机械感」`core/mechanical_feel.py`：只分析前 60 秒、16 kHz 单声道，把廉价 AI 假唱/声码器的电子味、金属味、机器人味拆成声码器式高频谐波纹理（2–7 kHz HF-HNR 中位 + 谱平坦度中位，0.40）、音高/颤音机械规整（长音固定正弦颤音覆盖/纯度，或平直长音去趋势微扰残差，0.34）、力度/包络机械规整（100 ms RMS 能量去 0.31 s 滑动均值的微起伏，0.26）；可用分量按剩余权重归一，`conf=clip(0.68+0.14×min(1,浊音秒/20)+0.08×min(1,可测窗/20),0.68,0.90)`，仅单分量 ×0.88，`score=50+(raw−50)×conf`；强旁证 raw≥64 且（≥两分量≥62 或单分量≥84）、可疑≥1.0 s、浊音≥3.0 s，弱疑点 raw≥56 且≥一分量≥62、可疑≥0.6 s、浊音≥2.5 s；高级神经声码器可加气声、颤音漂移与微动态伪装，未检出不能反推真人；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。v1.27.0 保留视频旁证「舞台动作—气息稳定性与高音表情」`core/stage_effort.py`：2.4 s 窗/0.8 s 步合成头动速度/摆幅/倾角/脸宽尺度与去换音过渡后的音高/响度慢漂移（大幅动作 × 气息异常稳定，权重 0.45）；按本曲音高分布自动找高难/高音段并比较常规段与高难段动作（高难段动作不收敛，0.30）；以个人常规演唱为基线比较高难段闭眼/挤眼/面颊/皱眉/下颌的稳健 z（高音区眉眼—面颊—口颌多通道协同，0.25；平脸、只皱眉、只有嘴张而眉眼不参与计表演式用力；磨皮/侧脸/通道退化自动不评分）；可用分量按权重归一，分离人声 conf=1.0、混音 0.78，`score=50+(raw−50)×conf`，≥66 且达门槛强疑点、≥56.5 弱疑点、≤43 动作收敛气息一致，其余封顶 54.5；只作旁证，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维判定，事件全部附可回放切片。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1191,6 +1191,52 @@ $$
 **接入与展示**：`core/pipeline.py` 在 `accent_tone` 后调用，主结果顶层写 `mechanical_feel`，实时麦克风 `finalize_quick_from_array` 同步写 `mic_mf`；`core/scoring.py` 新增证据链（`for_ai` 前 3 条 ×0.58、`for_real` 前 2 条 ×0.40，带 `time_ranges`、`source_key="mechanical_feel"`）与 v1.28 limitations；`core/evidence_clips.py` `_SCOPE_LABELS["mechanical_feel"]="廉价 AI 声学机械感"` 并遍历顶层；`app.py` 打印报告新增 `_aux_block_html` 生成的 `mechanical_html` 与最多 16 行事件表（带切片链接）；`static/app.js` 结果页新增 `mechanicalFeelBlock`（三分量条、指标卡、事件表含切片链接、for_ai/for_real/caveats）、顶部「声学机械感」chip、复制结论、科普页第 20 条「听 · 廉价 AI 机械感」、互动辨假「先听一层机械感」提示、技术页 v1.28 完整公式；`static/index.html` 与 `core/config.py` 版本号同步 1.28.0。
 
 **工程验证与边界（非准确率声明）**：新增 `tests/test_mechanical_feel.py` 9 项纯 numpy 合成测试通过，全套 **151 项**通过。合成样本：`ROBOT_VIB`（固定正弦颤音）→ suspicious 83.2 / raw 90.7 / conf 0.814（HF-HNR 9.44 dB、平坦度 0.00657、颤音 14/14 覆盖 100% 纯度 0.812、微起伏 0.093 dB、三分量 91.7/88.6/92.0、16 事件）；`ROBOT_FLAT`（平直音高）→ suspicious 84.2 / raw 92.0（HF-HNR 10.04 dB、平坦度 0.00026、平直窗 4、残差 2.44 音分、微起伏 0.031 dB）；`NATURAL` 合成对照 → natural 45.2 / raw 44.4（HF-HNR −2.21 dB、平坦度 0.476、微起伏 1.238 dB、events=0）。历史 28 段缓存真人分离人声（14.2–50.1 s）全部 `natural`（score 44.3–45.2、events=0）；真实视频 `data/jobs/24087f542c30/source.mp4`（18.6 s）完整回归 `mechanical_feel` natural 44.5（HF-HNR −0.3 dB、平坦度 0.067、微起伏 1.01 dB、events=0），综合 AI 概率 55.68%、AV 52.5% 与声画置信度均不变；`py_compile` 与 `node --check static/app.js` 通过。在 `torchcrepe` 与回退 `librosa.pyin` 两条 F0 路径下各复跑全套 151 项均通过；pyin 下 `ROBOT_VIB` → 84.2 / 0.857 纯度（三类事件均保留）、`ROBOT_FLAT` → 84.2、`NATURAL` → natural 47.9 / raw 47.5（纯度 0.735、音高分量 56.2、events=0）。**边界**：只测声学纹理/音高颤音/力度包络，不是呼吸或声带生理测量；**高级神经声码器可以加入气声、颤音漂移与力度微动态伪装，未检出不能反推真人**；强降噪、去齿音、压缩/限制器、修音、EQ、低码率、MIDI/合成器与 Demucs 分离人声也可能制造过纯纹理、规整颤音或死平包络；说唱、短音与大量停顿会让分量不可用并自动收缩置信度；只分析前 60 秒，阈值来自真人分离人声与合成声码器样本的小样本工程校准，**尚无确认 AI 阳性直播样本校准强/弱门槛**；只作旁证，不改任何评分与阈值，任何疑点必须回放切片人工核对。
+
+### 5.32 v1.29 报告可读性、疑点时间轴、互动辨假 2.0 与可复现评测（不修改评分）
+
+v1.29.0 是界面、流程与评测工具升级，**不改变任何模型权重、评分公式、AV 五分量、置信度、综合概率阈值、同曲鉴定五维与判定**。本节给出各新增组件的数据契约与设计边界。
+
+#### 5.32.1 结果页报告目录与疑点时间轴总览
+
+- **吸顶报告目录 `#reportNav`**：`renderResult` 在结果页顶部插入章节导航按钮（总览、有互动记录时的「互动记录」、疑点时间轴、证据链、决策明细、模型曲线、声学专项、画面与声画、多模型、多维取证、频谱与元数据、逐窗表），每个章节容器有对应锚点。`initResultInteractions` 绑定点击平滑滚动与滚动监听：监听函数保存到 `state._resultCleanup`，离开结果页时由 `cleanupResultCharts` 统一移除，避免在首页/其他视图残留。
+- **疑点时间轴 `buildEvidenceMapBlock(r, timeline, evGroupList)`**：
+  - **时间基准**：整曲时长 `total = max(evidence_clips.duration, timeline 末尾, 各组 end, 1)`；两条轨道使用同一线性比例，横轴显示 0、1/4、1/2、3/4、total 秒数刻度。
+  - **上轨（模型高疑窗）**：遍历 `timeline` 中融合 `P(AI) ≥ 78%` 的逐窗点，取对应 4.04 s 时间窗；按起点排序并合并重叠或间隙 ≤0.25 s 的区间，得到连续高疑段。无高疑段时显示「未发现融合概率 ≥78% 的连续高疑时段」空态。
+  - **下轨（去重证据切片）**：按 `evidence_clips.groups` 顺序绘制去重后的切片组（最早最多 24 组，其余提示在证据链查看），每个组宽度为 `max(组时长/total, 最小可点击宽度)`；使用贪心分层：若与当前层最后一个块的时间区间重叠，则换到下一层，最多 4 层，超出后复用最后一层。颜色由成员 `side` 决定：`for_ai/ai/suspicious/ai_soft` 计疑点，`for_real/against_ai/against/real` 计反证，两者都有为 `tone-mixed`，无法分类为 `tone-neutral`；若疑点数多则 `tone-ai`，反证多则 `tone-real`。
+  - **交互**：每个块是 `<button class="ev-clip-btn ev-map-block tone-*">`，带 `data-clip-group` 等与证据链共用的属性；点击后调用现有悬浮窗播放器（全局单播放互斥），右侧旁注该组全部疑点/反证，包括精确 `time_ranges` 高亮与跳转。时间轴下方另有文本项列表（G1/G2…、起止秒、疑点/反证数量与 scope 摘要）。页脚明确说明「条形只表示时间覆盖与证据构成，不表示概率高低或罪责大小；模型高疑时段本身不是证据」。
+  - **边界**：高疑窗阈值 78% 只是导航提示，不是新增判决规则；高重叠场景 4 层以上复用层会造成视觉重叠，用户仍可在证据链逐条查看与播放。
+
+#### 5.32.2 互动辨假 2.0（记录规范化、任务附带与打印报告）
+
+- **数据契约 `voicetrace.interaction.v1`**（`core/interaction_record.py`）：
+  - 顶层：`schema`（可空或必须等于 `voicetrace.interaction.v1`）、`app_version`、`created_at/updated_at`、`items`（1–100 项）、`note`（最多 6000 字符）、`summary`（输出由服务端重算）。
+  - 每项：`id`（非空且唯一，≤32 字符）、`tid`（≤12）、`name`（≤80）、`layer_id`（≤16）、`layer_num`（≤8）、`layer_tag`（≤48）、`state ∈ {"", "normal", "abnormal", "unknown", "done"}`（空串保留为未测；非法值归一为 `unknown`）。
+  - **统计重算**：`tested`（`state` 非空项数）、`abnormal`、`unknown`、`total`（items 总数）、`completed_layers`（层内全部项都非空）、`layer_count`、`abnormal_layers`（不含 `l0` 且有 abnormal 的层数）、`cross_layer`（异常层 ≥2）、`strong_cross_layer`（异常层 ≥3 且含 l2/l3/l4 之一）、`tone ∈ {"low","mid","high"}` 与 `verdict` 中文分级提示；`layer_stats` 给出每层 `total/done/tested/abnormal/unknown`。客户端上传的 `summary` 字段被完全忽略（测试用伪造 `tested=999, abnormal=0, completed_layers=6` 验证重算结果）。
+  - **输入限制**：互动 JSON 文件 ≤256 KB；非对象、空 items、重复/空 id、超项数、非法 schema 抛 `InteractionRecordError`，`/api/jobs` 返回 HTTP 400 并删除本次已保存的原文件与任务目录；未知字段忽略；字符串过长截断，超长记录保持幂等。
+- **前端记录器**：`#/interact` 记录自动写入 `localStorage['vt_interact_record_v1']`（`{states, note, created_at, updated_at}`）；提供下载 Markdown（`# 声鉴 VoiceTrace · 互动辨假记录`，含统计、异常层、逐层状态、异常项、观察备注与免责声明）、备份 JSON、导入备份（`input#interactImportInput`，读取 JSON 并恢复记录）、复制记录、清空重记、只上传原文件、以及「带到检测台并附带记录」——后者把 `{saved_at, record}` 写入 `localStorage['vt_interact_pending_attach_v1']` 并跳回首页，首页显示待附带卡片与移除按钮；上传时 `startFileAnalysis` 把记录序列化为 `Blob`，以可选 multipart 字段 `interaction_record` 附加到 `POST /api/jobs`（成功创建任务后清除待附带缓存）。
+- **后端任务闭环（`app.py`）**：`POST /api/jobs` 接收可选 `interaction_record: UploadFile | None = File(None)`；校验/规范化后写入 job 目录 `interaction_record.json`；任务线程完成时调用 `attach_interaction_record(workdir, result)` 把记录写入 `result["interaction_record"]` 并回写 `result.json`；`_load_result_from_disk` 打开旧任务时若存在 sidecar 文件自动补挂（兼容 v1.29 前已完成的缓存结果）；`_summarize_job` 返回 `has_interaction_record` 与 `interaction_abnormal` 供列表/历史页显示。
+- **打印报告**：`_render_report_html` 在存在记录时插入「互动辨假记录（附带 · 仅作线索，不计分）」章节：四格统计、分级提示、逐层表（已测/异常）、异常项列表、观察备注与免责声明；结果页 `buildInteractionCardHtml` 显示相同信息，复制结论附带互动摘要。
+- **边界**：互动记录只是结构化线索，不参与任何模型评分、综合概率或判决阈值；`interaction_record.py` 明确禁止把它作为公开指控/网暴依据；记录器只保存本机浏览器 `localStorage`，用户需自行导出备份。
+
+#### 5.32.3 可复现评测脚本（`scripts/benchmark.py`）
+
+- **输入**：`--manifest labels.json`（`{name?, samples:[{path,label,mode?,group?,notes?}]}`，路径相对清单目录）或 `--root DIR --labels labels.csv`（表头 `path,label[,group]`，路径相对 `--root`）；`label` 只接受 `ai|real`；重复路径、非法 label 直接报错。
+- **执行**：对每条样本调用 `core.pipeline.process_file(source, workdir, mode=...)`（默认 Analyzer 懒加载 `ModelManager` 与完整流水线）；每条样本使用 `jobs_dir/<序号>-<文件名>` 独立目录；默认结束后清理，`--keep-workdirs` 保留以复核切片；文件缺失、分析异常或缺少有效 `overall.ai_probability` 记为 `error` / `unscorable`，不计入指标分母，不中断整批。
+- **指标**（只对 `label` 与有效 `p_ai` 均存在的样本计算）：
+  - 阈值 `t ∈ {50%, 65%}`：`pred_ai = p_ai ≥ t`；`TP/FP/TN/FN`，`accuracy=(TP+TN)/(TP+FP+TN+FN)`、`ai_recall=TP/(TP+FN)`、`real_specificity=TN/(TN+FP)`、`balanced_accuracy=(recall+specificity)/2`。
+  - `ROC AUC`：对全部 AI/真人样本对按 `p_ai` 排序，平局取 0.5 权重（等价 Mann–Whitney U）。
+  - `Brier = mean((p_ai/100 − y)^2)`，`y=1` 为 AI，`0` 为真人；另给两类平均分、逐样本表、误判清单与失败清单。
+  - 可评分样本 `<20` 时 JSON `small_sample=true`、Markdown 醒目标注「探索性小样本，没有统计效力」。
+- **输出**：JSON（`voicetrace.benchmark.v1`）与 Markdown；说明见 `benchmarks/README.md`。脚本不内置任何第三方音视频或标注数据，不替代独立评测与对外准确率口径（AI 假唱准确率高达 98%、真人检测率一般不超过 60%，来自作者一百多个直播案例的内部测试，样本构成不同结果会变）。
+
+#### 5.32.4 v1.29 工程验证
+
+- 新增 `tests/test_interaction_record.py` 10 项：规范化重算、伪造 summary 忽略、l0 abnormal 不计异常层、跨层 tone/verdict、未知/非法状态归一、坏 schema/空 items/重复 id/超限拒绝、note 截断与幂等、Markdown 内容、空 dict 报错。
+- 新增 `tests/test_benchmark.py` 6 项：阈值 50%/65% 混淆矩阵、AUC/Brier、错误/无法评分排除且不计分母、空分数返回 `None` 而非 0、manifest 与 CSV 解析/坏输入、假 analyzer 的 run_samples（含保留工作目录、Markdown 输出）。
+- 全套 **167 项** Python 单元测试通过（原 151 项 + v1.29 新增 16 项）；`node --check static/app.js` 与 `python -m py_compile app.py core/interaction_record.py scripts/benchmark.py` 通过。
+- 真实 FastAPI + GPU 端到端：上传缓存视频 `data/jobs/24087f542c30/source.mp4`（18.6 s，36,240,374 bytes）并附带 4 项互动记录 → 任务完成；结果 `interaction_record.summary` 重算为 `tested=4, abnormal=2, unknown=0, completed_layers=3, abnormal_layers=2, tone=mid`，`/api/jobs` 摘要 `has_interaction_record=true, interaction_abnormal=2`；打印报告含附带章节、备注、异常项与「仅作线索，不计分」字样。
+- 浏览器（Chromium）实测：结果页 `#reportNav` 12 个目录项点击「证据链」后滚动至锚点且高亮切换；疑点时间轴生成 7 个证据切片块（上轨高疑段 0 段空态）、点击 G2 块打开 `#ev-float-win` 悬浮窗并显示 1 条同片注释与音视频元素；互动页选择状态后统计实时更新并写入 `localStorage`，下载 Markdown 与 JSON 文件内容正确，清空后导入 JSON 恢复为 `已测 12/20 项 · 异常 1 项 · 完成 3/6 层`，复制记录成功，带到检测台后首页待附带卡片出现且可移除。
+- 归因：v1.29 未触及评分路径；同一缓存视频在 v1.28.0 的回归基线为综合 AI 概率 55.68%、AV 52.5%、`mechanical_feel` natural 44.5/events=0；本轮 E2E 仅验证记录附带与前端渲染，不重新发布新的准确率数字。
 
 ## 6. 实时麦克风路径
 

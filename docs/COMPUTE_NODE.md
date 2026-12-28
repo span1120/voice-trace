@@ -1,4 +1,4 @@
-# 独立算力套件与算力节点 API（v1.28.0）
+# 独立算力套件与算力节点 API（v1.29.0）
 
 > 适用对象：不想安装主软件界面、只想下载模型或把显卡算力借给别人的用户；以及想在自己程序里调用 VoiceTrace 检测能力的开发者。
 >
@@ -17,7 +17,7 @@
 | 无界面算力节点（REST API） | `python voice_trace_compute.py serve --host 0.0.0.0 --port 8766`；Windows 套件双击 `启动算力节点.bat` | ✅ 无主界面 | 单卡串行执行文件检测与同曲鉴定，Bearer Key 鉴权，支持排队上限、上传上限、产物下载、定时清理 |
 | 看状态 | `python voice_trace_compute.py info` | ✅ | 打印版本、GPU、依赖与模型是否就绪 |
 
-> **重要边界**：算力节点只提供**离线文件检测**与**同曲鉴定**；**实时麦克风 / 直播流式检测必须使用主软件本机算力**（远程模式下主软件会拦截麦克风并给出提示）。主软件普通本地模式与历史样本评分逻辑、权重与阈值在 v1.18.0 至 v1.28.0 均没有改变（v1.23 辅音口型—声学失配、v1.24 气口—长句长音生理一致性、v1.25 口音—语气拟态一致性、v1.26 麦克风持握—近讲一致性与高跳跃音/快字口型响应、v1.27 舞台动作—气息稳定性与高音表情、v1.28 廉价 AI 声学机械感均只作为文件分析旁证随结果返回，不改评分；节点协议不变）；v1.19 改结果页证据切片播放交互（悬浮窗 + 同切片疑点/反证旁注），v1.20 新增前端「互动辨假」科普页与逐层记录器，v1.21 新增两类旁证，v1.22 同曲鉴定新增拼合试听/人声伴奏分轨/逐窗人声切片与全站单播放（不改评分），并在同曲节点任务中新增白名单分轨产物回传（其余算力节点协议不变）。
+> **重要边界**：算力节点只提供**离线文件检测**与**同曲鉴定**；**实时麦克风 / 直播流式检测必须使用主软件本机算力**（远程模式下主软件会拦截麦克风并给出提示）。主软件普通本地模式与历史样本评分逻辑、权重与阈值在 v1.18.0 至 v1.28.0 均没有改变（v1.23 辅音口型—声学失配、v1.24 气口—长句长音生理一致性、v1.25 口音—语气拟态一致性、v1.26 麦克风持握—近讲一致性与高跳跃音/快字口型响应、v1.27 舞台动作—气息稳定性与高音表情、v1.28 廉价 AI 声学机械感均只作为文件分析旁证随结果返回，不改评分；v1.29.0 的报告目录、疑点时间轴、互动辨假 2.0（任务附带互动记录、打印报告）与可复现评测同样不改评分；节点协议不变）；v1.19 改结果页证据切片播放交互（悬浮窗 + 同切片疑点/反证旁注），v1.20 新增前端「互动辨假」科普页与逐层记录器，v1.21 新增两类旁证，v1.22 同曲鉴定新增拼合试听/人声伴奏分轨/逐窗人声切片与全站单播放（不改评分），并在同曲节点任务中新增白名单分轨产物回传（其余算力节点协议不变）。
 
 ---
 
@@ -25,17 +25,17 @@
 
 ### 2.1 独立算力套件 zip（推荐给普通用户）
 
-到开源发行版页面下载 **`VoiceTrace-v1.28.0-compute-kit.zip`**（与 `.sha256` 同目录）：
+到开源发行版页面下载 **`VoiceTrace-v1.29.0-compute-kit.zip`**（与 `.sha256` 同目录）：
 
-- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.28.0>
-- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.28.0>
+- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.29.0>
+- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.29.0>
 
 压缩包**只包含算力所需文件**：`voice_trace_compute.py`、`core/`、模型下载脚本、`requirements.txt`、`LICENSE`、`MODELS.md`、`THIRD_PARTY_NOTICES.md`、本文件与 `compute_kit/` 里的 `.bat` 脚本和 `README_算力节点.md`；**不含**主界面 `static/`、`app.py`、模型权重（`models/` 需自己下载或从已有安装目录复制）。
 
 校验（PowerShell）：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.28.0-compute-kit.zip
+Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.29.0-compute-kit.zip
 # 与随附 .sha256 文件里的哈希对比
 ```
 
@@ -44,8 +44,8 @@ Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.28.0-compute-kit.zip
 克隆仓库后直接运行根目录的 `voice_trace_compute.py`；主软件安装脚本生成的 `.venv/` 与 `models/` 可直接复用。
 
 ```bash
-git clone --branch v1.28.0 https://github.com/span1120/voice-trace.git
-# 国内：git clone --branch v1.28.0 https://gitee.com/span98/voice-trace.git
+git clone --branch v1.29.0 https://github.com/span1120/voice-trace.git
+# 国内：git clone --branch v1.29.0 https://gitee.com/span98/voice-trace.git
 cd voice-trace
 python voice_trace_compute.py info
 ```
@@ -61,7 +61,7 @@ python voice_trace_compute.py info
 
 ## 3. Windows 算力套件：双击即用
 
-解压 `VoiceTrace-v1.28.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
+解压 `VoiceTrace-v1.29.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -177,7 +177,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
 `GET /healthz` —— 无需鉴权，仅表示进程存活：
 
 ```json
-{"ok": true, "service": "voicetrace-compute-node", "version": "1.28.0"}
+{"ok": true, "service": "voicetrace-compute-node", "version": "1.29.0"}
 ```
 
 `GET /api/v1/compute/health` —— 需鉴权：
@@ -188,7 +188,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
   "service": "VoiceTrace Compute Node",
   "api_version": 1,
   "name": "声鉴 VoiceTrace",
-  "version": "1.28.0",
+  "version": "1.29.0",
   "node_name": "E2E-Node",
   "device": "cuda",
   "gpu": "NVIDIA GeForce RTX 5060 Ti",
@@ -225,7 +225,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
 返回 `200`：
 
 ```json
-{"job_id": "f7dc279e7c9c", "status": "queued", "filename": "sample.mp4", "mode": "auto", "file_size": 737920, "node_name": "E2E-Node", "version": "1.28.0"}
+{"job_id": "f7dc279e7c9c", "status": "queued", "filename": "sample.mp4", "mode": "auto", "file_size": 737920, "node_name": "E2E-Node", "version": "1.29.0"}
 ```
 
 #### 查询：`GET /api/v1/compute/jobs/{job_id}`
@@ -236,7 +236,7 @@ python voice_trace_compute.py analyze <文件> [--mode auto|speech|song] [--out 
   "error": null,
   "events": [{"type": "progress", "ts": 1798287360.1, "pct": 12.0, "stage": "prepare", "label": "..."}],
   "filename": "sample.mp4", "mode": "auto", "file_size": 737920,
-  "node_name": "E2E-Node", "version": "1.28.0",
+  "node_name": "E2E-Node", "version": "1.29.0",
   "created_at": 1798287345.8, "started_at": 1798287346.0, "finished_at": 1798287366.4,
   "elapsed_seconds": 20.45,
   "artifact_names": ["spectrogram.png", "visual_contact.png", "av_sync.png"]

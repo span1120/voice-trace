@@ -30,6 +30,12 @@ from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import decode_audio, find_ffmpeg, probe_media, run_cmd, write_wav
 from core.evidence_clips import EVIDENCE_CLIPS_VERSION, attach_evidence_clips, find_source_file
+from core.interaction_record import (
+    INTERACTION_MAX_BYTES,
+    InteractionRecordError,
+    interaction_summary_text,
+    normalize_interaction_record,
+)
 from core.config import (
     ACCESS_CODE,
     APP_NAME,
@@ -415,6 +421,24 @@ def _ensure_evidence_clip(job_dir: Path, source: Path, kind: str, start: float, 
     return out
 
 
+INTERACTION_RECORD_FILE = "interaction_record.json"
+
+
+def attach_interaction_record(workdir: Path, result: Any) -> Any:
+    """把任务目录中的互动辨假记录（若存在）附加到检测结果；失败不影响检测。"""
+    if not isinstance(result, dict) or result.get("interaction_record"):
+        return result
+    p = workdir / INTERACTION_RECORD_FILE
+    if not p.exists():
+        return result
+    try:
+        record = normalize_interaction_record(json.loads(p.read_text(encoding="utf-8")))
+        result["interaction_record"] = record
+    except Exception as e:  # noqa: BLE001
+        log.warning("attach interaction record failed for %s: %s", workdir.name, e)
+    return result
+
+
 def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: int):
     workdir = JOBS_DIR / job_id
     state = JOB_STATE[job_id]
@@ -435,16 +459,24 @@ def _job_thread(job_id: str, source: Path, filename: str, mode: str, file_size: 
                     job_id=job_id, file_size=file_size,
                 )
             _ensure_playback(workdir, source)
-        state["status"] = "done"
-        state["result"] = result
-        state["finished_at"] = time.time()
-        _emit_threadsafe(job_id, {"type": "result", "pct": 100, "result": result})
+            attach_interaction_record(workdir, result)
     except Exception as e:  # noqa: BLE001
         log.exception("job %s failed", job_id)
         state["status"] = "error"
         state["error"] = f"{type(e).__name__}: {e}"
         state["finished_at"] = time.time()
         _emit_threadsafe(job_id, {"type": "error", "message": state["error"]})
+        return
+    try:
+        tmp = workdir / "result.json.tmp"
+        tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, workdir / "result.json")
+    except Exception as e:  # noqa: BLE001
+        log.warning("persist result with interaction record failed for %s: %s", job_id, e)
+    state["status"] = "done"
+    state["result"] = result
+    state["finished_at"] = time.time()
+    _emit_threadsafe(job_id, {"type": "result", "pct": 100, "result": result})
 
 
 def _same_event(same_id: str, event: dict[str, Any]) -> None:
@@ -821,6 +853,7 @@ def _load_result_from_disk(job_id: str) -> dict[str, Any] | None:
             attach_evidence_clips(r, job_id, JOBS_DIR / job_id, find_source_file(JOBS_DIR / job_id))
         except Exception as e:  # noqa: BLE001
             log.warning("attach clips for old job %s failed: %s", job_id, e)
+    attach_interaction_record(JOBS_DIR / job_id, r)
     return r
 
 
@@ -852,6 +885,8 @@ def _summarize_job(result: dict[str, Any]) -> dict[str, Any]:
         "av_applicable": bool((result.get("av_sync") or {}).get("applicable")),
         "av_adjusted": bool(((result.get("score") or {}).get("av_adjustment") or {}).get("applied")),
         "p_ai_audio_only": (result.get("score") or {}).get("p_ai_audio_only"),
+        "has_interaction_record": bool(result.get("interaction_record")),
+        "interaction_abnormal": int(((result.get("interaction_record") or {}).get("summary") or {}).get("abnormal") or 0),
     }
 
 
@@ -1224,7 +1259,12 @@ def demo_audio(demo_id: str):
 # 上传与任务
 # --------------------------------------------------------------------------- #
 @app.post("/api/jobs")
-async def create_job(request: Request, file: UploadFile = File(...), mode: str = Form("auto")):
+async def create_job(
+    request: Request,
+    file: UploadFile = File(...),
+    mode: str = Form("auto"),
+    interaction_record: UploadFile | None = File(None),
+):
     mode = mode if mode in ("auto", "speech", "song") else "auto"
     ip = _client_ip(request)
     if MAX_QUEUE > 0 and _active_job_count() >= MAX_QUEUE:
@@ -1263,6 +1303,29 @@ async def create_job(request: Request, file: UploadFile = File(...), mode: str =
     if total == 0:
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(400, "空文件")
+    interaction_saved: dict[str, Any] | None = None
+    if interaction_record is not None:
+        try:
+            raw_ir = await interaction_record.read(INTERACTION_MAX_BYTES + 1)
+            if not raw_ir:
+                raise InteractionRecordError("互动记录文件为空")
+            if len(raw_ir) > INTERACTION_MAX_BYTES:
+                raise InteractionRecordError(f"互动记录超过 {INTERACTION_MAX_BYTES // 1024} KB 上限")
+            try:
+                payload_ir = json.loads(raw_ir.decode("utf-8-sig"))
+            except Exception as e:  # noqa: BLE001
+                raise InteractionRecordError(f"不是有效的 JSON 文件（{type(e).__name__}）")
+            interaction_saved = normalize_interaction_record(payload_ir)
+            (workdir / INTERACTION_RECORD_FILE).write_text(
+                json.dumps(interaction_saved, ensure_ascii=False), encoding="utf-8"
+            )
+        except InteractionRecordError as e:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise HTTPException(400, f"互动记录无效：{e}")
+        except Exception as e:  # noqa: BLE001
+            log.warning("save interaction record failed: %s", e)
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise HTTPException(400, "互动记录读取失败，请重新导出后再试")
     _rate_record(ip)
     state = {
         "id": job_id, "status": "queued", "filename": safe_name, "original_filename": filename,
@@ -1273,7 +1336,8 @@ async def create_job(request: Request, file: UploadFile = File(...), mode: str =
     JOB_EVENTS[job_id] = []
     t = threading.Thread(target=_job_thread, args=(job_id, source, safe_name, mode, total), daemon=True, name=f"job-{job_id}")
     t.start()
-    return {"job_id": job_id, "status": "queued", "filename": safe_name, "mode": mode, "file_size": total}
+    return {"job_id": job_id, "status": "queued", "filename": safe_name, "mode": mode, "file_size": total,
+            "has_interaction_record": bool(interaction_saved)}
 
 
 @app.get("/api/jobs")
@@ -2627,6 +2691,33 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             f"按证据下限校准为 {_esc(cc_adj.get('after_pct'))}%（不重复加 logit；AASIST4 / Spectra / SOFIA / 整曲 AST-Music 核对值见证据栏）</div>"
         )
     score_html = f"{p:.1f}%" if p is not None else "—"
+    interaction_html = ""
+    _ir = r.get("interaction_record") or {}
+    _irs = _ir.get("summary") if isinstance(_ir, dict) else None
+    if isinstance(_irs, dict) and int(_irs.get("total") or 0) > 0:
+        _layer_rows = "".join(
+            f"<tr><td><b>第 {_esc(l.get('num'))} 层 · {_esc(l.get('tag'))}</b></td>"
+            f"<td class='mono'>{int(l.get('done') or 0)}/{int(l.get('total') or 0)}</td>"
+            f"<td class='mono'>{int(l.get('abnormal') or 0)}</td><td class='mono'>{int(l.get('unknown') or 0)}</td></tr>"
+            for l in (_irs.get("layer_stats") or [])
+        )
+        _ab_items = _irs.get("abnormal_items") or []
+        _ab_html = ("<ul>" + "".join(
+            f"<li><b>{_esc(it.get('tid'))} {_esc(it.get('name'))}</b>（第 {_esc(it.get('layer_num'))} 层 · {_esc(it.get('layer_tag'))}）</li>"
+            for it in _ab_items
+        ) + "</ul>") if _ab_items else "<p class='muted'>未记录到“发现异常”项；这不等于证明对方是真人。</p>"
+        _ir_note = str(_ir.get("note") or "").strip()
+        interaction_html = (
+            "<h2>互动辨假记录（附带 · 仅作线索，不计分）</h2>"
+            "<div class='card' style='border-left:4px solid #e8b84b'>"
+            f"<div><b>{_esc(interaction_summary_text(_ir))}</b> · 记录时间 {_esc(_ir.get('updated_at') or _ir.get('created_at') or '—')}</div>"
+            f"<p class='muted' style='margin:6px 0'>{_esc(_irs.get('verdict') or '')}</p>"
+            f"<table><tr><th>层级</th><th>已测</th><th>异常</th><th>待复核</th></tr>{_layer_rows}</table>"
+            f"<div style='margin-top:10px'><b>异常项</b>{_ab_html}</div>"
+            + (f"<div style='margin-top:8px'><b>观察备注：</b><div style='white-space:pre-wrap'>{_esc(_ir_note)}</div></div>" if _ir_note else "")
+            + "<p class='muted' style='margin-top:8px'>互动记录只描述现场观察到的线索，不参与模型评分；需结合原始音视频、检测台与同曲鉴定复核，不能仅凭互动记录公开指控。</p>"
+            "</div>"
+        )
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>声鉴取证报告 · {_esc(r.get('filename'))}</title>
 <style>
@@ -2656,6 +2747,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 <div class="score">{score_html}</div><div class="label">{_esc(v.get('label'))}</div>
 <div style="font-weight:600;margin:6px 0 4px">{_esc(ex.get('why_title'))}</div><div>{_esc(ex.get('summary'))}</div>
 <div class="muted" style="margin-top:10px">置信度 {_esc(sc.get('confidence',{}).get('score'))} / 100（{_esc(sc.get('confidence',{}).get('label'))}） · 模型分歧 {_esc(sc.get('model_spread_pct'))} 个百分点 · 分析耗时 {_esc(r.get('elapsed_seconds'))} s · 引擎 {_esc(r.get('engine',{}).get('gpu'))}</div>{conf_line}{trace_line}{av_adj_line}{consensus_line}</div>
+{interaction_html}
 {clip_groups_html}
 <h2>支持「疑似 AI」的证据</h2><p class="muted">每条证据均绑定对应的原始时间范围与证据切片：视频任务可下载带原画面与原声的 MP4 切片、独立音频切片与关键帧；纯音频任务提供 MP3 切片。切片按需从原始文件截取（1–15 s），首次点击可能等待 1–3 秒；相同/近似窗口的共享切片已归纳到上方「证据切片归纳」，每条证据下方只标组号与共用条数。</p><ul>{reasons_ai or '<li>无</li>'}</ul>
 <h2>支持「真实录音」的证据</h2><ul>{reasons_real or '<li>无</li>'}</ul>

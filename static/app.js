@@ -150,6 +150,8 @@ const ICON_PATHS = {
   headphone: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   visual: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-4-4 4-2-2-5 5"/>',
+  clipboard: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6M9 18h4"/>',
+  list: '<path d="M8.5 6H20M8.5 12H20M8.5 18H20M4 6h.2M4 12h.2M4 18h.2"/>',
 };
 function icon(name, size = 18, cls = '') {
   const p = ICON_PATHS[name] || ICON_PATHS.info;
@@ -425,7 +427,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.25.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.29.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -503,6 +505,7 @@ function cleanupResultCharts() {
   state.charts.forEach((c) => { try { c.destroy && c.destroy(); } catch (e) {} });
   state.charts = [];
   if (state._audioCleanup) { try { state._audioCleanup(); } catch (e) {} state._audioCleanup = null; }
+  if (state._resultCleanup) { try { state._resultCleanup(); } catch (e) {} state._resultCleanup = null; }
   if (state.job && state.job.oscRaf) { cancelAnimationFrame(state.job.oscRaf); state.job.oscRaf = 0; }
 }
 
@@ -542,9 +545,9 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.28</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.29</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
-    <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
+    <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
@@ -559,6 +562,7 @@ function renderHome() {
         <div id="dropContent">${state.file ? dropzoneFileHtml(state.file) : dropzoneIdleHtml()}</div>
       </div>
       <input type="file" id="fileInput" class="hidden" accept="audio/*,video/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.amr,.ape,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts,.flv,.3gp,.wmv,.mpeg,.mpg">
+      <div id="pendingInteractHost">${pendingInteractionHtml()}</div>
       <div class="studio-options">
         <div>
           <div class="opt-label"><b>内容类型</b><span>自动识别最稳；知道素材是什么时也可以手动指定</span></div>
@@ -601,14 +605,14 @@ function renderHome() {
   </div>
   <section class="panel pipeline-strip reveal">
     ${[
-      ['01', '解码与元数据', 'FFmpeg 解码任意音视频，读取容器标签、采样率、立体声信息'],
-      ['02', '内容理解', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
+      ['01', '解码与元数据', 'FFmpeg 解码任意音视频，读取容器标签、采样率、声道与视频轨信息'],
+      ['02', '内容理解与路由', 'AudioSet AST 自动识别说话 / 演唱 / 纯音乐并路由'],
       ['03', '人声分离', '歌曲路径用 Demucs htdemucs 分离人声轨，去掉伴奏干扰'],
-      ['04', '双模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
-      ['05', '多维取证 + 修音 + 生理/咬字/环境/语气共鸣 + 多声源', '六维声学取证 + F0 修音 + 生理约束 + 咬字动力学 + 环境痕迹 + 语气/共鸣动力学 + AST 整曲模型；v1.17 新增多声源旁证：同时双声重叠（扣除主基频泛音后仍有持续第二基频）与无气口极速双音色交替'],
-      ['06', '声画一致性 + 表情微动态 + 语气—表情 + 口腔状态 + 预备动作', 'MediaPipe 478 点口型/表情 vs 音节能量、元音 F1、基频 + 眨眼/上半脸参与/上下半脸协同 + 复合语气强度 vs 眉眼响应 + 洪亮/高亮/高音时内唇开口与下颌张开是否跟得上，以及张口时可见内口腔空腔是否被舌体/牙齿填满；v1.16 检查快速音高跃迁/元音转换前口颌与唇形是否提前为后面的音做准备（协同发音）'],
-      ['07', '每条证据可追溯切片（v1.19 悬浮窗播放 + 同切片疑点旁注）', '每条证据绑定 5–15 s 原切片（视频任务：带画面与原声的 MP4 + 独立音频 + 关键帧；纯音频：MP3）；点击任意证据的播放按钮在右下角悬浮窗独立播放，右侧同步列出同时间窗内全部疑点与反证（含来源、立场色标、完整说明与精确时间点跳转），跨模块重复自动归纳；播放进入证据的精确时间范围时自动高亮「正在命中」，点时间点可跳到对应秒，Esc 或关闭退出；无独立时间点的证据明确标注按时间轴高疑窗回放'],
-      ['07', '画面 AI 检测', '视频逐帧 Smaug + CommunityForensics + 人脸区域复核，再融合论证'],
+      ['04', '多模型滑窗', '4.04 秒窗口、1 秒步长（重叠 75%），AASIST4 + Spectra-AASIST3 独立推理'],
+      ['05', '声学与生理旁证', '修音痕迹、人声生理约束、咬字动力学、录音环境、语气/共鸣、多声源、唱说差异、口音—语气拟态、廉价 AI 机械感等多维证据'],
+      ['06', '画面与声画旁证', '逐帧画面 AI 检测；MediaPipe 478 点追踪口型/表情与声音的耦合，含口腔空腔、预备动作、辅音口型、气口与超长音、麦克风持握、高跳跃响应、舞台动作与高音表情'],
+      ['07', '证据切片与疑点时间轴', '每条证据绑定 5–15 秒原切片（视频带画面与原声，纯音频为音频切片），同时间窗自动去重归纳；报告顶部时间轴按整首时长标出模型高疑时段与证据分布，点击彩色块在悬浮窗播放并旁注全部疑点/反证'],
+      ['08', '证据融合与论证', '概率校准、双视角仲裁、跨源一致校准与可解释证据链；可附带互动辨假记录（仅线索、不计分），并导出 JSON 或打印 PDF 报告'],
     ].map(([n, t, d]) => `<div class="pipe-step"><span class="n">${n}</span><b>${t}</b><span>${d}</span></div>`).join('')}
   </section>
 
@@ -653,6 +657,7 @@ function bindHome() {
   $('#micBtnInline').addEventListener('click', openMic);
   $$('#demoList [data-play]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleDemo(b.dataset.play); }));
   $$('#demoList [data-run]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); runDemo(b.dataset.run); }));
+  bindPendingInteraction();
 }
 function refreshDropzone() {
   const content = $('#dropContent'), startBtn = $('#startBtn');
@@ -723,10 +728,16 @@ async function startFileAnalysis(file, mode) {
   renderProcessing();
   window.scrollTo({ top: 0 });
   const fd = new FormData(); fd.append('file', file); fd.append('mode', mode || 'auto');
+  const pendingInteract = readInteractPending();
+  const attachedInteraction = pendingInteract && pendingInteract.record ? pendingInteract.record : null;
+  if (attachedInteraction) {
+    fd.append('interaction_record', new Blob([JSON.stringify(attachedInteraction)], { type: 'application/json' }), 'interaction_record.json');
+  }
   try {
     const res = await fetch('/api/jobs', { method: 'POST', body: fd });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `上传失败（HTTP ${res.status}）`);
+    if (attachedInteraction) clearInteractPending();
     job.id = data.job_id; job.status = 'queued'; job.filename = data.filename || file.name;
     history.replaceState(null, '', `#/job/${job.id}`);
     if (parseHash().name === 'job' && parseHash().id === job.id) { renderProcessing(); } else { location.hash = `#/job/${job.id}`; }
@@ -1300,6 +1311,151 @@ function drawVisualTimeline(vis) {
   ctx.font = '10px "Microsoft YaHei UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#b3c4d6';
   ctx.fillStyle = '#3ddbc9'; ctx.fillRect(padL + 2, 4, 8, 8); ctx.fillStyle = '#b3c4d6'; ctx.fillText('逐帧融合 P(AI)', padL + 14, 12);
   ctx.fillStyle = '#f6b856'; ctx.beginPath(); ctx.arc(padL + 104, 8, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#b3c4d6'; ctx.fillText('人脸原始复核 P(AI)', padL + 112, 12);
+}
+
+function evGroupToneInfo(g) {
+  const members = typeof evDedupeAnnMembers === 'function' ? evDedupeAnnMembers(g && g.members || []) : (g && g.members || []);
+  let ai = 0, real = 0;
+  members.forEach((m) => {
+    const s = String(m && m.side || '').toLowerCase();
+    if (s === 'for_ai' || s === 'ai' || s === 'suspicious' || s === 'ai_soft') ai++;
+    else if (s === 'for_real' || s === 'against_ai' || s === 'against' || s === 'real') real++;
+  });
+  const tone = ai > 0 && real > 0 ? (ai > real ? 'ai' : real > ai ? 'real' : 'mixed') : ai > 0 ? 'ai' : real > 0 ? 'real' : 'neutral';
+  return { ai, real, tone, unique: members.length, members };
+}
+
+function buildEvidenceMapBlock(r, timeline, evGroupList) {
+  const info = r.audio && r.audio.info || {};
+  const dur = Math.max(0.1, Number(r.audio && r.audio.duration || 0) || (timeline || []).reduce((m, w) => Math.max(m, Number(w.end || 0)), 0) || 1);
+  // 合并前后重叠的模型高疑窗（4.04 s 窗、1 s 步长，直接画单个窗会大面积重叠）
+  const sus = [];
+  (timeline || []).forEach((w) => {
+    const p = Number(w.p_ai == null ? 0 : w.p_ai);
+    const start = Number(w.start || 0), end = Number(w.end || 0);
+    if ((w.flag === 'suspicious' || p >= 78) && end > start) {
+      const last = sus[sus.length - 1];
+      if (last && start <= last.end + 0.25) { last.end = Math.max(last.end, end); last.maxP = Math.max(last.maxP, p); last.count++; }
+      else sus.push({ start, end, maxP: p, count: 1 });
+    }
+  });
+  const groups = (evGroupList || []).filter((g) => g && g.id && isFinite(Number(g.start)) && isFinite(Number(g.end)) && Number(g.end) > Number(g.start));
+  groups.sort((a, b) => Number(a.start) - Number(b.start));
+  const shown = groups.slice(0, 24);
+  const laneEnds = [];
+  const gap = Math.max(0.22, dur * 0.006);
+  const placed = [];
+  shown.forEach((g) => {
+    const rawStart = Number(g.start), rawEnd = Number(g.end);
+    const start = clamp(rawStart, 0, dur);
+    const end = clamp(Math.max(rawEnd, rawStart + Math.min(0.6, dur * 0.04)), 0, dur);
+    if (end <= start) return;
+    const ti = evGroupToneInfo(g);
+    const isVid = (g.kind === 'video' || g.is_video) && g.video_url;
+    const src = isVid ? g.video_url : (g.audio_url || '');
+    if (!src) return;
+    let lane = 0;
+    while (lane < laneEnds.length && laneEnds[lane] > start - gap) lane++;
+    laneEnds[lane] = end;
+    placed.push({ g, start, end, lane, isVid, src, ti, scopes: (Array.isArray(g.scopes) && g.scopes.length ? g.scopes : ['证据切片']) });
+  });
+  const laneCount = Math.max(1, laneEnds.length);
+  const pct = (t) => clamp(t / dur * 100, 0, 100);
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((k) => {
+    const t = dur * k;
+    const style = k === 0 ? 'left:0' : k === 1 ? 'right:0' : `left:${(k * 100).toFixed(1)}%;transform:translateX(-50%)`;
+    return `<span class="ev-map-tick" style="${style}">${fmtTimeShort(t)}</span>`;
+  }).join('');
+  const susHtml = sus.length ? sus.map((s) => {
+    const left = pct(s.start), width = Math.max(0.8, pct(s.end) - left);
+    return `<div class="ev-map-sus" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%" title="${esc(`模型高疑时段 ${fmtTimeShort(s.start)}–${fmtTimeShort(s.end)} · 峰值 ${s.maxP.toFixed(0)}% · 合并 ${s.count} 个窗口`)}"></div>`;
+  }).join('') : `<div class="ev-map-empty">未发现融合概率 ≥78% 的连续高疑时段</div>`;
+  const blocksHtml = placed.length ? placed.map((p) => {
+    const g = p.g, gid = String(g.id);
+    const label = g.label || `${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)}`;
+    const scopesTxt = p.scopes.join('、');
+    const counts = [p.ti.ai ? `${p.ti.ai} 疑` : '', p.ti.real ? `${p.ti.real} 反` : ''].filter(Boolean).join(' · ') || `${p.ti.unique} 条注释`;
+    const titleText = `证据切片 ${gid} · ${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)} · ${counts} · ${p.ti.unique} 条独立注释`;
+    const detail = `来源：${scopesTxt}。点击后在悬浮窗播放该切片，右侧同步标注此时间窗内的全部疑点与反证，并随进度高亮。`;
+    const attrs = `data-clip-id="evmap-${esc(gid)}" data-clip-group="${esc(gid)}" data-clip-member="" data-clip-title="${esc(titleText)}" data-clip-detail="${esc(detail)}" data-clip-label="${esc(label)}" data-clip-start="${p.start.toFixed(1)}" data-clip-end="${p.end.toFixed(1)}" data-clip-side="${p.ti.tone}" data-clip-kind`;
+    const media = p.isVid
+      ? `${attrs}="video" data-clip-src="${esc(g.video_url)}" data-clip-poster="${esc(g.poster_url || '')}" data-clip-audio="${esc(g.audio_url || '')}" data-clip-download="${esc(g.download_url || g.video_url)}"`
+      : `${attrs}="audio" data-clip-src="${esc(g.audio_url || '')}" data-clip-download="${esc(g.audio_url || '')}"`;
+    const left = pct(p.start), width = Math.max(1.2, pct(p.end) - left);
+    const shortTxt = p.isVid ? '视频' : '音频';
+    return `<button type="button" class="ev-clip-btn ev-map-block tone-${p.ti.tone}" ${media} style="left:${left.toFixed(2)}%;width:${Math.min(100 - left, width).toFixed(2)}%;top:${p.lane * 30 + 5}px" title="${esc(`${titleText}。点击悬浮窗播放（${shortTxt}）`)}">
+      <b>${esc(gid)}</b><span>${esc(p.ti.ai ? `${p.ti.ai} 疑` : '')}${p.ti.ai && p.ti.real ? ' · ' : ''}${esc(p.ti.real ? `${p.ti.real} 反` : (!p.ti.ai ? `${p.ti.unique} 注` : ''))}</span>
+    </button>`;
+  }).join('') : `<div class="ev-map-empty">没有达到入链阈值的证据切片；仍可查看下方各专项模块与模型曲线</div>`;
+  const itemsHtml = placed.length ? `<div class="ev-map-items">${placed.map((p) => `<span class="ev-map-item tone-${p.ti.tone}"><b>${esc(p.g.id)}</b> ${fmtTimeShort(p.start)}–${fmtTimeShort(p.end)} · ${p.ti.ai ? `${p.ti.ai} 疑` : ''}${p.ti.ai && p.ti.real ? ' / ' : ''}${p.ti.real ? `${p.ti.real} 反` : ''}${!p.ti.ai && !p.ti.real ? `${p.ti.unique} 条注释` : ''} · ${esc(p.scopes.join('、'))}</span>`).join('')}</div>` : '';
+  const moreNote = groups.length > shown.length ? `<p class="extra-note">共 ${groups.length} 组去重切片，图上展示时间最早的 ${shown.length} 组；其余请在下方「证据链」中查看与播放。</p>` : '';
+  return `
+  <section class="ev-map-panel panel reveal" id="sec-evidence-map" aria-label="疑点时间轴总览">
+    <div class="ev-map-head">
+      <div>
+        <h3>${icon('layers', 17)} 疑点时间轴总览：整首哪里最值得先听</h3>
+        <p>两条轨道共用同一时间比例：上轨是模型融合概率 ≥78% 的高疑时段（相邻重叠窗已合并），下轨是去重后的证据切片（同一时段多条切片自动分层）。<b>点击彩色证据块</b>直接打开悬浮窗播放，旁注该时间窗里的全部疑点与反证。</p>
+      </div>
+      <div class="ev-map-badges"><span class="chip ${sus.length ? 'ai' : 'neutral'}">模型高疑时段 ${sus.length} 段</span><span class="chip cyan">去重切片 ${groups.length} 组</span>${info.is_video ? `<span class="chip">视频切片 · 带画面与声音</span>` : `<span class="chip">音频切片</span>`}</div>
+    </div>
+    <div class="ev-map-legend">
+      <span><i class="ev-map-dot tone-ai"></i>以疑点/反证数较多的一侧着色</span>
+      <span><i class="ev-map-dot tone-real"></i>反证/自然线索占多</span>
+      <span><i class="ev-map-dot tone-mixed"></i>疑点与反证数量相当</span>
+      <span><i class="ev-map-dot sus"></i>模型高疑窗（≥78%）</span>
+    </div>
+    <div class="ev-map-row">
+      <div class="ev-map-label">模型高疑窗<small>4.04 s 窗 · 重叠合并</small></div>
+      <div class="ev-map-track ev-map-model">${susHtml}</div>
+    </div>
+    <div class="ev-map-row">
+      <div class="ev-map-label">证据切片<small>点击播放 · 全局单播放</small></div>
+      <div class="ev-map-track ev-map-evidence" style="height:${laneCount * 30 + 10}px">${blocksHtml}</div>
+    </div>
+    <div class="ev-map-row ev-map-axis-row">
+      <div class="ev-map-label"></div>
+      <div class="ev-map-axis">${ticks}</div>
+    </div>
+    ${itemsHtml}
+    ${moreNote}
+    <p class="ev-map-foot">${icon('info', 12)} 条形只表示时间覆盖与证据构成，不表示概率高低或罪责大小；模型高疑时段本身不是证据，需结合对应切片与专项模块人工核对。</p>
+  </section>`;
+}
+
+function buildInteractionCardHtml(ir) {
+  if (!ir || typeof ir !== 'object' || !ir.summary || typeof ir.summary !== 'object') return '';
+  const s = ir.summary;
+  const total = Number(s.total || 0);
+  if (!total) return '';
+  const tested = Number(s.tested || 0), abnormal = Number(s.abnormal || 0), unknown = Number(s.unknown || 0);
+  const tone = s.tone === 'high' ? 'high' : s.tone === 'mid' ? 'mid' : 'low';
+  const layers = (Array.isArray(s.layer_stats) ? s.layer_stats : []).map((l) => `<span class="ir-layer ${Number(l.abnormal || 0) > 0 ? 'has-abn' : ''}"><b>第 ${esc(l.num)} 层</b> ${esc(l.tag)}<em>${Number(l.done || 0)}/${Number(l.total || 0)}${Number(l.abnormal || 0) > 0 ? ` · ${Number(l.abnormal)} 异常` : ''}</em></span>`).join('');
+  const abn = Array.isArray(s.abnormal_items) ? s.abnormal_items : [];
+  const abnHtml = abn.length ? `<div class="ir-abn"><b>记录到的异常项（仅线索）</b><div class="ir-abn-list">${abn.map((it) => `<span class="chip ai">${esc(it.tid || it.id)} ${esc(it.name)} <small>· 第 ${esc(it.layer_num)} 层</small></span>`).join('')}</div></div>` : `<p class="extra-note">未记录到“发现异常”项；这不等于证明对方是真人。</p>`;
+  const note = String(ir.note || '').trim();
+  return `
+  <section class="ir-card panel reveal tone-${tone}" id="sec-interaction">
+    <div class="ir-head">
+      <div><span class="eyebrow">ATTACHED INTERACTION LOG</span><h3>${icon('clipboard', 17)} 附带互动辨假记录</h3></div>
+      <span class="chip ${tone === 'high' ? 'ai' : 'neutral'}">仅作线索 · 不参与评分</span>
+    </div>
+    <div class="ir-stats">
+      <div><span>已测</span><b>${tested}<small> / ${total} 项</small></b></div>
+      <div><span>记录异常</span><b class="${abnormal ? 'ai-txt' : ''}">${abnormal}<small> 项</small></b></div>
+      <div><span>待复核</span><b>${unknown}<small> 项</small></b></div>
+      <div><span>涉及层级</span><b>${Number(s.abnormal_layers || 0)}<small> / ${Number(s.layer_count || 0)} 层</small></b></div>
+    </div>
+    <p class="ir-verdict">${esc(s.verdict || '')}</p>
+    ${layers ? `<div class="ir-layers">${layers}</div>` : ''}
+    ${abnHtml}
+    ${note ? `<div class="ir-note"><b>现场观察备注：</b><div>${esc(note)}</div></div>` : ''}
+    <p class="ir-foot">${icon('shield', 13)} 互动记录只描述现场观察，不改变本报告的模型分数与结论；需与原始音视频、检测台和同曲鉴定交叉验证，不能仅凭互动记录公开指控。</p>
+  </section>`;
+}
+
+function reportNavHtml(items) {
+  if (!items || !items.length) return '';
+  return `<nav class="report-nav" id="reportNav" aria-label="报告章节导航"><div class="report-nav-inner"><span class="report-nav-kicker">${icon('list', 13)} 报告目录</span>${items.map(([id, label], i) => `<button type="button" class="report-nav-link${i === 0 ? ' active' : ''}" data-nav-target="${esc(id)}">${esc(label)}</button>`).join('')}</div></nav>`;
 }
 
 function renderResult(r) {
@@ -2415,6 +2571,23 @@ function renderResult(r) {
       <div class="tl-foot"><div class="seg-chips">${segChips || `<span class="tl-note">峰值 ${Number(sc.peak_p ?? 0).toFixed(1)}% 位于 ${fmtTimeShort(sc.peak_time || 0)}；最低 ${Number(sc.low_p ?? 0).toFixed(1)}% 位于 ${fmtTimeShort(sc.low_time || 0)}。</span>`}</div><span class="tl-note">窗口长度 4.04 s · 步长 ${hopTxt} · 可疑阈值 ≥78%${r.sampled_windows ? ' · 长音频已均匀抽样' : ''}</span></div>
     </div>` : '';
 
+  const interactionCardHtml = buildInteractionCardHtml(r.interaction_record);
+  const evidenceMapBlock = (!noVoice && timeline.length) ? buildEvidenceMapBlock(r, timeline, evGroupList) : '';
+  const hasAudioBlocks = [pitchBlock, physiologyBlock, articulationBlock, environmentBlock, prosodyBlock, multivoiceBlock, speechSongBlock, accentToneBlock, mechanicalFeelBlock].some(Boolean);
+  const navItems = [['verdictHero', '总览']];
+  if (interactionCardHtml) navItems.push(['sec-interaction', '互动记录']);
+  if (evidenceMapBlock) navItems.push(['sec-evidence-map', '疑点时间轴']);
+  if (evidenceBlock) navItems.push(['sec-evidence', '证据链']);
+  if (decisionBlock) navItems.push(['sec-decision', '决策明细']);
+  if (timelineBlock) navItems.push(['sec-timeline', '模型曲线']);
+  if (hasAudioBlocks) navItems.push(['sec-audio', '声学专项']);
+  if (visualBlock || avBlock) navItems.push(['sec-av', '画面与声画']);
+  if (models.length || dualViewPanel || musicGenPanel) navItems.push(['sec-models', '多模型']);
+  if (dimsHtml) navItems.push(['sec-dims', '多维取证']);
+  navItems.push(['sec-spectrum', '频谱与元数据']);
+  if (!noVoice && rowsHtml) navItems.push(['sec-windows', '逐窗表']);
+  const reportNav = reportNavHtml(navItems);
+
   $('#app').innerHTML = `
   <div class="result-top">
     <div class="crumbs"><a href="#/">${icon('arrow', 13)} 检测台</a><span class="sep">/</span><span>取证报告</span><span class="sep">/</span><span class="file" title="${esc(r.filename)}">${esc(r.filename)}</span></div>
@@ -2425,6 +2598,8 @@ function renderResult(r) {
       <a class="btn btn-primary btn-sm" href="#/">${icon('refresh', 15)} <span>检测新文件</span></a>
     </div>
   </div>
+
+  ${reportNav}
 
   <section class="verdict-hero ${tone} reveal" id="verdictHero">
     <div class="verdict-grid">
@@ -2447,12 +2622,17 @@ function renderResult(r) {
     <div class="verdict-rec">${icon('info', 16)}<div><b>建议动作：</b>${esc(v.recommendation || '')}</div></div>
   </section>
 
-  ${evidenceBlock}
+  ${interactionCardHtml}
 
-  ${decisionBlock}
+  ${evidenceMapBlock}
 
-  ${timelineBlock}
+  <div id="sec-evidence">${evidenceBlock}</div>
 
+  <div id="sec-decision">${decisionBlock}</div>
+
+  <div id="sec-timeline">${timelineBlock}</div>
+
+  <div id="sec-audio">
   ${pitchBlock}
 
   ${physiologyBlock}
@@ -2470,27 +2650,36 @@ function renderResult(r) {
   ${accentToneBlock}
 
   ${mechanicalFeelBlock}
+  </div>
 
+  <div id="sec-av">
   ${visualBlock}
 
   ${avBlock}
+  </div>
 
+  <div id="sec-models">
   <div class="section-head"><div><div class="eyebrow">MULTI-MODEL VERDICTS</div><h2>多模型独立判决：它们各自看到了什么</h2><p>每个模型看同一批 4.04 秒窗口，但骨干网络与归纳偏置不同：W2V-BERT 2.0 + 图注意力 vs XLS-R 300M + KAN-AASIST（歌曲再叠加 RawNet2 专家）。分数越一致，结论越稳；分歧大时置信度自动下降。</p></div></div>
   ${dualViewPanel}
   ${musicGenPanel}
   <section class="models-grid reveal">${modelCardsHtml}</section>
+  </div>
 
+  <div id="sec-dims">
   <div class="section-head"><div><div class="eyebrow">FORENSIC DIMENSIONS</div><h2>多维声学与声画取证：把「为什么」拆到技术层面</h2><p>每一维给出 0–100 的 AI/异常倾向（50 为中性）、实测指标、科学原理与局限。声学五维用于解释和交叉验证，不直接改写神经模型给出的 P(AI)；有可见人脸的视频额外计算声画跨模态一致性，高置信时对综合分做上限 ±0.40 logit 的保守调整。</p></div></div>
   <section class="dims-grid reveal">${dimsHtml}</section>
+  </div>
 
+  <div id="sec-spectrum">
   <div class="section-head"><div><div class="eyebrow">SPECTROGRAM & METADATA</div><h2>法证频谱图与文件来源</h2><p>波形、对数梅尔谱与全带平均功率谱三联图，用于肉眼复核高频截断、谐波结构与噪声底；右侧是 FFmpeg 读取的容器信息。</p></div></div>
   <section class="spec-grid reveal">
     <div class="panel spec-panel">${specSrc ? `<img class="spec-img" src="${specSrc}" alt="波形、对数梅尔频谱与全带平均功率谱" loading="lazy">` : `<div class="empty-state" style="padding:30px"><p>频谱图生成失败，不影响评分与文字报告。</p></div>`}<div class="spec-cap"><span>${r.audio?.spectrogram_basis === 'separated_vocals' ? '基于 Demucs 分离出的人声轨绘制（已去除伴奏）' : '基于原始混音音轨绘制'}</span><span>${esc(r.engine?.gpu || '')} · ${esc(r.created_at || '')}</span></div></div>
     <div class="panel meta-panel"><h3>${icon('file', 17)} 文件与音轨信息</h3><div class="meta-list">${metaItems}</div><div class="meta-tags">${tagsHtml}</div><div class="route-note"><b>路由与处理：</b>${esc(content.route_note || '')}${r.content?.used_vocals ? '。' : '。'}${r.model_errors?.length ? `<br><b>引擎备注：</b>${esc(r.model_errors.slice(0, 3).join('；'))}` : ''}</div></div>
   </section>
+  </div>
 
-  ${(!noVoice && rowsHtml) ? `<div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
-  <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section>` : ''}
+  ${(!noVoice && rowsHtml) ? `<div id="sec-windows"><div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
+  <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section></div>` : ''}
 
   <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
 
@@ -2825,6 +3014,8 @@ function initResultInteractions(r, ctx) {
     const mfC = r.mechanical_feel || {};
     if (mfC.available && mfC.applicable) extra.push(`廉价 AI 声学机械感旁证指数：${Number(mfC.score || 0).toFixed(0)} / 100（${mfC.label || ''}；HF-HNR ${mfC.metrics?.hf_hnr_median_db ?? '—'} dB、2–7 kHz 平坦度 ${mfC.metrics?.hf_flatness_median ?? '—'}、固定颤音纯度 ${mfC.metrics?.vibrato_purity_median ?? '—'}、力度微起伏 ${mfC.metrics?.envelope_ripple_median_db ?? '—'} dB、可疑累计 ${Number(mfC.metrics?.suspicious_seconds || 0).toFixed(1)} s；仅旁证，不改分）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
+    const irC = r.interaction_record || {};
+    if (irC.summary) { const isC = irC.summary; extra.push(`附带互动辨假记录（仅线索、不计分）：已测 ${Number(isC.tested || 0)}/${Number(isC.total || 0)} 项，异常 ${Number(isC.abnormal || 0)} 项，涉及 ${Number(isC.abnormal_layers || 0)} 层${isC.abnormal_items?.length ? '（' + isC.abnormal_items.map((it) => `${it.tid || it.id} ${it.name}`).join('；') + '）' : ''}`); }
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
   });
@@ -2873,6 +3064,41 @@ function initResultInteractions(r, ctx) {
     // 疑似片段 / 分段表点击
     $$('.seg-chip[data-seek]').forEach((b) => b.addEventListener('click', () => { seek(Number(b.dataset.seek) || 0); if (!audioFailed && audio.paused) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
     $$('#segTableBody tr').forEach((tr) => tr.addEventListener('click', () => { const t = Number(tr.dataset.start) || 0; seek(t); if (!audioFailed) audio.play().catch(() => {}); const panel = $('.tl-panel'); if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+  }
+  // v1.29 报告目录：点击平滑定位 + 滚动高亮（不改变 hash，避免触发前端路由）
+  const nav = $('#reportNav');
+  if (nav) {
+    const links = Array.from(nav.querySelectorAll('.report-nav-link'));
+    const targets = links.map((a) => document.getElementById(a.dataset.navTarget)).filter(Boolean);
+    let raf = 0;
+    const setActive = (id) => links.forEach((a) => a.classList.toggle('active', a.dataset.navTarget === id));
+    links.forEach((a) => a.addEventListener('click', () => {
+      const el = document.getElementById(a.dataset.navTarget);
+      if (!el) return;
+      setActive(a.dataset.navTarget);
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!document.body.contains(nav)) return;
+        let current = targets[0] ? targets[0].id : '';
+        const threshold = 150;
+        targets.forEach((el) => { if (el.getBoundingClientRect().top <= threshold) current = el.id; });
+        // 滚到页面底部时高亮最后一个章节，保证逐窗表可被选中
+        if (targets.length && (window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 4) current = targets[targets.length - 1].id;
+        if (current) setActive(current);
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    state._resultCleanup = () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+    onScroll();
   }
 }
 
@@ -3906,7 +4132,157 @@ const INTERACT_BRANCHES = [
 ];
 
 const INTERACT_STORE_KEY = 'vt_interact_record_v1';
+const INTERACT_PENDING_KEY = 'vt_interact_pending_attach_v1';
+const INTERACT_SCHEMA = 'voicetrace.interaction.v1';
+const INTERACT_STATE_LABELS = { normal: '正常 / 像真人', abnormal: '发现异常', unknown: '待复核', done: '已记录' };
+const INTERACT_DISCLAIMER = '互动记录只是疑点线索，不是判决或分数；需结合原始音视频、检测报告与人工复核，不能作为公开指控、网暴或骚扰他人的依据。';
 const interactTid = (id) => String(id || '').replace(/^t/i, 'T');
+const interactNowIso = () => new Date().toISOString();
+
+function readInteractRecord() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INTERACT_STORE_KEY) || '{}');
+    return {
+      states: raw && typeof raw.states === 'object' && raw.states ? raw.states : {},
+      note: raw && typeof raw.note === 'string' ? raw.note : '',
+      created_at: raw && typeof raw.created_at === 'string' ? raw.created_at : '',
+      updated_at: raw && typeof raw.updated_at === 'string' ? raw.updated_at : '',
+    };
+  } catch (e) { return { states: {}, note: '', created_at: '', updated_at: '' }; }
+}
+
+function getInteractDomRecord() {
+  const states = {};
+  $$('[data-interact-state]').forEach((el) => { if (el.value) states[el.dataset.interactState] = el.value; });
+  const noteEl = $('#interactNote');
+  return { states, note: noteEl ? noteEl.value : '' };
+}
+
+function writeInteractRecord(rec) {
+  try { localStorage.setItem(INTERACT_STORE_KEY, JSON.stringify(rec)); return true; } catch (e) { return false; }
+}
+
+function buildInteractPayload(rec) {
+  const cur = rec || readInteractRecord();
+  const now = interactNowIso();
+  const items = [];
+  INTERACT_LAYERS.forEach((l) => l.tests.forEach((t) => {
+    items.push({
+      id: t.id, tid: interactTid(t.id), name: t.name,
+      layer_id: l.id, layer_num: l.num, layer_tag: l.tag,
+      state: cur.states?.[t.id] || '',
+    });
+  }));
+  return {
+    schema: INTERACT_SCHEMA,
+    app_version: state.health?.version || '',
+    created_at: cur.created_at || readInteractRecord().created_at || now,
+    updated_at: now,
+    note: String(cur.note || ''),
+    items,
+  };
+}
+
+function interactPayloadStats(payload) {
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const byLayer = new Map();
+  let tested = 0, abnormal = 0, unknown = 0;
+  const abnormalItems = [];
+  items.forEach((it) => {
+    const st = String(it.state || '');
+    if (st) tested++;
+    if (st === 'abnormal') { abnormal++; abnormalItems.push(it); }
+    if (st === 'unknown') unknown++;
+    if (!byLayer.has(it.layer_id)) byLayer.set(it.layer_id, { id: it.layer_id, num: it.layer_num, tag: it.layer_tag, total: 0, done: 0, abnormal: 0 });
+    const layer = byLayer.get(it.layer_id);
+    layer.total++;
+    if (st) layer.done++;
+    if (st === 'abnormal') layer.abnormal++;
+  });
+  const layers = Array.from(byLayer.values());
+  const completed = layers.filter((l) => l.total > 0 && l.done === l.total).length;
+  const abLayers = layers.filter((l) => l.id !== 'l0' && l.abnormal > 0);
+  return { total: items.length, tested, abnormal, unknown, completed, layers, abLayers, abnormalItems };
+}
+
+function interactPayloadMarkdown(payload) {
+  const st = interactPayloadStats(payload);
+  const lines = [
+    '# 声鉴 VoiceTrace · 互动辨假记录',
+    '',
+    `- 生成时间：${payload.updated_at || payload.created_at || '—'}`,
+    `- 统计：已测 ${st.tested}/${st.total} 项 · 异常 ${st.abnormal} 项 · 待复核 ${st.unknown} 项 · 完成 ${st.completed}/${st.layers.length} 层`,
+    `- 涉及异常层级：${st.abLayers.length ? st.abLayers.map((l) => `第 ${l.num} 层「${l.tag}」`).join('、') : '无'}`,
+    '',
+    '## 逐层结果',
+  ];
+  st.layers.forEach((layer) => {
+    lines.push('', `### 第 ${layer.num} 层 · ${layer.tag}（${layer.done}/${layer.total}）`);
+    payload.items.filter((it) => it.layer_id === layer.id).forEach((it) => {
+      lines.push(`- ${it.tid || it.id} ${it.name}：${INTERACT_STATE_LABELS[it.state] || '未测'}`);
+    });
+  });
+  if (st.abnormalItems.length) {
+    lines.push('', '## 记录到的异常项（仅线索）');
+    st.abnormalItems.forEach((it) => lines.push(`- ${it.tid || it.id} ${it.name}（第 ${it.layer_num} 层 · ${it.layer_tag}）`));
+  }
+  lines.push('', '## 备注（时间点 / 对方原话 / 画面）', '', String(payload.note || '').trim() || '（无）', '', '## 声明', '', INTERACT_DISCLAIMER);
+  return lines.join('\n') + '\n';
+}
+
+function downloadBlobFile(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function interactFileStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+function readInteractPending() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(INTERACT_PENDING_KEY) || 'null');
+    if (!raw || !raw.record || !Array.isArray(raw.record.items)) return null;
+    return { saved_at: raw.saved_at || '', record: raw.record, stats: interactPayloadStats(raw.record) };
+  } catch (e) { return null; }
+}
+
+function writeInteractPending(payload) {
+  try { localStorage.setItem(INTERACT_PENDING_KEY, JSON.stringify({ saved_at: interactNowIso(), record: payload })); return true; } catch (e) { return false; }
+}
+
+function clearInteractPending() {
+  try { localStorage.removeItem(INTERACT_PENDING_KEY); } catch (e) {}
+}
+
+function interactPendingText(stats) {
+  return `已测 ${stats.tested}/${stats.total} 项 · 异常 ${stats.abnormal} 项 · 待复核 ${stats.unknown} 项 · 完成 ${stats.completed}/${stats.layers.length} 层`;
+}
+
+function pendingInteractionHtml() {
+  const pending = readInteractPending();
+  if (!pending) return '';
+  const st = pending.stats;
+  return `<div class="pending-interact" data-pending-interact>
+    <div class="pending-interact-ico">${icon('clipboard', 17)}</div>
+    <div class="pending-interact-copy"><b>已附带互动辨假记录</b><span>${esc(interactPendingText(st))}${st.abnormal ? ` · ${st.abLayers.length} 个异常层` : ''}；将随本次上传写入结果与打印报告（仅线索、不计分）</span></div>
+    <button class="icon-btn" type="button" data-pending-remove title="移除附带的互动记录" aria-label="移除附带的互动记录">${icon('x', 14)}</button>
+  </div>`;
+}
+
+function bindPendingInteraction() {
+  const host = $('#pendingInteractHost'); if (!host) return;
+  const remove = host.querySelector('[data-pending-remove]');
+  if (remove) remove.addEventListener('click', () => {
+    clearInteractPending(); host.innerHTML = pendingInteractionHtml(); bindPendingInteraction();
+    toast('已移除附带的互动记录');
+  });
+}
 
 function interactTestDetails(t) {
   return `<details class="interact-test" data-test-detail="${t.id}">
@@ -3950,27 +4326,6 @@ function interactDeepCard(d) {
   </article>`;
 }
 
-function readInteractRecord() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(INTERACT_STORE_KEY) || '{}');
-    return {
-      states: raw && typeof raw.states === 'object' && raw.states ? raw.states : {},
-      note: raw && typeof raw.note === 'string' ? raw.note : '',
-    };
-  } catch (e) { return { states: {}, note: '' }; }
-}
-
-function getInteractDomRecord() {
-  const states = {};
-  $$('[data-interact-state]').forEach((el) => { if (el.value) states[el.dataset.interactState] = el.value; });
-  const noteEl = $('#interactNote');
-  return { states, note: noteEl ? noteEl.value : '' };
-}
-
-function writeInteractRecord(rec) {
-  try { localStorage.setItem(INTERACT_STORE_KEY, JSON.stringify(rec)); } catch (e) {}
-}
-
 function syncInteractSummary(save = true) {
   const states = {};
   let tested = 0, abnormal = 0, unknown = 0, completed = 0;
@@ -3992,12 +4347,16 @@ function syncInteractSummary(save = true) {
   const total = INTERACT_LAYERS.reduce((n, l) => n + l.tests.length, 0);
   const testedEl = $('#interactTested');
   const abEl = $('#interactAbnormal');
+  const unEl = $('#interactUnknown');
+  const layersEl = $('#interactLayers');
   if (testedEl) testedEl.textContent = String(tested);
   if (abEl) abEl.textContent = String(abnormal);
+  if (unEl) unEl.textContent = String(unknown);
+  if (layersEl) layersEl.textContent = `${completed}/${INTERACT_LAYERS.length}`;
   const meter = $('#interactMeter');
   if (meter) meter.style.width = `${Math.round(tested / total * 100)}%`;
   const split = $('#interactSplit');
-  if (split) split.textContent = `已测 ${tested}/${total} 项 · 异常 ${abnormal} 项 · 待复核 ${unknown} 项 · 完成 ${completed}/6 层`;
+  if (split) split.textContent = `已测 ${tested}/${total} 项 · 异常 ${abnormal} 项 · 待复核 ${unknown} 项 · 完成 ${completed}/${INTERACT_LAYERS.length} 层`;
   const panel = $('#interactRecorderPanel');
   const verdict = $('#interactVerdict');
   const abLayers = layerStats.filter((s) => s.id !== 'l0' && s.abnormal > 0);
@@ -4025,36 +4384,98 @@ function syncInteractSummary(save = true) {
     panel.dataset.tone = tone;
     verdict.textContent = text;
   }
-  if (save) writeInteractRecord({ states, note: ($('#interactNote') || {}).value || '' });
+  if (save) {
+    const prev = readInteractRecord();
+    const now = interactNowIso();
+    const rec = { states, note: ($('#interactNote') || {}).value || '', created_at: prev.created_at || now, updated_at: now };
+    writeInteractRecord(rec);
+    // 若已经点过“带到检测台”，继续修改记录时同步刷新待附带内容，避免带过去旧版本
+    if (readInteractPending()) writeInteractPending(buildInteractPayload(rec));
+  }
 }
 
-async function copyInteractRecordText() {
-  const rec = getInteractDomRecord();
-  const lines = ['声鉴 VoiceTrace · 互动辨假记录', `时间：${new Date().toLocaleString()}`, ''];
-  INTERACT_LAYERS.forEach((l) => {
-    const items = l.tests.map((t) => {
-      const v = rec.states[t.id] || '';
-      const label = v === 'abnormal' ? '发现异常' : v === 'unknown' ? '待复核' : v === 'normal' ? '正常/像真人' : v === 'done' ? '已记录' : '未测';
-      return `  ${interactTid(t.id)} ${t.name}：${label}`;
-    });
-    lines.push(`【${l.num} · ${l.tag}】`, ...items);
-  });
-  const abItems = [];
-  INTERACT_LAYERS.forEach((l) => l.tests.forEach((t) => { if (rec.states[t.id] === 'abnormal') abItems.push(`${interactTid(t.id)} ${t.name}`); }));
-  lines.push('', `异常项（${abItems.length}）：${abItems.length ? abItems.join('；') : '无'}`);
-  lines.push(`备注：${rec.note.trim() || '（无）'}`);
-  lines.push('', '声明：互动记录只是疑点线索，不是判决；需结合原始音视频与 VoiceTrace 检测报告复核，不能作为公开指控、网暴或骚扰他人的依据。');
-  const text = lines.join('\n');
+function interactCopyTextFallback(text) {
   let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
-  if (!ok) {
+  try { if (navigator.clipboard) { navigator.clipboard.writeText(text); ok = true; } } catch (e) {}
+  if (ok) return true;
+  try {
     const ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.focus(); ta.select();
-    try { ok = document.execCommand('copy'); } catch (e) {}
-    ta.remove();
-  }
-  toast(ok ? '互动记录已复制，可粘贴到笔记或报告' : '复制失败，请手动选择备注框复制', ok ? 'ok' : 'err');
+    ok = document.execCommand('copy'); ta.remove();
+  } catch (e) { ok = false; }
+  return ok;
+}
+
+async function copyInteractRecordText() {
+  const text = interactPayloadMarkdown(buildInteractPayload(getInteractDomRecord()));
+  let ok = false;
+  try { if (navigator.clipboard) { await navigator.clipboard.writeText(text); ok = true; } } catch (e) {}
+  if (!ok) ok = interactCopyTextFallback(text);
+  toast(ok ? '互动记录已复制，可粘贴到笔记或报告' : '复制失败，请下载 Markdown 文件', ok ? 'ok' : 'err');
+}
+
+function downloadInteractMarkdown() {
+  const payload = buildInteractPayload(getInteractDomRecord());
+  const blob = new Blob([interactPayloadMarkdown(payload)], { type: 'text/markdown;charset=utf-8' });
+  downloadBlobFile(`声鉴互动辨假记录-${interactFileStamp()}.md`, blob);
+  toast('互动记录 Markdown 已下载', 'ok');
+}
+
+function downloadInteractJson() {
+  const payload = buildInteractPayload(getInteractDomRecord());
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+  downloadBlobFile(`声鉴互动辨假记录-${interactFileStamp()}.json`, blob);
+  toast('互动记录 JSON 备份已下载，可在另一台电脑导入或随任务上传', 'ok');
+}
+
+function attachInteractToJob() {
+  const payload = buildInteractPayload(getInteractDomRecord());
+  if (!writeInteractPending(payload)) { toast('浏览器禁止本地存储，无法暂存互动记录；请改为下载 JSON 备份', 'err'); return; }
+  const st = interactPayloadStats(payload);
+  toast(`互动记录已暂存（${st.tested}/${st.total} 项，异常 ${st.abnormal} 项）；回到检测台选择原文件即可附带`, 'ok');
+  location.hash = '#/';
+}
+
+function applyInteractStates(states, note, createdAt) {
+  $$('[data-interact-state]').forEach((sel) => {
+    const raw = String(states?.[sel.dataset.interactState] || '').toLowerCase();
+    let v = ['done', 'normal', 'abnormal', 'unknown'].includes(raw) ? raw : '';
+    if (sel.querySelector('option[value="done"]') && !sel.querySelector('option[value="normal"]')) v = (raw === 'done') ? 'done' : '';
+    sel.value = v;
+  });
+  const noteEl = $('#interactNote');
+  if (noteEl) noteEl.value = String(note || '');
+  const now = interactNowIso();
+  writeInteractRecord({ states: getInteractDomRecord().states, note: String(note || ''), created_at: createdAt || now, updated_at: now });
+}
+
+function importInteractBackupFile(file) {
+  if (!file) return;
+  if (file.size > 256 * 1024) { toast('互动记录备份超过 256 KB 上限', 'err'); return; }
+  const reader = new FileReader();
+  reader.onerror = () => toast('读取备份文件失败，请重试', 'err');
+  reader.onload = () => {
+    try {
+      const obj = JSON.parse(String(reader.result || ''));
+      let states = {}, note = '', created = '';
+      if (Array.isArray(obj?.items)) {
+        if (obj.schema && obj.schema !== INTERACT_SCHEMA) throw new Error('备份格式不是 voicetrace.interaction.v1');
+        obj.items.forEach((it) => { if (it && it.id) states[it.id] = it.state || ''; });
+        note = String(obj.note || '');
+        created = typeof obj.created_at === 'string' ? obj.created_at : '';
+      } else if (obj && obj.states && typeof obj.states === 'object') {
+        // 兼容早期本地备份（只有 states + note）
+        states = obj.states; note = String(obj.note || '');
+      } else throw new Error('没有识别到互动测试项（items 或 states）');
+      applyInteractStates(states, note, created);
+      syncInteractSummary(true);
+      toast('互动记录备份已导入，可继续修改或带到检测台', 'ok');
+      const rec = document.getElementById('interact-recorder');
+      if (rec) rec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) { toast(`导入失败：${e.message || '不是有效的互动记录 JSON'}`, 'err'); }
+  };
+  reader.readAsText(file, 'utf-8');
 }
 
 function bindInteract() {
@@ -4072,11 +4493,29 @@ function bindInteract() {
   if (reset) reset.addEventListener('click', () => {
     $$('[data-interact-state]').forEach((sel) => { sel.value = ''; });
     if (note) note.value = '';
-    syncInteractSummary(true);
-    toast('互动记录已清空');
+    clearInteractPending();
+    writeInteractRecord({ states: {}, note: '', created_at: '', updated_at: '' });
+    syncInteractSummary(false);
+    toast('互动记录与待附带暂存均已清空');
   });
   const copy = $('#interactCopy');
   if (copy) copy.addEventListener('click', copyInteractRecordText);
+  const md = $('#interactMd');
+  if (md) md.addEventListener('click', downloadInteractMarkdown);
+  const jsonBtn = $('#interactJson');
+  if (jsonBtn) jsonBtn.addEventListener('click', downloadInteractJson);
+  const attach = $('#interactAttach');
+  if (attach) attach.addEventListener('click', attachInteractToJob);
+  const importBtn = $('#interactImportBtn');
+  const importInput = $('#interactImportInput');
+  if (importBtn && importInput) {
+    importBtn.addEventListener('click', () => importInput.click());
+    importInput.addEventListener('change', () => {
+      const f = importInput.files && importInput.files[0];
+      if (f) importInteractBackupFile(f);
+      importInput.value = '';
+    });
+  }
   const openAll = $('#interactOpenAll');
   if (openAll) openAll.addEventListener('click', () => { $$('.interact-test').forEach((d) => { d.open = true; }); });
   const closeAll = $('#interactCloseAll');
@@ -4200,26 +4639,36 @@ function renderInteract() {
   </div>
 
   <div class="section-head guide-anchor" id="interact-recorder">
-    <div><div class="eyebrow">PART 05 · LAYER RECORDER</div><h2>逐层记录器：把观察到的事，变成一张可复核的清单</h2><p>每项选择“未测 / 正常 / 发现异常 / 待复核”；基线层选“已记录”。记录只保存在这台浏览器本地，不上传；填写备注时记得写具体时间点。</p></div>
+    <div><div class="eyebrow">PART 05 · LAYER RECORDER</div><h2>逐层记录器：把观察到的事，变成一张可复核的清单</h2><p>每项选择“未测 / 正常 / 发现异常 / 待复核”；基线层选“已记录”。记录默认保存在这台电脑的浏览器里，也可下载 Markdown / JSON 备份、导入备份，或<b>带到检测台并随原文件一并提交</b>——记录只作线索，计入结果页与打印报告，不参与评分。</p></div>
   </div>
   <section class="panel interact-recorder" id="interactRecorderPanel" data-tone="low">
     <div class="guide-check-head interact-rec-head">
       <div><h3>${icon('check', 17)} 我的互动记录</h3><p>只记录你确实看到、听到并能指出时间点的现象；不确定的选“待复核”，不要硬判。</p></div>
-      <div class="guide-tally"><b id="interactAbnormal">0</b><span>项异常</span></div>
+      <div class="interact-stat-strip" aria-label="互动记录统计">
+        <div><b id="interactTested">0</b><span>已测</span></div>
+        <div><b id="interactAbnormal">0</b><span>记录异常</span></div>
+        <div><b id="interactUnknown">0</b><span>待复核</span></div>
+        <div><b id="interactLayers">0/6</b><span>完成层数</span></div>
+      </div>
     </div>
     <div class="interact-rec-grid">${recGroups}</div>
-    <label class="interact-note-label" for="interactNote">时间点 / 对方原话 / 画面备注（只保存在本机浏览器）</label>
+    <label class="interact-note-label" for="interactNote">时间点 / 对方原话 / 画面备注（默认保存在本机浏览器；随任务提交后写入本次检测目录）</label>
     <textarea id="interactNote" class="interact-note" placeholder="例：02:14 请求把“月亮”换成“路灯”，字幕变了但口型和声音仍是原词；02:21 突然停两秒时人声与伴奏同时断、无尾音；平台延迟约 1 秒……"></textarea>
     <div class="guide-check-result">
       <div class="guide-meter"><i id="interactMeter"></i></div>
       <div class="guide-check-status"><span id="interactSplit">已测 0/20 项 · 异常 0 项 · 待复核 0 项</span><p id="interactVerdict">还没有记录。先做第 0 层（保存原文件、观察基线），再做第 1 层轻互动。</p></div>
     </div>
-    <div class="guide-check-actions">
+    <div class="guide-check-actions interact-actions">
+      <button class="btn btn-primary" id="interactAttach" type="button">${icon('file', 14)} 带到检测台并附带记录 ${icon('arrow', 14)}</button>
+      <button class="btn btn-ghost" id="interactMd" type="button">${icon('download', 14)} 下载 Markdown</button>
+      <button class="btn btn-ghost" id="interactJson" type="button">${icon('download', 14)} 备份 JSON</button>
+      <button class="btn btn-ghost" id="interactImportBtn" type="button">${icon('upload', 14)} 导入备份</button>
+      <input id="interactImportInput" type="file" accept=".json,application/json" class="hidden">
       <button class="btn btn-ghost" id="interactCopy" type="button">${icon('copy', 14)} 复制记录</button>
       <button class="btn btn-ghost" id="interactReset" type="button">${icon('refresh', 14)} 清空重记</button>
-      <a class="btn btn-primary" href="#/">带着原文件去检测 ${icon('arrow', 15)}</a>
+      <a class="btn btn-ghost" href="#/">只上传原文件去检测 ${icon('arrow', 13)}</a>
     </div>
-    <p class="extra-note">互动记录只是“疑点线索”，不是分数也不是判决；它不能替代原文件、检测报告与人工复核，更不能作为公开指控、网暴或骚扰他人的依据。</p>
+    <p class="extra-note">「带到检测台」会把这份记录暂存在本机浏览器，回到首页后显示为一条待附带记录；选好原文件点“开始取证分析”即一并写入结果 JSON 与打印报告。互动记录只是“疑点线索”，不是分数也不是判决；它不能替代原文件、检测报告与人工复核，更不能作为公开指控、网暴或骚扰他人的依据。</p>
   </section>
 
   <div class="section-head">

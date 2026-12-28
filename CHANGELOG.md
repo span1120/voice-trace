@@ -2,6 +2,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.29.0] — 2026-12-28
+
+### 新增
+
+- **报告可读性与导航（纯前端 + 打印报告）**：结果页新增吸顶报告目录 `#reportNav`（总览 / 互动记录 / 疑点时间轴 / 证据链 / 决策明细 / 模型曲线 / 声学专项 / 画面与声画 / 多模型 / 多维取证 / 频谱与元数据 / 逐窗表），点击平滑滚动并随滚动自动高亮当前章节，离开结果页自动清理监听与悬浮窗。
+- **疑点时间轴总览**：结果页新增「整首哪里最值得先听」时间轴面板——上轨为模型融合 `P(AI) ≥ 78%` 的连续高疑时段（4.04 s 窗、重叠合并、最大间隙 0.25 s），下轨为 `evidence_clips.groups` 去重后的证据切片，自动分层避让重叠；按成员立场着色为疑点/反证/混合/中性；每个证据块本身是 `.ev-clip-btn` 按钮，点击直接复用右下角悬浮窗播放器并旁注该组全部疑点/反证。无高疑段或无切片时给出空态说明；最多展示最早 24 组（其余在证据链查看）。
+- **互动辨假 2.0（`#/interact` + `core/interaction_record.py` + `/api/jobs` + 打印报告）**：
+  - 记录器头部新增四格统计（已测 / 记录异常 / 待复核 / 完成层数）与分级判读提示；新增「下载 Markdown」「备份 JSON」「导入备份」「复制记录」「清空重记」「带到检测台并附带记录」「只上传原文件去检测」。
+  - 记录自动保存 `localStorage`（`vt_interact_record_v1`，含 `created_at/updated_at`）；「带到检测台」写入 `vt_interact_pending_attach_v1` 并回到首页显示待附带卡片（可移除），上传时作为可选文件字段 `interaction_record` 一并提交。
+  - 后端 `normalize_interaction_record`（schema `voicetrace.interaction.v1`，最多 100 项、备注最多 6000 字符、状态白名单、上传上限 256 KB）**不信任客户端伪造的 `summary`**，全部统计按 `items` 重算；非法 JSON/超限/格式错误返回 400 并清理本次任务目录；任务结果写入 `result["interaction_record"]` 并回写 `result.json`，旧任务由 `_load_result_from_disk` 自动补挂；`/api/jobs` 列表摘要增加 `has_interaction_record` / `interaction_abnormal`。
+  - 打印报告新增「互动辨假记录（附带 · 仅作线索，不计分）」章节：统计、分级提示、逐层表、异常项、观察备注与免责声明；结果页同步显示附带互动记录卡片，复制结论附带互动记录摘要。互动记录始终只作线索，不改任何模型分数或判决阈值。
+- **可复现评测脚本（`scripts/benchmark.py` + `benchmarks/README.md`）**：支持 `--manifest labels.json` 或 `--root DIR --labels labels.csv`（`path,label[,group]`，`label ∈ ai|real`），逐样本调用 `core.pipeline.process_file` 完整流水线（独立工作目录，默认清理、`--keep-workdirs` 保留）；输出 JSON 与 Markdown（阈值 50% / 65% 混淆矩阵、准确率、AI 召回、真人特异度、平衡准确率、ROC AUC、Brier、均值、逐样本表、误判/失败清单；少于 20 条可评分样本醒目标注「探索性小样本，没有统计效力」）。不内置第三方数据，不以脚本替代对外口径。
+- **首页与流程文案收敛**：Hero 文案更新为「双旗舰 + 二十余项可解释旁证 + 视频声画 + 证据切片 + 时间轴 + 互动记录附带」，版本标 `v1.29`；首页 8 阶段流水线修复重复 `07`：解码元数据 → 内容理解路由 → 人声分离 → 多模型滑窗 → 声学与生理旁证 → 画面与声画旁证 → 证据切片与疑点时间轴 → 证据融合与论证。
+- **升级方案文档**：新增 `docs/UPGRADE_PLAN_v1.29.md`（现状审计、短板优先级、v1.29 范围、明确不做项、验证计划与路线图）。
+
+### 测试与验证
+
+- 新增 `tests/test_interaction_record.py` 10 项（规范化重算、忽略伪造 summary、l0 异常不计异常层、跨层 tone/verdict、未知状态归一、畸形输入、截断幂等、Markdown、空 dict）与 `tests/test_benchmark.py` 6 项（阈值/AUC/Brier、错误与无法评分排除、空分数、manifest/CSV、假 analyzer、保留工作目录、Markdown）；全套 **167 项**通过，`node --check static/app.js` 与 `py_compile` 通过。
+- 真实 API/GPU 端到端：上传缓存视频 `data/jobs/24087f542c30/source.mp4` 并附带 4 项互动记录（伪造 `summary={tested:999,abnormal:0,completed_layers:6}`）→ 任务完成，结果内 `interaction_record.summary` 正确重算为 `tested=4, abnormal=2, completed_layers=3, abnormal_layers=2`；`/api/jobs` 摘要 `has_interaction_record=true, interaction_abnormal=2`；打印报告包含附带章节、备注、异常项与「仅作线索，不计分」。
+- `scripts/benchmark.py --manifest` 默认真实流水线单样本冒烟：缓存视频 `24087f542c30/source.mp4`（标 `ai`）输出 `P(AI)=55.68%`、`verdict_key=inconclusive`、46.2 s 内完成分析（总耗时 67.15 s 含模型加载），Markdown 醒目标注「可评分样本少于 20 条，没有统计效力」；该样本在 50% 阈值命中、65% 阈值未命中，仅验证脚本可运行，不作准确率声明。
+- 浏览器验收：结果页目录锚点滚动与高亮、疑点时间轴 7 组证据块（高疑段 0 段空态）、点击证据块打开 `#ev-float-win` 悬浮窗并显示 1 条同片注释；互动页统计、自动保存、Markdown/JSON 导出、清空后导入恢复、复制、带到检测台、首页待附带卡片与移除全部通过。
+
+### 边界
+
+- 本轮为界面/流程/评测工具升级，**不修改任何模型权重、评分公式、AV 五分量、综合概率阈值、同曲鉴定五维与判决阈值**；互动记录与时间轴条形均只作线索/入口，不构成概率高低或公开指控依据。
+- 低显存分阶段加载/显存释放、模型下载固定 revision/SHA-256/镜像健康检查、同曲鉴定独立打印报告、在线社区版、数据库对比/参考音频库、插件后端/leaderboard 等仍保留在路线图，未在 v1.29.0 实现。
+
 ## [1.28.0] — 2026-12-28
 
 ### 新增
