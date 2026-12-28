@@ -50,10 +50,10 @@
 
 ```bash
 # 在本地电脑执行（或上传 dist 里的 source.zip 后解压）
-scp dist/VoiceTrace-v1.24.0-open-source.zip root@服务器IP:/opt/
+scp dist/VoiceTrace-v1.25.0-open-source.zip root@服务器IP:/opt/
 ssh root@服务器IP
 apt-get update && apt-get install -y unzip git
-cd /opt && unzip VoiceTrace-v1.24.0-open-source.zip && cd VoiceTrace-v1.24.0
+cd /opt && unzip VoiceTrace-v1.25.0-open-source.zip && cd VoiceTrace-v1.25.0
 ```
 
 （如果仓库已推送到 GitHub/Gitee：`git clone <仓库地址> /opt/VoiceTrace && cd /opt/VoiceTrace`。）

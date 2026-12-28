@@ -425,7 +425,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.24.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.25.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -542,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.24</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.25</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -1748,6 +1748,48 @@ function renderResult(r) {
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 唱—说声学差异的局限与复核建议</h3><ul>${(ss.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>`;
   })();
 
+  // ===== 口音—语气拟态一致性（表层韵律 vs 底层构音/发声） =====
+  const accentToneBlock = (() => {
+    const at = r.accent_tone || {};
+    if (!(at.available && at.applicable)) return '';
+    const atTone = (at.verdict === 'suspicious' || at.verdict === 'weak') ? 'ai' : (at.verdict === 'natural' ? 'real' : 'neutral');
+    const atComponentsHtml = (at.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 脱耦倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const atMetricsHtml = (at.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const atKind = isVideo ? 'video' : 'audio';
+    const atRows = (at.events || []).slice(0, 12).map((e) => {
+      const a = Number((e.time_range || [0, 0])[0] || 0), b = Number((e.time_range || [0, 0])[1] || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${atKind}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const isDec = e.type === 'prosody_articulation_decoupling';
+      return `<tr><td><span class="chip ${isDec ? 'ai_soft' : 'ai'}" style="padding:1px 6px;font-size:10.5px">${esc(e.label || (isDec ? '强语气起伏—构音扁' : '响度大起伏—音色不随动'))}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s（${Number(e.duration_s || 0).toFixed(2)} s）<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(e.detail || '')}</td></tr>`;
+    }).join('');
+    const atForReal = (at.explanations?.for_real || []).slice(0, 2);
+    return `
+    <div class="section-head"><div><div class="eyebrow">ACCENT–TONE MIMICRY CONSISTENCY</div><h2>口音—语气拟态一致性：高级 AI 能模仿口音和语气，但表层腔调有没有底层咬字与发声支撑</h2><p>v1.25 新增的音频旁证：高级 AI 假唱可以模仿口音、方言腔调和情绪语气，所以“有口音、有语气”本身不能当真人证据。本模块不识别口音/情绪/歌词，只测两件事：① <b>韵律—构音耦合（60%）</b>——把 0.5 s 窗内的平滑音高/响度/明亮度跨度合成表层韵律 P，对照共振峰移动、快速过渡与起音密度构成的咬字构音 A，若大段“P 很高、A 很扁”，像腔调叠在平滑人声上；② <b>响度—发声力度耦合（40%）</b>——响度大起大落但音色明亮度几乎不变、联动很弱，像后级增益/音量包络在“演语气”。只作旁证，不改写综合 AI 概率、声画置信度与任何既有评分。</p></div><div class="sh-side"><span class="chip ${atTone}">${esc(at.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${atTone}">
+          <div class="pv-score-k">口音—语气拟态脱耦指数</div>
+          <div class="pv-score-big"><b>${Number(at.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥64 且满足独立时长门槛为强疑点 · ≥56 且满足时长门槛为弱疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${at.source === 'vocals' ? '基于分离人声轨' : (at.source === 'mix' ? '基于混音音轨' : '麦克风实时音频')}</span><span class="chip">有效演唱窗 ${Number(at.metrics?.valid_windows || 0)} 个 / 步长 ${Number(at.metrics?.valid_seconds || 0).toFixed(1)} s</span>${at.metrics?.single_layer ? '<span class="chip neutral">仅单层可用 · 置信度 ×0.85</span>' : ''}<span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(at.headline || '')}</div>
+          <p class="dim-summary">${esc(at.summary || '')}</p>
+          <div class="pv-components">${atComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${atMetricsHtml}</section>
+    ${atRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>脱耦类型</th><th>时间范围 / 对应切片</th><th>读数与说明</th></tr></thead><tbody>${atRows}</tbody></table></div><p class="extra-note">上表按脱耦累计时长排序；每行附原视频/音频切片，可回放核对那段“口音/语气”是否真的由咬字、辅音、共鸣变化带出。</p>` : ''}
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的口音—语气拟态线索</h3>${reasonList((at.explanations?.for_ai || []).slice(0, 4), '未发现成片「表层腔调很足、底层构音或发声力度没跟上」的脱耦；这可能代表耦合正常，也可能只是高级 AI 把两者一起模仿好了，不能反推真人。')}</section>
+    ${atForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${atForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 口音—语气拟态一致性的局限与复核建议</h3><ul>${(at.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>`;
+  })();
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -2135,6 +2177,7 @@ function renderResult(r) {
   if (pros.available && pros.applicable) chips.push(`<span class="chip ${prosTone}">语气共鸣 ${Number(pros.score || 0).toFixed(0)} / 100 · ${esc(pros.label || '')}</span>`);
   if (mvAvail) chips.push(`<span class="chip ${mvTone}">多声源 ${Number(mv.score || 0).toFixed(0)} / 100 · ${esc(mv.label || '')}</span>`);
   if (r.speech_song?.available && r.speech_song?.applicable) chips.push(`<span class="chip ${(r.speech_song.verdict === 'suspicious' || r.speech_song.verdict === 'weak') ? 'ai' : (r.speech_song.verdict === 'natural' ? 'real' : 'neutral')}">唱—说差异 ${Number(r.speech_song.score || 0).toFixed(0)} / 100 · ${esc(r.speech_song.label || '')}</span>`);
+  if (r.accent_tone?.available && r.accent_tone?.applicable) chips.push(`<span class="chip ${(r.accent_tone.verdict === 'suspicious' || r.accent_tone.verdict === 'weak') ? 'ai' : (r.accent_tone.verdict === 'natural' ? 'real' : 'neutral')}">口音语气拟态 ${Number(r.accent_tone.score || 0).toFixed(0)} / 100 · ${esc(r.accent_tone.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
@@ -2272,6 +2315,8 @@ function renderResult(r) {
   ${multivoiceBlock}
 
   ${speechSongBlock}
+
+  ${accentToneBlock}
 
   ${visualBlock}
 
@@ -2616,6 +2661,8 @@ function initResultInteractions(r, ctx) {
     if (mvC.available && mvC.applicable) extra.push(`多声源旁证指数：${Number(mvC.score || 0).toFixed(0)} / 100（${mvC.label || ''}；同时双声重叠 ${Number(mvC.metrics?.dual_pitch_episodes || 0)} 段/${Number(mvC.metrics?.dual_pitch_seconds || 0).toFixed(2)} s，无气口极速双音色交替 ${Number(mvC.metrics?.rapid_switch_episodes || 0)} 段/${Number(mvC.metrics?.rapid_switch_total_switches || 0)} 次；仅旁证，不改分）`);
     const ssC = r.speech_song || {};
     if (ssC.available && ssC.applicable) extra.push(`唱—说声学差异指数：${Number(ssC.score || 0).toFixed(0)} / 100（${ssC.label || ''}；候选唱段 ${Number(ssC.metrics?.song_duration || 0).toFixed(1)} s / 说段 ${Number(ssC.metrics?.speech_duration || 0).toFixed(1)} s，混响尾音/底噪/音色/响度对比，仅旁证，不改分）`);
+    const atC = r.accent_tone || {};
+    if (atC.available && atC.applicable) extra.push(`口音—语气拟态一致性指数：${Number(atC.score || 0).toFixed(0)} / 100（${atC.label || ''}；韵律—构音脱耦 ${Number(atC.metrics?.decoupled_seconds || 0).toFixed(2)} s、响度—音色脱耦 ${Number(atC.metrics?.effort_decoupled_seconds || 0).toFixed(2)} s；不识别口音/情绪，仅旁证，不改分）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
@@ -2854,6 +2901,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', '口周张开只是可见代理，不等于真实肺活量或胸腹呼吸；侧脸、遮挡、低头、鼻吸、美颜滤镜、15 fps 抽帧、伴奏/和声串入、人声分离/降噪/混响、剪辑拼接与片段从中间开始都会造成误判或漏检。连续 10 秒以上的长音也可能是编曲尾音、延音效果或特殊技巧，必须回放原文件切片核实，不能单凭“看不到吸气”指控。', 'caution'],
     ],
     link: '气口—长句长音生理一致性（超长连续乐句/持续单音 + 段前气口缺失或短促 + 画面气口与音频是否对应；仅分析前 60 秒，仅旁证不改分，可回放对应切片）',
+  },
+  {
+    num: '16', kind: 'eye', tag: '看 · 口音与语气拟态',
+    title: '口音和语气“很像真的”，但咬字、气口、表情有没有一起配合？',
+    lead: '高级 AI 已经能模仿方言口音、戏腔腔调和深情/撒娇/江湖气等语气；只凭“听起来很地道”不能证明是真人，要看腔调下面有没有真实的咬字动作与发声力度。',
+    rows: [
+      ['看什么', '挑一段口音或语气最夸张的地方（突然提高嗓门、拖腔、转方言味、情绪大起大落）：① 音量和腔调大起大落时，辅音字头、元音口型、下颌和唇形有没有跟着变丰富，还是整段像同一个平滑元音上起伏；② 唱得更用力时，音色/明亮度、颈部与面部用力、气口深浅是否也跟着变，还是只有音量像推子一样变大；③ 换字、卷舌/平舌、圆唇/展唇时嘴型有没有真实转换，而不是只做“大张/小张”。'],
+      ['为什么', '真实口音与语气不是一个单独的音量或音高参数，而是由咬字习惯、元音空间、辅音力度、共鸣位置、呼吸和表情一起带出来的整体状态；真实演唱中情绪越激动、越用力，通常也会伴随咬字变紧、音色变亮或变实、换气变化。AI 模仿口音和语气时，若只在表层加腔调、颤音或音量起伏，就容易出现“腔调很足，咬字构音和发声力度却没跟上”的脱耦。'],
+      ['当场试', '① 同一句歌词让歌手（或回放两段）换一种语气/方言味再唱，观察嘴型、咬字力度、气口和表情是否一起换；② 找一句突然变响或拉长腔的地方，先用手遮住声音只看嘴和脸，再用纸挡住嘴只听声音——两边是不是同一套“用力程度”；③ 用 0.5 倍速看转字：从翘舌转平舌、圆唇转展唇时有没有连续形变，还是腔调变了、嘴型没怎么变。'],
+      ['别误判', '本软件无法直接识别你唱的是哪种口音、什么情绪，也不做歌词识别，只测声学耦合；训练有素的歌手可以刻意保持统一音色，气声唱法、长音慢歌、说唱/念白、耳语、强压缩/EQ/混响、人声分离和低码率也会让真人看起来“构音扁”或“响度—音色不联动”。反过来，高级 AI 也可以把口音、语气、咬字一起模仿得很自然；没检出脱耦不代表真人，检出脱耦也不能单独定性，必须回放原始文件切片核对。', 'caution'],
+    ],
+    link: '口音—语气拟态一致性（表层音高/响度/明亮度韵律 vs 共振峰/起音构音细节 vs 响度—发声音色联动；不识别口音/情绪/歌词，仅旁证不改分）',
   },
 ];
 
@@ -4164,6 +4223,17 @@ function renderTech() {
       <tr><td><b>② 无气口极速双音色交替（40%）</b></td><td>RMS（1024/160）求活跃帧（&gt;max(−42 dB, 峰值−38 dB) 且谱平坦度 &lt;0.35）；MFCC 13 维（n_fft=512、hop=160、48 mel、fmin 60、fmax=min(7600, sr/2−100)）平滑 7 帧；YIN 基频；连续浊音内部非浊音 ≤4 帧（40 ms）桥接、最少 1.4 s；2.4 s 局部滑窗、0.8 s 步进，逐窗 z-score 后用 SVD 第一主成分 20/80 分位初始化做确定性 2-means（20 次迭代），要求簇距 d≥1.25、簇内离散 ≤0.72；3 帧多数滤波后 RLE，要求单段 0.12–0.60 s、连续 ≥4 个短段（≥3 次切换），且 2.2 s 内最多切换 ≥3 次；重叠候选合并后在合并区间重新聚类细化，要求内部最长非浊音间隙 ≤50 ms。同时给出同音高匹配 MFCC 距离（两簇各有 ≥8 个音高差 ≤1 半音匹配帧时）与两簇中位音高差。</td><td>真人换音色需要切换发声位置/共鸣腔，通常伴随换气、喉位调整或可闻过渡；在几乎无气口（内部非浊音 ≤50 ms）的连续浊音里，两套音色在 0.1–0.6 s 内反复来回切换，更像两套音源被快速拼接/交替触发，或 AI 把双人声线极短间隔无缝切换，而不是单人的自然演唱。</td><td>约德尔/真假声/头声胸声快速交替、口技/Beatbox、花腔、角色音模仿、哭腔/笑腔颤音、强烈颤音与快速咬字都可能造成两个 MFCC 簇而无长气口，从而误报；有换气/清音间隙（&gt;50 ms）的切换本模块不视为“无气口”；同一人前后音色本就多变或音高相差很大时，MFCC 差异不一定是两个人；Demucs 分离、压缩、混响与麦克风染色也会改变 MFCC。</td></tr>
     </tbody></table>
     <p class="extra-note">评分与档位：两项均未检出 → 38/100「未见双声重叠或极速换声」。同时双声重叠：dual_score = 56 + 38×ev，其中 ev = clip(0.50×min(1, 累计秒/1.0) + 0.20×min(1, 最长段/0.8) + 0.15×min(1, (段数−1)/2) + 0.15×min(1, 最大残差谐波占比/0.35), 0..1)；<b>累计双声 &lt;0.85 s 的短碎片只给弱疑点、分数封顶 63</b>，防和声垫音/混响/分离伪影误判强。极速换声：switch_score = 56 + 38×ev_sw（持续、切换次数、2.2 s 峰值、簇距等合成）；<b>仅检出极速换声时综合分向 50 收缩并封顶 63，不单独判强</b>。两项都检出 → 综合 = 0.60×dual_score + 0.40×switch_score。档位：≥64 且存在双声重叠 →「疑似多声源（双声重叠/极速换声·弱旁证）」；≥58 →「多声源迹象（弱疑点）」；≤42 →「未见双声重叠或极速换声」；其余常见。所有事件给出起止时间、时域切片范围与详细读数（主/次基频、音程、残差谐波占比；切换次数、单段中位 ms、簇距 d、内部最长非浊音间隙），可在证据切片区点击回放核对。画面只提供“是否持续检出主要人脸”的弱参考（无法判断现场人数，不能排除画外和声/双人合唱）。本模块不进入概率融合；阈值是小样本工程设定，仅用合成信号与历史样本做过初步校准，还需要真实双人合唱、约德尔、口技与更多 AI 双声样本系统评估。</p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 口音—语气拟态一致性：高级 AI 能模仿口音与语气，但表层腔调有没有底层咬字与发声力度支撑（音频，0–100 脱耦倾向，v1.25 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「高级的 AI 假唱还可以模仿口音和语气」：<b>不把“有口音、有语气、有情绪起伏”当作真人证据</b>。真实的口音与语气不是单独叠在声音上的音高/音量滤镜，而是由咬字习惯、元音空间、辅音力度、共鸣位置、呼吸与发声音色一起耦合出来的；本模块用纯 numpy/scipy/librosa 在 16 kHz 单声道音频上测两项互相独立的声学耦合。<b>① 韵律—构音耦合（60%）</b>：把平滑音高跨度、响度跨度、谱质心明亮度跨度合成“表层韵律 P”，对照共振峰移动速度/快速过渡比例/起音密度构成的“咬字构音 A”，若 P 很高而 A 很扁（脱耦窗）持续成片，像腔调/语气叠在平滑人声上；<b>② 响度—发声力度耦合（40%）</b>：响度大起伏窗内如果谱质心/亮度或与响度的相关不随动，像后级增益/音量包络在“演语气”。<b>边界：本模块不识别口音、方言、情绪、歌词或语言，也不判断“像不像某地人”；只分析前 60 秒；阈值来自历史真人样本与合成场景的保守工程校准，尚无确认 AI 模仿口音/语气阳性样本；只作旁证，不改写 AV 五分量、声画置信度、综合 AI 概率与同曲判定。训练有素的歌手可以保持统一音色，气声/长音/说唱/耳语、强压缩/EQ/混响、Demucs 分离与低码率都会影响读数；高级 AI 也可能把口音、语气、咬字一起模仿好而不触发脱耦。</b></p>
+    <table class="tech-table"><thead><tr><th>分项（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 拟态脱耦</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 韵律—构音耦合（60%）</b></td><td>16 kHz 单声道，50 ms 步长 / 0.50 s 窗（步进 0.25 s），只统计有效浊音窗（窗内浊音 ≥50%、活跃 ≥60%、有效浊音帧 ≥15），时长 3–60 s，最少 4 个有效窗、2.0 s 浊音。先对 F0 做 150 ms 盒式平滑压制 4–8 Hz 颤音；窗内 P10–P90 算：音高跨度 <span class="mono">f0_span_st</span>、响度跨度 <span class="mono">db_span_db</span>、明亮度（<span class="mono">log2(谱质心 Hz)</span> 中位）跨度 <span class="mono">bright_span_oct</span>；表层韵律 <span class="mono">P = 0.40×c01((f0_span_st−1.2)/4.0) + 0.35×c01((db_span_db−2.5)/8.0) + 0.25×c01((bright_span_oct−0.20)/0.90)</span>。底层构音 <span class="mono">A = 0.50×c01((spd_med−12)/55) + 0.30×c01((fast_ratio−0.10)/0.65) + 0.20×c01((onset_rate−0.6)/4.0)</span>（有有效共振峰对 ≥6 时）；spd = 相邻有效 voiced 帧 <span class="mono">sqrt(ΔF1²+ΔF2²)</span> 截断 0–300 Hz，fast_ratio = spd&gt;25 Hz 比例，onset 为 5 帧平滑起始峰（prominence ≥ max(0.05, 0.35×std)、distance=10）；无共振峰对时回退 <span class="mono">A = 0.30×onset + 0.20×c01(std(hf_ratio)/0.08)</span>。脱耦窗 = <span class="mono">(P ≥ 0.70) 且 (A ≤ 0.35)</span>，且至少 P90 ≥0.55 才给分；累计脱耦秒数 <span class="mono">dec_s</span> 与占有效窗比例 <span class="mono">dec_ratio</span>：≥0.8 s 且占 ≥15% 起算弱疑点、≥2.0 s 且占 ≥25% 才可能强疑点（比例 ≥40% 再加分）。</td><td>真人带口音或投入情绪时，会更用力咬字：共振峰在元音间滑动、塞音/擦音起音密集出现，辅音与元音交替会让构音 A 跟上语调。若一段演唱音高、响度、明亮度都起伏很大（听感“腔调很足、很投入”），但共振峰几乎不怎么移动、快速过渡和辅音起音也很少（A 扁平），更像在平滑人声上后加了语气/腔调，或 AI 只学了腔调外皮没学到构音动作。反向反证：A 中位 ≥0.65 且脱耦占比 ≤5%，或脱耦窗相对其余窗 A 明显提升（ΔA ≥0.10/−8 分或 ≥0.06/−4 分且脱耦占比 ≤10%），说明咬字在跟腔调配合，会回调分数。</td><td>说唱、念白、长音慢歌、气声、耳语、哼鸣与持续元音本就构音动作少；强压缩、EQ、混响、Demucs 分离、降噪、低码率与伴奏串入会改变共振峰/谱质心；少辅音的字句（全是 a/o 元音）会低估 A；训练有素的歌手能保持统一音色和位置，也可能低 A；高级 AI 把咬字、辅音和腔调一起生成时可以表现正常。本模块不认识口音种类，P/A 只是代理，不是发音学测量。</td></tr>
+      <tr><td><b>② 响度—发声力度耦合（40%）</b></td><td>在同一批有效窗上找高动态窗（<span class="mono">db_span_db ≥ 5.0</span>，总数 ≥3）。对每个高动态窗看明亮度跨度 <span class="mono">bright_span_oct</span> 及窗间响度跨度与明亮度跨度的相关 <span class="mono">ρ</span>：脱耦窗 = <span class="mono">(bright_span_oct &lt; 0.12) 或 (bright_span_oct &lt; 0.25 且 |ρ| &lt; 0.30)</span>；累计脱耦秒数 <span class="mono">eff_s</span> 与占比 <span class="mono">eff_ratio</span>：≥0.7 s 且占 ≥18% 起算弱疑点、≥2.0 s 且占 ≥30% 才可能强疑点（比例 ≥45% 再加分）。反证：高动态窗中位 |ρ| ≥0.40 且中位明亮度跨度 ≥0.50 oct 减 10 分；≥0.25 且 ≥0.50 减 6 分。</td><td>真人在歌声里加大发声力度（更响、更冲）时，声门下压与喉部收紧通常会让音色更亮、更实、高频泛音/明亮度增加；如果音量包络大起大落（听感“语气很激动/很会演”），但每个高动态窗里的明亮度跨度都几乎不动、响度与音色也不联动，像只是把音量推子/增益包络拉大，而不是喉咙与共鸣腔真的在为语气发力。</td><td>轻声/气声/头声、刻意保持同一音色的高级演唱、平衡混音与强压缩会稳定音色；响度本身受伴奏、自动增益与分离伪影影响；高动态窗不足 3 个时该分量自动剔除，只剩①时权重归一为 1 并乘 0.85 单模态收缩。亮度和响度的关系不是唯一发声指标，单个分量不能定性。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分与档位：两个分量各自从 50 起：脱耦时长加 24/16/9/3 分（弱/中/强/极强档），脱耦占比加 12/8/4 分，附加条件加 4/2 分，反证按上表扣分，clamp 5–95；双分量 <span class="mono">raw = 0.60×S1 + 0.40×S2</span>；仅单层可用时用可用分量并 <span class="mono">×0.85</span>；<span class="mono">conf = clip(0.66 + 0.18×min(1, 有效窗数/24) + (0.10 if 共振峰可用比例 ≥0.50), 0.66, 0.92)</span>；<span class="mono">score = 50 + (raw − 50)×conf</span>。<b>强疑点</b>需 raw ≥64 且（脱耦秒数 ≥2.0 或响度脱耦 ≥2.0 s）；<b>弱疑点</b>需 raw ≥56 且（≥0.8 s 或 ≥0.7 s）；未过弱门槛分数封顶 55，未过强门槛封顶 63.5；score ≤42.5 且有反证 →「未发现拟态脱耦（自然模式）」，否则「常见范围」。所有脱耦窗合并为最多 12 条事件（按持续时长降序），每条带起止时间、时域范围与读数说明，并自动进入顶部证据链、悬浮窗旁注与可回放切片。</p>
+    <p class="extra-note"><b>工程校准（不是准确率声明）：</b>历史缓存去重 21 段唯一人声（含真人演唱与既有 AI 样本）全部为 natural/normal（score 41.9–46.3，脱耦 0–0.25 s，无 strong/weak）；合成场景：固定 F1/F2、无辅音、F0 ±5.5 半音 / 响度 ±8.5 dB 的表层韵律滤镜（14 s）→ suspicious 73.2；仅响度包络演语气（F0=220 固定、响度 ±6.5 dB，12 s）→ strong 81.3（单层、置信度 0.782）；时变 F1/F2 + 60 个辅音噪声簇 + 音高/响度起伏的自然有咬字对照 → normal 45.6；稳态长音（8 s）与 1.5 s 短音频 → 不适用。阈值与权重仍属小样本工程校准，<b>尚无确认真实 AI 模仿口音/语气阳性样本做验证</b>，欢迎社区贡献带标签的方言口音/戏腔/情绪语气 AI 样本与真人反例；该模块不改写综合 AI 概率，检出高分必须回放切片排除演唱风格、修音混音与滤镜影响。</p>
   </section>
 
   <section class="panel tech-block reveal" style="margin-top:16px">

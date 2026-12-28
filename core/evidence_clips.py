@@ -197,6 +197,7 @@ _SCOPE_LABELS = {
     "consonant_posture": "辅音口型—声学失配",
     "breath_capacity": "气口—长句长音生理一致性",
     "speech_song": "唱—说声学差异",
+    "accent_tone": "口音—语气拟态一致性",
 }
 
 
@@ -207,7 +208,7 @@ def _iter_evidence_lists(result: dict[str, Any]):
         for key in ("for_ai", "for_real"):
             if isinstance(ex.get(key), list):
                 yield "综合解释", key, ex[key]
-    for key in ("physiology", "articulation", "environment", "prosody", "multivoice", "speech_song"):
+    for key in ("physiology", "articulation", "environment", "prosody", "multivoice", "speech_song", "accent_tone"):
         blk = result.get(key)
         if isinstance(blk, dict):
             blk_ex = blk.get("explanations")

@@ -603,6 +603,18 @@ def build_explanations(
             add(for_real, f"唱—说声学差异：{item.get('title', '')}", item.get("detail", ""),
                 0.38 * float(item.get("strength", 0.3)),
                 time_ranges=item.get("time_ranges"), source_key="speech_song")
+    # —— 口音—语气拟态一致性（表层韵律 vs 底层构音/发声；仅旁证，不改分） ——
+    at = result.get("accent_tone")
+    if at and at.get("applicable"):
+        at_exp = at.get("explanations") or {}
+        for item in (at_exp.get("for_ai") or [])[:2]:
+            add(for_ai, f"口音—语气拟态：{item.get('title', '')}", item.get("detail", ""),
+                0.54 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="accent_tone")
+        for item in (at_exp.get("for_real") or [])[:1]:
+            add(for_real, f"口音—语气拟态：{item.get('title', '')}", item.get("detail", ""),
+                0.38 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="accent_tone")
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -786,6 +798,16 @@ def build_explanations(
             "唱歌与讲话本来就会在明亮度、共鸣和响度上明显不同，因此只有在混响/底噪断层可测且至少两类线索同时偏高时才给弱/强疑点。"
             "说唱、念白、戏腔、美声、清唱、耳语、多人对话、短于约 1.4 秒的说话段、舞台混响/效果器、压缩/自动增益、换麦或远近、"
             "伴奏闪避与 Demucs 分离都会影响结果；自动分段不是语音识别或歌词识别，该维度只作旁证，不改综合 AI 概率。"
+        )
+    _at_lim = result.get("accent_tone") or {}
+    if _at_lim.get("applicable"):
+        limitations.append(
+            "口音—语气拟态一致性旁证（v1.25）不识别口音、方言、情绪或歌词，只把 0.5 s 窗内的平滑音高/响度/谱质心明亮度跨度合成为表层韵律 P，"
+            "对照 LPC 共振峰移动速度、快速过渡比例与起音密度构成的构音细节 A，并检查高动态窗的响度—明亮度联动。"
+            "高级歌声克隆模型可以把口音、语气与构音一起模仿好；气声唱法、长音为主的慢歌、说唱/念白、刻意统一音色、强压缩/限制器、EQ、"
+            "响度自动化、Demucs 分离、降噪/去齿音、混响、低码率与 16 kHz 分析带宽都会造成假脱耦或漏检；"
+            "共振峰由 LPC 估计、起音峰只是频谱通量代理，不是构音器官或情绪测量。该维度只作可解释旁证，不改写 AV 五分量、声画置信度、"
+            "综合 AI 概率、同曲五维评分与任何判决阈值；未检出脱耦不能证明真人。"
         )
     _mv_lim = result.get("multivoice") or {}
     if _mv_lim.get("applicable"):

@@ -964,6 +964,28 @@ def _process_after_routing(
         emit({"type": "progress", "stage": "pitch", "pct": 95,
               "label": f"唱—说声学差异：{speech_song.get('label')}（指数 {speech_song.get('score')}/100）"})
 
+    # ---------- 4b-5) 口音—语气拟态一致性（表层韵律 vs 底层构音/发声，不改概率） ----------
+    emit({"type": "progress", "stage": "pitch", "pct": 95,
+          "label": "口音—语气拟态一致性：表层腔调韵律 vs 咬字构音与发声音色联动"})
+    try:
+        from .accent_tone import analyze_accent_tone, accent_tone_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("accent_tone import failed")
+        analyze_accent_tone = None
+        accent_tone_unavailable = None
+        model_errors.append(f"口音—语气拟态模块加载失败: {type(e).__name__}: {e}")
+    accent_tone = None
+    if analyze_accent_tone is not None:
+        try:
+            accent_tone = analyze_accent_tone(pitch_audio, SR, content_type=content_type, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("accent_tone analysis failed")
+            accent_tone = accent_tone_unavailable(f"口音—语气拟态分析异常：{type(e).__name__}: {e}", content_type=content_type, source=pitch_source)
+            model_errors.append(f"口音—语气拟态: {type(e).__name__}: {e}")
+    if accent_tone and accent_tone.get("applicable"):
+        emit({"type": "progress", "stage": "pitch", "pct": 95,
+              "label": f"口音—语气拟态：{accent_tone.get('label')}（指数 {accent_tone.get('score')}/100）"})
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -1040,6 +1062,7 @@ def _process_after_routing(
         "prosody": prosody,
         "multivoice": multivoice,
         "speech_song": speech_song,
+        "accent_tone": accent_tone,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1151,13 +1174,18 @@ def finalize_quick_from_array(
         mic_ss = _ss_fn(audio16k, SR, content_type=content_type, source="mic")
     except Exception:  # noqa: BLE001
         mic_ss = None
+    try:
+        from .accent_tone import analyze_accent_tone as _at_fn
+        mic_at = _at_fn(audio16k, SR, content_type=content_type, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_at = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
         "audio": {"duration": round(duration, 3), "peaks": _peaks(audio16k), "info": info_clean, "trimmed": False, "original_duration": duration, "spectrogram_basis": "original_mix"},
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
-        "prosody": mic_pros, "multivoice": mic_mv, "speech_song": mic_ss,
+        "prosody": mic_pros, "multivoice": mic_mv, "speech_song": mic_ss, "accent_tone": mic_at,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},
