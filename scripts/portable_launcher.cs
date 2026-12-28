@@ -91,6 +91,42 @@ namespace VoiceTracePortable
             FormClosing += OnFormClosing;
         }
 
+        private string ReadDisplayVersion()
+        {
+            // 优先读取安装目录的 VERSION / portable.json / core/config.py，自动更新覆盖源码后无需重编译 exe 也能显示新版本号
+            try
+            {
+                string vf = Path.Combine(_baseDir, "VERSION");
+                if (File.Exists(vf))
+                {
+                    string v = File.ReadAllText(vf).Trim().TrimStart('v', 'V');
+                    if (v.Length > 0 && v.Length <= 24) return v;
+                }
+            }
+            catch { }
+            try
+            {
+                string pf = Path.Combine(_baseDir, "portable.json");
+                if (File.Exists(pf))
+                {
+                    Match m = Regex.Match(File.ReadAllText(pf), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success && m.Groups[1].Value.Length > 0) return m.Groups[1].Value.TrimStart('v', 'V');
+                }
+            }
+            catch { }
+            try
+            {
+                string cf = Path.Combine(_baseDir, Path.Combine("core", "config.py"));
+                if (File.Exists(cf))
+                {
+                    Match m = Regex.Match(File.ReadAllText(cf), "APP_VERSION\\s*=\\s*\"([^\"]+)\"");
+                    if (m.Success && m.Groups[1].Value.Length > 0) return m.Groups[1].Value;
+                }
+            }
+            catch { }
+            return "{{APP_VERSION}}";
+        }
+
         private void BuildUi()
         {
             Text = "声鉴 VoiceTrace";
@@ -112,7 +148,7 @@ namespace VoiceTracePortable
             _lblTitle.Bounds = new Rectangle(30, 20, 520, 42);
 
             _lblSub = new Label();
-            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  VoiceTrace v{{APP_VERSION}}";
+            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  VoiceTrace v" + ReadDisplayVersion();
             _lblSub.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             _lblSub.ForeColor = Color.FromArgb(45, 212, 191);
             _lblSub.Bounds = new Rectangle(32, 64, 520, 22);
@@ -658,11 +694,8 @@ namespace VoiceTracePortable
             {
                 if (!_server.HasExited) StopOwnedServer();
             }
-            else
-            {
-                // 便携版窗口检测到的已有声鉴服务（如开发服务或上次残留进程）：关闭窗口时一并停止
-                StopExistingEngine();
-            }
+            // 自动更新后引擎可能已由重启助手接管（不再是 _server 子进程）；关闭启动器时也一并停止本机声鉴服务
+            StopExistingEngine();
         }
     }
 }

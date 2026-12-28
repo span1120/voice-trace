@@ -103,7 +103,7 @@ def _fake_child_result(job_id: str, filename: str) -> dict:
             }],
         },
         "timeline": [{"start": 0.0, "end": 4.04, "p_ai": 82.0 if is_ai else 18.0}],
-        "engine": {"gpu": "unit-test", "version": "1.33.0"},
+        "engine": {"gpu": "unit-test", "version": "1.34.0"},
     }
 
 

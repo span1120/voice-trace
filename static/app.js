@@ -27,6 +27,7 @@ const state = {
   same: { fileA: null, fileB: null, conditions: {}, job: null, pollTimer: null, result: null, resultId: null },
   computeModeDraft: null,
   seg: { timer: null, polling: false },
+  update: { status: null, timer: null, applying: false, waiting: false, dismissedVersion: '', targetVersion: '', overlayError: false, checking: false, checkedOnce: false },
 };
 
 /* ==========================================================================
@@ -199,6 +200,11 @@ async function refreshHealth() {
     const r = await fetch('/api/health', { cache: 'no-store' });
     const h = await r.json();
     state.health = h;
+    const updChip = $('#updateChip');
+    if (updChip && !isPublicMode()) {
+      const st = state.update && state.update.status;
+      if (st && st.current_version && st.current_version !== h.version) fetchUpdateStatus().catch(() => {});
+    }
     const pill = $('#enginePill'), text = $('#engineText');
     if (h.compute_mode === 'remote') {
       const rem = (h.compute && h.compute.remote) || {};
@@ -433,7 +439,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.33.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.34.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -530,7 +536,12 @@ function dropzoneIdleHtml() {
 }
 function dropzoneFileHtml(f) {
   const isVideo = /\.(mp4|mkv|mov|webm|avi|m4v|ts|flv|3gp|wmv|mpe?g)$/i.test(f.name) || /^video\//.test(f.type);
+  const recMeta = f._vtRecordInfo
+    ? `<div class="drop-rec-badge">${icon('mic', 13)} 现场录音已载入${esc(f._vtRecordInfo)}</div>
+       ${f._vtPreviewUrl ? `<audio class="drop-audio-preview" controls preload="metadata" src="${esc(f._vtPreviewUrl)}"></audio>` : ''}`
+    : '';
   return `
+    ${recMeta}
     <div class="file-chip">
       <div class="file-icon">${icon(isVideo ? 'layers' : 'file', 22)}</div>
       <div class="file-meta"><b>${esc(f.name)}</b><span>${fmtBytes(f.size)} · ${isVideo ? '视频文件（将提取音轨）' : '音频文件'} · 本地处理</span></div>
@@ -551,13 +562,13 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.31</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.34.0')}</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
-      <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s</span></div>
+      <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s · 录音鉴定</span></div>
       <div class="stat"><b>100<small>%</small></b><span>${isPublicMode() ? '云端 GPU 推理 · 报告到期自动删除' : isRemoteCompute() ? '远程算力 API · 由你配置的节点计算' : '本机推理 · 音频与画面不上传云端'}</span></div>
     </div>
   </section>
@@ -581,6 +592,7 @@ function renderHome() {
       </div>
       <div class="start-row">
         <button class="btn btn-primary btn-lg" id="startBtn" type="button" ${state.file ? '' : 'disabled'}>${icon('bolt', 18)} 开始取证分析</button>
+        <button class="btn btn-ghost btn-lg" id="recBtnInline" type="button" title="选择麦克风或虚拟通道录制，结束后自动载入检测台">${icon('mic', 18)} 录音鉴定</button>
         <button class="btn btn-ghost btn-lg" id="micBtnInline" type="button" title="打开实时麦克风检测">${icon('mic', 18)} 实时麦克风</button>
       </div>
       <div class="privacy-note">${icon('shield', 15)} ${isPublicMode()
@@ -597,6 +609,7 @@ function renderHome() {
         <div class="m-title">对着麦克风说话，2 秒出一次分</div>
         <p>4 秒滑动窗口 + 双旗舰模型并行推理。适合现场连麦、直播、通话外放或面试录音的即时筛查，停止后自动生成完整报告。</p>
         <button class="btn btn-mic btn-lg" id="micBtn" type="button">${icon('mic', 17)} 开始实时检测</button>
+        <button class="btn btn-ghost btn-lg rec-side-btn" id="recBtnSide" type="button">${icon('mic', 17)} 录音鉴定（可选虚拟声卡 / 跳线）</button>
       </div>
       <div class="panel side-card">
         <div class="side-card-head"><h3>${icon('headphone', 17)} 试听样例</h3><span class="chip cyan">可一键检测</span></div>
@@ -646,7 +659,7 @@ function renderHome() {
 function bindHome() {
   const dz = $('#dropzone'), input = $('#fileInput'), startBtn = $('#startBtn');
   const pick = () => input.click();
-  dz.addEventListener('click', (e) => { if (e.target.closest('#fileRemove')) return; if (e.target.closest('#changeFile')) { pick(); return; } if (!state.file) pick(); else pick(); });
+  dz.addEventListener('click', (e) => { if (e.target.closest('#fileRemove')) return; if (e.target.closest('audio')) return; if (e.target.closest('#changeFile')) { pick(); return; } if (!state.file) pick(); else pick(); });
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
   input.addEventListener('change', () => { if (input.files && input.files[0]) selectFile(input.files[0]); input.value = ''; });
   ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add('dragover'); }));
@@ -664,6 +677,8 @@ function bindHome() {
   startBtn.addEventListener('click', () => startFileAnalysis(state.file, state.mode));
   $('#micBtn').addEventListener('click', openMic);
   $('#micBtnInline').addEventListener('click', openMic);
+  $('#recBtnInline').addEventListener('click', openRecorder);
+  $('#recBtnSide').addEventListener('click', openRecorder);
   $$('#demoList [data-play]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleDemo(b.dataset.play); }));
   $$('#demoList [data-run]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); runDemo(b.dataset.run); }));
   bindPendingInteraction();
@@ -5829,6 +5844,263 @@ function bindMicModal() {
 }
 
 /* ==========================================================================
+   录音后鉴定（v1.34）：选择任意麦克风 / 虚拟声卡 / 跳线通道
+   开始录制 → 结束录制 → 生成 WAV → 自动载入首页检测台 → 用户选类型 → 开始取证
+   ========================================================================== */
+let recState = null;
+const REC_MAX_SECONDS = 15 * 60;
+const REC_DEVICE_STORE = 'vt_rec_device_v1';
+
+function recIsVirtualDeviceLabel(label = '') {
+  return /(stereo\s*mix|立体声混音|what\s*u\s*hear|loopback|virtual|cable|voicemeeter|voice\s*meeter|obs|blackhole|soundflower|跳线|虚拟|内录|混音)/i.test(label);
+}
+function recSetStatus(text, isErr = false) {
+  const el = $('#recStatus'); if (!el) return;
+  el.textContent = text; el.className = 'mic-status' + (isErr ? ' err' : '');
+}
+function openRecorder() {
+  stopDemoAudio();
+  if ($('#micModal') && !$('#micModal').classList.contains('hidden')) {
+    closeMicSession(); $('#micModal').classList.add('hidden');
+  }
+  const modal = $('#recModal'); if (!modal) return;
+  modal.classList.remove('hidden');
+  resetRecorderUI();
+  refreshRecDevices(false);
+}
+function closeRecorderSession() {
+  const r = recState; if (!r) return;
+  r.active = false;
+  if (r.timer) { clearInterval(r.timer); r.timer = null; }
+  if (r.maxTimer) { clearTimeout(r.maxTimer); r.maxTimer = null; }
+  if (r.proc) { try { r.proc.disconnect(); } catch (e) {} r.proc.onaudioprocess = null; }
+  if (r.src) { try { r.src.disconnect(); } catch (e) {} }
+  if (r.mute) { try { r.mute.disconnect(); } catch (e) {} }
+  if (r.ctx) { try { r.ctx.close(); } catch (e) {} }
+  if (r.stream) { try { r.stream.getTracks().forEach((t) => t.stop()); } catch (e) {} }
+  recState = null;
+}
+function resetRecorderUI() {
+  closeRecorderSession();
+  recState = { stream: null, ctx: null, src: null, proc: null, mute: null, chunks: [], total: 0, sampleRate: 48000, startedAt: 0, timer: null, maxTimer: null, active: false, finalizing: false, deviceLabel: '' };
+  const timer = $('#recTimer'); if (timer) timer.textContent = '00:00';
+  const bar = $('#recLevelBar'); if (bar) bar.style.transform = 'scaleX(0.02)';
+  const label = $('#recStateLabel'); if (label) label.textContent = '准备就绪';
+  const start = $('#recStartBtn'), stop = $('#recStopBtn');
+  if (start) { start.classList.remove('hidden'); start.disabled = false; }
+  if (stop) { stop.classList.add('hidden'); stop.disabled = false; stop.textContent = '结束录制并载入检测台'; }
+  const modal = $('#recModal'); if (modal) modal.classList.remove('is-recording');
+  recSetStatus('点击「开始录制音频」后请播放/演唱内容。录制结束后会自动生成 WAV 文件并载入首页检测台，不会自动开始分析。');
+}
+function recUpdateTimer() {
+  const r = recState; if (!r || !r.active) return;
+  const s = Math.floor((Date.now() - r.startedAt) / 1000);
+  const el = $('#recTimer'); if (el) el.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  if (s >= REC_MAX_SECONDS) { stopRecorder(true); }
+}
+async function refreshRecDevices(showToast = false) {
+  const sel = $('#recDevice'), hint = $('#recDeviceHint');
+  if (!sel) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    sel.innerHTML = '<option value="default">系统默认输入设备</option>';
+    if (hint) hint.textContent = '当前浏览器不支持枚举音频输入设备，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。';
+    return;
+  }
+  let devices = [];
+  try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) {}
+  const seen = new Set();
+  const inputs = [];
+  devices.forEach((d) => {
+    const key = d.deviceId || d.label || `in-${inputs.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    inputs.push(d);
+  });
+  const prev = sel.value || localStorage.getItem(REC_DEVICE_STORE) || 'default';
+  const opts = ['<option value="default">系统默认输入设备（跟随 Windows 默认麦克风）</option>'];
+  let unnamed = 0, virtualNames = [];
+  inputs.forEach((d, i) => {
+    if (d.deviceId === 'default' || d.deviceId === 'communications') return;
+    const rawLabel = (d.label || '').trim();
+    if (!rawLabel) unnamed++;
+    const label = rawLabel || `输入设备 ${i + 1}（授权后可显示名称）`;
+    const isVirt = recIsVirtualDeviceLabel(rawLabel);
+    if (isVirt) virtualNames.push(label);
+    opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}${isVirt ? '  · 虚拟通道/跳线' : ''}${!rawLabel ? ' · 未授权' : ''}</option>`);
+  });
+  sel.innerHTML = opts.join('');
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  else { sel.value = 'default'; }
+  if (hint) {
+    if (!inputs.length) hint.textContent = '没有检测到可用输入设备。请先在系统「声音设置 → 更多声音设置 → 录制」中启用麦克风/立体声混音，或安装虚拟声卡（VB-CABLE / VoiceMeeter / OBS Virtual Camera 等）后点「刷新设备」。';
+    else if (unnamed > 0) hint.textContent = '设备名称暂未显示：首次使用时请点「开始录制音频」并在浏览器弹窗中允许麦克风权限；授权后设备名称会自动显示，可关闭后重新打开本窗口选择。';
+    else if (virtualNames.length) hint.textContent = `已发现虚拟通道/跳线：${virtualNames.slice(0, 3).join('、')}${virtualNames.length > 3 ? ' 等' : ''}。录制电脑内部播放或 AI 翻唱软件声音时，请选择对应虚拟输入设备，并保持「保真原声模式」开启。`;
+    else hint.textContent = `已读取 ${inputs.length} 个输入设备。如需录制电脑内部播放、直播或虚拟声卡跳线，请先在 Windows「声音设置 → 更多声音设置 → 录制」启用「立体声混音」或虚拟声卡，再点「刷新设备」。`;
+  }
+  if (showToast) toast('已刷新音频输入设备', 'ok');
+}
+async function startRecorder() {
+  const r = recState; if (!r || r.active || r.finalizing) return;
+  const startBtn = $('#recStartBtn'), sel = $('#recDevice');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    recSetStatus('当前浏览器不支持录音采集，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。', true); return;
+  }
+  startBtn.disabled = true;
+  recSetStatus('正在请求音频输入设备权限并打开通道…');
+  const deviceId = sel ? sel.value : 'default';
+  const raw = $('#recRawMode') ? $('#recRawMode').checked : true;
+  const baseAudio = { channelCount: 1, echoCancellation: !raw, noiseSuppression: !raw, autoGainControl: !raw };
+  const tryGet = async (withExact) => {
+    const audio = Object.assign({}, baseAudio);
+    if (deviceId && deviceId !== 'default') audio.deviceId = withExact ? { exact: deviceId } : { ideal: deviceId };
+    return navigator.mediaDevices.getUserMedia({ audio, video: false });
+  };
+  let stream;
+  try {
+    try { stream = await tryGet(true); }
+    catch (e1) {
+      if (deviceId && deviceId !== 'default' && (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError')) {
+        stream = await tryGet(false);
+      } else if (e1.name === 'TypeError' || e1.name === 'OverconstrainedError') {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: deviceId && deviceId !== 'default' ? { ideal: deviceId } : undefined, channelCount: 1 }, video: false });
+      } else { throw e1; }
+    }
+  } catch (e) {
+    startBtn.disabled = false;
+    const msg = e.name === 'NotAllowedError' ? '录音权限被拒绝。请点击浏览器地址栏左侧的权限图标，允许麦克风后重试。'
+      : e.name === 'NotFoundError' ? '找不到所选音频输入设备，可能已被拔出或禁用。请点「刷新设备」重选。'
+      : e.name === 'NotReadableError' || e.name === 'AbortError' ? '无法读取该音频设备：可能被其他程序独占或设备未启用。请关闭占用程序，或换一个输入设备/虚拟通道后重试。'
+      : `无法打开音频输入设备：${e.message || e}`;
+    recSetStatus(msg, true); return;
+  }
+  // 授权后重新枚举一次，让设备名称与真实选择同步显示
+  try {
+    const trackLabel = (stream.getAudioTracks()[0] && stream.getAudioTracks()[0].label) || '';
+    r.deviceLabel = trackLabel || (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/\s*·.*$/, '') : '音频输入设备');
+    if (sel && sel.value === 'default' && trackLabel) {
+      // 仅刷新下拉提示，不改变本次 audio track
+    }
+    refreshRecDevices(false).catch(() => {});
+  } catch (e) {}
+  let ctx;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    try { ctx = new Ctx({ sampleRate: 48000 }); } catch (e) { ctx = new Ctx(); }
+    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+    r.stream = stream; r.ctx = ctx; r.sampleRate = ctx.sampleRate || 48000;
+    r.src = ctx.createMediaStreamSource(stream);
+    r.proc = ctx.createScriptProcessor(4096, 1, 1);
+    r.mute = ctx.createGain(); r.mute.gain.value = 0;
+    r.chunks = []; r.total = 0;
+    r.proc.onaudioprocess = (ev) => {
+      const rr = recState; if (!rr || !rr.active) return;
+      const inp = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(inp.length); copy.set(inp);
+      rr.chunks.push(copy); rr.total += copy.length;
+      // 计算 RMS 电平（抽样提速）
+      let sum = 0; const step = Math.max(1, Math.floor(copy.length / 512));
+      for (let i = 0; i < copy.length; i += step) { const v = copy[i]; sum += v * v; }
+      const rms = Math.sqrt(sum / Math.ceil(copy.length / step));
+      const level = clamp(Math.pow(rms * 7.5, 0.72), 0.02, 1);
+      const bar = $('#recLevelBar'); if (bar) bar.style.transform = `scaleX(${level.toFixed(3)})`;
+    };
+    r.src.connect(r.proc); r.proc.connect(r.mute); r.mute.connect(ctx.destination);
+  } catch (e) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (er) {}
+    if (ctx) { try { ctx.close(); } catch (er) {} }
+    closeRecorderSession(); startBtn.disabled = false;
+    recSetStatus(`音频采集初始化失败：${e.message || e}。请换一个输入设备或用 Edge / Chrome 重试。`, true); return;
+  }
+  r.active = true; r.startedAt = Date.now();
+  startBtn.classList.add('hidden');
+  const stop = $('#recStopBtn'); if (stop) { stop.classList.remove('hidden'); stop.disabled = false; stop.textContent = '结束录制并载入检测台'; }
+  const label = $('#recStateLabel'); if (label) label.textContent = '● 正在录音';
+  $('#recModal').classList.add('is-recording');
+  recSetStatus(`正在通过「${r.deviceLabel}」录制。结束后点击「结束录制并载入检测台」，文件会自动载入首页，由你选择内容类型后再开始鉴定。`);
+  recUpdateTimer();
+  r.timer = setInterval(recUpdateTimer, 250);
+  r.maxTimer = setTimeout(() => { if (recState && recState.active) stopRecorder(true); }, (REC_MAX_SECONDS + 2) * 1000);
+}
+function encodeWav16(chunks, total, sampleRate) {
+  const buf = new ArrayBuffer(44 + total * 2);
+  const dv = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); dv.setUint32(4, 36 + total * 2, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  writeStr(36, 'data'); dv.setUint32(40, total * 2, true);
+  let off = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      let s = chunk[i]; s = s < -1 ? -1 : s > 1 ? 1 : s;
+      dv.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true); off += 2;
+    }
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+function stopRecorder(auto = false) {
+  const r = recState; if (!r || !r.active || r.finalizing) return;
+  r.active = false; r.finalizing = true;
+  if (r.timer) { clearInterval(r.timer); r.timer = null; }
+  if (r.maxTimer) { clearTimeout(r.maxTimer); r.maxTimer = null; }
+  if (r.proc) { try { r.proc.disconnect(); } catch (e) {} r.proc.onaudioprocess = null; }
+  if (r.src) { try { r.src.disconnect(); } catch (e) {} }
+  if (r.mute) { try { r.mute.disconnect(); } catch (e) {} }
+  if (r.stream) { try { r.stream.getTracks().forEach((t) => t.stop()); } catch (e) {} }
+  if (r.ctx) { try { r.ctx.close(); } catch (e) {} r.ctx = null; }
+  $('#recModal').classList.remove('is-recording');
+  const stop = $('#recStopBtn'); if (stop) { stop.disabled = true; stop.textContent = '正在生成 WAV 文件…'; }
+  const label = $('#recStateLabel'); if (label) label.textContent = '正在整理录音…';
+  const bar = $('#recLevelBar'); if (bar) bar.style.transform = 'scaleX(0.02)';
+  recSetStatus('录音结束，正在生成无损 WAV 并载入检测台…');
+  const duration = r.total / (r.sampleRate || 48000);
+  const chunks = r.chunks.slice(); const total = r.total; const sampleRate = r.sampleRate || 48000;
+  const deviceLabel = r.deviceLabel || '音频输入设备';
+  recState = null;
+  if (duration < 1.0) {
+    resetRecorderUI();
+    recSetStatus('录音时间太短（不足 1 秒），请重新录制至少 1–2 秒的内容。', true);
+    return;
+  }
+  let blob;
+  try { blob = encodeWav16(chunks, total, sampleRate); }
+  catch (e) { resetRecorderUI(); recSetStatus(`WAV 文件生成失败：${e.message || e}`, true); return; }
+  const now = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}_${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
+  const file = new File([blob], `声鉴录音_${stamp}.wav`, { type: 'audio/wav' });
+  const durText = duration >= 60 ? `${Math.floor(duration / 60)} 分 ${Math.round(duration % 60)} 秒` : `${duration.toFixed(1)} 秒`;
+  file._vtRecordInfo = ` · ${durText} · ${deviceLabel}${auto ? ' · 已到 15 分钟上限自动结束' : ''}`;
+  if (file._vtPreviewUrl) { try { URL.revokeObjectURL(file._vtPreviewUrl); } catch (e) {} }
+  const previewUrl = URL.createObjectURL(blob);
+  file._vtPreviewUrl = previewUrl;
+  $('#recModal').classList.add('hidden');
+  state.lastRecordedFile = file;
+  state.mode = 'auto';
+  selectFile(file);
+  if (parseHash().name !== 'home') { location.hash = '#/'; }
+  toast('录音已自动载入检测台，请选择内容类型后点击「开始取证分析」', 'ok');
+  setTimeout(() => {
+    const studio = document.querySelector('.studio-card');
+    if (studio) studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const opts = document.querySelector('.studio-options');
+    if (opts) { opts.classList.remove('rec-loaded-pulse'); void opts.offsetWidth; opts.classList.add('rec-loaded-pulse'); setTimeout(() => opts.classList.remove('rec-loaded-pulse'), 3600); }
+  }, 180);
+}
+function bindRecorderModal() {
+  const modal = $('#recModal'); if (!modal) return;
+  $('#recClose').addEventListener('click', () => { closeRecorderSession(); modal.classList.add('hidden'); resetRecorderUI(); });
+  modal.addEventListener('mousedown', (e) => { if (e.target === modal) { closeRecorderSession(); modal.classList.add('hidden'); resetRecorderUI(); } });
+  $('#recRefreshDevices').addEventListener('click', () => refreshRecDevices(true));
+  $('#recStartBtn').addEventListener('click', startRecorder);
+  $('#recStopBtn').addEventListener('click', () => stopRecorder(false));
+  $('#recDevice').addEventListener('change', (e) => { try { localStorage.setItem(REC_DEVICE_STORE, e.target.value); } catch (err) {} });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => { if (modal && !modal.classList.contains('hidden')) refreshRecDevices(false); });
+  }
+}
+
+/* ==========================================================================
    同曲鉴定（v1.15）
    ========================================================================== */
 const SAME_COND_META = [
@@ -6672,6 +6944,292 @@ function bindSameResult(r) {
 }
 
 /* ==========================================================================
+   检测更新与自动更新（v1.34）
+   ========================================================================== */
+function hideUpdateOverlay() {
+  const ov = $('#updateOverlay'); if (ov) ov.classList.add('hidden');
+}
+function setUpdateOverlayMsg(msg, pct) {
+  const m = $('#updOverlayMsg'), log = $('#updOverlayLog');
+  if (m && msg) m.textContent = msg;
+  if (log && typeof pct === 'number' && pct > 0) log.textContent = `进度 ${Math.round(pct)}% · 更新完成后会自动重启并刷新页面。`;
+}
+function showUpdateOverlay(msg, pct = 0, isErr = false) {
+  const ov = $('#updateOverlay'); if (!ov) return;
+  state.update.overlayError = !!isErr;
+  ov.classList.remove('hidden'); ov.classList.toggle('err', !!isErr);
+  const spinner = $('#updOverlaySpinner'); if (spinner) spinner.style.display = isErr ? 'none' : '';
+  const title = $('#updOverlayTitle'); if (title) title.textContent = isErr ? '更新未完成' : '正在更新声鉴 VoiceTrace';
+  const m = $('#updOverlayMsg'); if (m) m.textContent = msg || '正在准备更新…';
+  const log = $('#updOverlayLog'); if (log) log.textContent = isErr
+    ? (msg || '请稍后重试，或前往发行页手动下载新版本。')
+    : (pct > 0 ? `进度 ${Math.round(pct)}% · 更新完成后会自动重启并刷新页面。` : '请保持页面打开，更新完成后会自动重启并刷新页面。');
+  const close = $('#updOverlayClose'); if (close) close.classList.toggle('hidden', !isErr);
+}
+function showUpdateOverlayError(msg) {
+  state.update.applying = false; state.update.waiting = false;
+  showUpdateOverlay(msg || '更新失败，请稍后重试', 0, true);
+}
+function updateChipCurrentVersion() {
+  const st = state.update.status;
+  return (st && st.current_version) || (state.health && state.health.version) || '';
+}
+function renderUpdateUI() {
+  const chip = $('#updateChip'), banner = $('#updateBanner');
+  if (isPublicMode()) {
+    if (chip) chip.classList.add('hidden');
+    if (banner) banner.classList.add('hidden');
+    return;
+  }
+  const st = state.update.status;
+  if (!st) {
+    if (chip) { chip.classList.remove('hidden'); chip.textContent = state.health?.version ? `v${state.health.version}` : '检查更新'; }
+    return;
+  }
+  const cur = st.current_version || (state.health && state.health.version) || '';
+  const latest = st.latest_version || '';
+  const avail = !!st.available;
+  const prog = st.progress || {};
+  const install = st.install || {};
+  if (chip) {
+    chip.classList.remove('hidden');
+    const hasNew = avail && !!latest;
+    chip.classList.toggle('update-badge-btn', hasNew && !state.update.applying);
+    if (prog.active && prog.stage !== 'idle') chip.textContent = `更新中 ${Math.round(Number(prog.percent) || 0)}%`;
+    else if (hasNew) chip.textContent = `发现 v${latest}`;
+    else chip.textContent = cur ? `v${cur}` : '检查更新';
+    chip.title = `当前版本 v${cur || '?'}${hasNew ? ` · 最新版本 v${latest}` : ''} · 点击检查更新`;
+  }
+  if (banner) {
+    const showBanner = avail && latest && state.update.dismissedVersion !== latest && !state.update.applying && !(prog.active && prog.stage !== 'idle');
+    if (showBanner) {
+      const canApply = !!install.can_apply;
+      banner.innerHTML = `<span class="ub-dot"></span>
+        <div class="ub-text"><b>发现新版本 v${esc(latest)}</b> · 当前 v${esc(cur)}${canApply ? '。自动更新会保留模型与检测记录，完成后自动重启。' : '。' + esc(install.hint || '请手动更新。')}</div>
+        <div class="ub-actions">
+          <button class="btn btn-ghost" id="ubDismiss" type="button">稍后</button>
+          <button class="btn btn-primary" id="ubApply" type="button">${canApply ? '立即更新并重启' : '查看更新方法'}</button>
+        </div>`;
+      banner.classList.remove('hidden');
+      const dismiss = $('#ubDismiss'); if (dismiss) dismiss.addEventListener('click', () => { state.update.dismissedVersion = latest; banner.classList.add('hidden'); });
+      const apply = $('#ubApply'); if (apply) apply.addEventListener('click', () => startUpdateApply());
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+  const curEl = $('#updCur');
+  if (curEl) {
+    curEl.textContent = cur ? `v${cur}` : '—';
+    const latestEl = $('#updLatest');
+    if (latestEl) latestEl.textContent = latest ? `v${latest}` : (st.check_error ? '检查失败' : (state.update.checking ? '检查中…' : '尚未检查'));
+    const notesEl = $('#updNotes');
+    if (notesEl) {
+      if (st.check_error) notesEl.textContent = `检查更新失败：${st.check_error}\n\n可稍后重试；如当前网络无法访问 GitHub / Gitee，请检查代理或前往发行页手动下载。`;
+      else if (avail) notesEl.textContent = (st.result && st.result.notes) ? st.result.notes : `新版本 v${latest} 已发布，包含功能优化与问题修复。`;
+      else if (st.checked_at) notesEl.textContent = `当前已是最新版本 v${cur}。\n\n更新机制：自动检查 Gitee / GitHub 最新发行版 → 下载源码更新包 → 校验 SHA-256（有则强制）与版本号 → 白名单覆盖程序文件（保留 models / data / runtime / .venv）→ 自动重启。`;
+      else notesEl.textContent = '正在读取版本信息…';
+    }
+    const linkEl = $('#updReleaseLink');
+    if (linkEl) {
+      const url = (st.result && st.result.release_url) || 'https://gitee.com/span98/voice-trace/releases';
+      linkEl.href = url; linkEl.style.display = (st.checked_at || st.result) ? '' : 'none';
+    }
+    const applyBtn = $('#updApplyBtn');
+    if (applyBtn) {
+      if (state.update.applying) { applyBtn.disabled = true; applyBtn.textContent = '正在更新…'; }
+      else if (avail && install.can_apply) { applyBtn.disabled = false; applyBtn.textContent = '立即更新并自动重启'; }
+      else if (avail) { applyBtn.disabled = false; applyBtn.textContent = '打开发行页手动更新'; }
+      else { applyBtn.disabled = true; applyBtn.textContent = '已是最新版本'; }
+    }
+    const autoEl = $('#updAuto');
+    if (autoEl) {
+      autoEl.checked = !!(st.settings && st.settings.auto_update);
+      autoEl.disabled = !(st.settings && st.settings.can_toggle_auto);
+    }
+    const modeHint = $('#updModeHint');
+    if (modeHint) modeHint.textContent = `${install.label || '本地版'}${install.can_apply ? ' · 支持自动更新' : ' · 不自动覆盖'}`;
+    const checkBtn = $('#updCheckBtn');
+    if (checkBtn) { checkBtn.disabled = !!state.update.checking; checkBtn.textContent = state.update.checking ? '正在检查…' : '重新检查更新'; }
+  }
+}
+function applyUpdateStatus(st) {
+  state.update.status = st;
+  if (st && st.checked_at) state.update.checkedOnce = true;
+  renderUpdateUI();
+  const prog = (st && st.progress) || {};
+  const activeStages = ['preparing', 'downloading', 'extracting', 'installing', 'restarting'];
+  if (prog.stage && activeStages.includes(prog.stage) && (prog.active || prog.stage === 'restarting')) {
+    const target = prog.target_version || st.latest_version || '';
+    if (!state.update.waiting) {
+      state.update.applying = true; state.update.targetVersion = target;
+      showUpdateOverlay(prog.message || '正在更新…', prog.percent || 0, false);
+      waitForUpdateRestart(target);
+    } else {
+      setUpdateOverlayMsg(prog.message || '正在更新…', prog.percent || 0);
+    }
+  } else if (prog.stage === 'error' && prog.error && !state.update.applying && state.update.seenError !== prog.updated_at) {
+    state.update.seenError = prog.updated_at;
+    showUpdateOverlayError(prog.error);
+  }
+}
+async function fetchUpdateStatus() {
+  if (isPublicMode()) return null;
+  try {
+    const r = await fetch('/api/update/status', { cache: 'no-store' });
+    if (!r.ok) return null;
+    const st = await r.json();
+    applyUpdateStatus(st);
+    return st;
+  } catch (e) { return null; }
+}
+async function checkUpdate(manual = false) {
+  if (isPublicMode() || state.update.checking) return null;
+  state.update.checking = true;
+  renderUpdateUI();
+  try {
+    const r = await fetch('/api/update/check', { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    state.update.checkedOnce = true;
+    if (manual) {
+      if (data.disabled) toast(data.error || '更新检查已禁用', 'err');
+      else if (!data.ok) toast(`检查更新失败：${data.error || '网络不可用'}`, 'err');
+      else if (data.available) toast(`发现新版本 v${data.latest_version}${data.can_apply ? '，可一键更新并自动重启' : ''}`, 'ok');
+      else toast(`当前已是最新版本 v${data.current_version || updateChipCurrentVersion()}`, 'ok');
+    }
+    await fetchUpdateStatus();
+    return data;
+  } catch (e) {
+    if (manual) toast(`检查更新失败：${e.message || e}`, 'err');
+    return null;
+  } finally {
+    state.update.checking = false;
+    renderUpdateUI();
+  }
+}
+function waitForUpdateRestart(targetVersion) {
+  if (state.update.waiting) return;
+  state.update.waiting = true;
+  const target = String(targetVersion || '');
+  const poll = async () => {
+    for (let i = 0; i < 140; i++) {
+      await new Promise((res) => setTimeout(res, 1500));
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        if (r.ok) {
+          const h = await r.json();
+          if (target && String(h.version) === target) {
+            showUpdateOverlay('新版本已启动，正在刷新页面…', 100, false);
+            setTimeout(() => { location.reload(); }, 900);
+            return;
+          }
+        }
+      } catch (e) {}
+      if (i % 4 === 3) {
+        try {
+          const r2 = await fetch('/api/update/status', { cache: 'no-store' });
+          if (r2.ok) {
+            const st = await r2.json();
+            const prog = st.progress || {};
+            if (prog.stage === 'error') {
+              showUpdateOverlayError(prog.error || '更新失败，请稍后重试');
+              return;
+            }
+            if (prog.message) setUpdateOverlayMsg(prog.message, prog.percent || 0);
+          }
+        } catch (e) {}
+      }
+    }
+    showUpdateOverlayError('等待自动重启超时。若软件已重启，请手动刷新页面；否则请关闭并重新打开声鉴 VoiceTrace。');
+  };
+  poll();
+}
+async function startUpdateApply() {
+  const st = state.update.status;
+  if (!st) { toast('请先检查更新', ''); return; }
+  if (!st.available) { toast('当前已是最新版本', 'ok'); return; }
+  const install = st.install || {};
+  if (!install.can_apply) {
+    const url = (st.result && st.result.release_url) || 'https://gitee.com/span98/voice-trace/releases';
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  if (state.update.applying || state.update.waiting) return;
+  const target = st.latest_version || '';
+  state.update.applying = true; state.update.targetVersion = target;
+  closeUpdateModal();
+  showUpdateOverlay(`正在准备更新到 v${target}…`, 2, false);
+  renderUpdateUI();
+  try {
+    const r = await fetch('/api/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: target }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    state.update.applying = false;
+    if (data.restarting) {
+      showUpdateOverlay(data.message || '更新已安装，正在自动重启…', 100, false);
+      fetchUpdateStatus().catch(() => {});
+      waitForUpdateRestart(data.installed_version || target);
+    } else {
+      showUpdateOverlayError(data.message || '更新已安装，请关闭并重新打开声鉴 VoiceTrace 后刷新页面。');
+    }
+  } catch (e) {
+    showUpdateOverlayError(e.message || '更新失败，请稍后重试');
+    fetchUpdateStatus().catch(() => {});
+  }
+}
+function openUpdateModal() {
+  const modal = $('#updateModal'); if (!modal) return;
+  modal.classList.remove('hidden');
+  renderUpdateUI();
+  fetchUpdateStatus().then(() => {
+    if (!state.update.checkedOnce && !state.update.checking) checkUpdate(false);
+  }).catch(() => {});
+}
+function closeUpdateModal() {
+  const modal = $('#updateModal'); if (modal) modal.classList.add('hidden');
+}
+function initUpdater() {
+  if (isPublicMode()) { renderUpdateUI(); return; }
+  const chip = $('#updateChip');
+  if (chip) chip.addEventListener('click', openUpdateModal);
+  const close = $('#updateClose'); if (close) close.addEventListener('click', closeUpdateModal);
+  const modal = $('#updateModal');
+  if (modal) modal.addEventListener('mousedown', (e) => { if (e.target === modal) closeUpdateModal(); });
+  const checkBtn = $('#updCheckBtn'); if (checkBtn) checkBtn.addEventListener('click', () => checkUpdate(true));
+  const applyBtn = $('#updApplyBtn'); if (applyBtn) applyBtn.addEventListener('click', startUpdateApply);
+  const autoEl = $('#updAuto');
+  if (autoEl) autoEl.addEventListener('change', async (e) => {
+    const want = !!e.target.checked;
+    e.target.disabled = true;
+    try {
+      const r = await fetch('/api/update/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_update: want }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      toast(want ? '已开启自动检查并安装更新（空闲时执行）' : '已关闭自动安装更新，仍会提示新版本', 'ok');
+      await fetchUpdateStatus();
+    } catch (err) {
+      e.target.checked = !want;
+      toast(`保存自动更新设置失败：${err.message || err}`, 'err');
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+  const ovClose = $('#updOverlayClose'); if (ovClose) ovClose.addEventListener('click', hideUpdateOverlay);
+  fetchUpdateStatus().then(() => {
+    if (!state.update.checkedOnce && !state.update.checking) checkUpdate(false);
+  }).catch(() => {});
+  if (state.update.timer) clearInterval(state.update.timer);
+  state.update.timer = setInterval(() => { if (!document.hidden) fetchUpdateStatus().catch(() => {}); }, 5000);
+}
+
+/* ==========================================================================
    初始化
    ========================================================================== */
 function initGlobalChrome() {
@@ -6701,7 +7259,10 @@ function startApp() {
   vtAttachPlaybackCoordinator();
   initGlobalChrome();
   bindMicModal();
+  bindRecorderModal();
+  initUpdater();
   $('#topMicBtn').addEventListener('click', openMic);
+  $('#topRecBtn').addEventListener('click', openRecorder);
   window.addEventListener('hashchange', route);
   refreshHealth();
   state.healthTimer = setInterval(refreshHealth, 5000);

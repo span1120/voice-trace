@@ -17,7 +17,7 @@ $sourceRoot = (Split-Path -Parent $PSScriptRoot).TrimEnd('\')
 Set-Location -LiteralPath $sourceRoot
 
 $configText = Get-Content -LiteralPath (Join-Path $sourceRoot 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.33.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.34.0' }
 
 function Fail([string]$msg) {
     Write-Host ""

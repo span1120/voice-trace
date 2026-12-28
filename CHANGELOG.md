@@ -2,6 +2,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.34.0] — 2026-12-28
+
+### 新增
+
+- **录音后鉴定（`static/app.js`、`static/index.html`、`static/styles.css`）**：新增「录音鉴定」弹窗与一套可审阅的采集流程——选择输入设备 → 点击「开始录制」→ 点击「结束录制并载入检测台」→ 自动生成 16-bit PCM 单声道 WAV（48 kHz，默认 48 kHz、AudioContext 不支持时回退默认采样率）→ 自动载入首页并显示录音徽标、文件信息与本地试听 → 用户自行选择内容类型（自动识别 / 语音 / 歌曲）→ 点击「开始取证分析」，后续走标准 `/api/jobs` 流水线（远程算力节点同样可用）。
+- **麦克风与跳线/虚拟通道选择**：`enumerateDevices()` 过滤音频输入并自动识别「立体声混音 / VB-Audio / CABLE / VoiceMeeter / OBS / 虚拟声卡 / 跳线」并标注「虚拟通道/跳线」与提示，支持手动刷新与 `devicechange` 自动刷新；「保真原声模式」默认开启（关闭 `echoCancellation / noiseSuppression / autoGainControl`），适合录制电脑内部播放、直播或 AI 翻唱软件输出；支持计时、RMS 电平条、最长 15 分钟自动结束、<1 秒拒绝与可操作错误提示；关闭时释放媒体轨道与 AudioContext。原有实时 `/ws/mic` 麦克风听诊保留。
+- **检测更新与自动更新（`core/updater.py`、`app.py`）**：
+  - 自动识别安装形态：`portable`（便携版）/`installed`（在线安装版）可自动覆盖更新并默认开启自动更新；`source_git`（含 `.git` 源码目录）只检查不覆盖；`source` 可覆盖；`public` 公开体验版不检查。`VOICETRACE_DISABLE_UPDATE=1` 可禁用。
+  - 依次检查 Gitee（`/releases/latest`，失败回退 releases 列表）与 GitHub 最新非预发布版本，解析更新说明、发行页与附件哈希（GitHub digest / 同源 `.sha256` / Gitee 正文 SHA-256 表格）；10 分钟内存缓存 + `data/update_state.json` 持久化，网络失败回退上次缓存并标注 stale。
+  - 一键更新：优先 Gitee 下载 `open-source.zip`，失败回退 GitHub；流式下载带进度与 200 MB 上限；有哈希强制校验，无哈希做压缩包结构与目标版本号校验；安全解压防目录穿越/绝对路径/盘符/符号链接/zip 炸弹；按白名单覆盖程序文件（`app.py`、`voice_trace_compute.py`、`VERSION`、文档、bat/ps1 与 `core/static/scripts/docs/compute_kit/deploy`），**绝不触碰 `data/models/tools/runtime/.venv/.cache/.git/dist/portable.json/tests`**；覆盖前备份到 `data/.update_backup_v<ver>` 并逐文件原子替换，失败自动回滚。
+  - 自动重启助手：生成 `data/_restart_after_update.ps1`，等待旧进程退出、结束占用端口的旧 `uvicorn app:app`，便携版/安装版重启 `声鉴VoiceTrace.exe` 启动器，否则直接拉起 Python 服务；后台自动更新线程启动 6 秒后检查一次、每 6 小时检查，且仅当系统无运行中任务时安装并重启。
+  - 新增 API：`GET /api/update/status`、`POST /api/update/check`、`POST /api/update/apply`（非空闲 409、公开版 403、不可覆盖模式 400）、`POST /api/update/settings`。
+- **更新界面**：顶栏版本徽标 `#updateChip`（可点击、有新版本红点提示）、新版本提示条 `#updateBanner`（立即更新并重启 / 查看更新方法 / 稍后）、更新弹窗 `#updateModal`（当前/最新版本、更新说明、发行页链接、重新检查、自动更新开关与安装形态提示）、更新进度/重启/失败遮罩 `#updateOverlay`（进度条、日志、重启后轮询 `/api/health` 直到版本匹配自动刷新、失败原因可关闭）；公开版隐藏更新入口。
+- **启动器与打包**：`scripts/portable_launcher.cs` 新增按 `VERSION` → `portable.json` → `core/config.py` 读取版本号并显示在窗口副标题；关闭窗口时再次调用 `StopExistingEngine()` 清理自动重启后的残留引擎；新增根目录 `VERSION` 文件（`1.34.0`），便携版与一键整合包构建脚本同步复制；`static/index.html` 资源查询串升级 `?v=1.34.0`；首页 hero 版本文案改为动态读取。
+- **测试**：新增 `tests/test_updater.py` 11 项（版本规范化/比较、发行版解析与哈希来源、安装模式、设置开关权限、安全解压与路径穿越/符号链接拒绝、白名单覆盖与受保护目录、失败回滚、`apply_update` 哈希不匹配拒绝与成功安装、重启助手启动标志与参数）。
+
+### 边界与验证
+
+- 不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定。
+- 浏览器实测注入模拟 440 Hz 音源与 USB 电容麦 / 立体声混音 / VB-CABLE 三个设备：虚拟通道标注与提示、录制计时/电平、结束生成约 10.2 秒 / 960 KB 可播放 WAV 并自动载入、选择类型提交任务与结果返回均通过；更新弹窗、提示条、进度/失败遮罩通过模拟状态验证，`POST /api/update/apply` 在 git 源码目录返回 400 中文指引，重启助手在模拟端口上成功结束旧 uvicorn 并拉起新版本进程。
+- 「录音后鉴定」支持远程算力（整文件上传），实时 `/ws/mic` 仍仅本机；虚拟通道名称取决于声卡驱动与 Windows 声音设置；WAV 为单声道 16-bit（48 kHz 回退默认），若需原始多声道/更高位深请用系统录音或声卡内录软件保存后上传。
+- 真实便携版/安装版的完整升级链路需在 v1.34.0 正式发布后由旧版本首次在线升级时最终确认；跨越依赖大版本升级仍需按发行说明重新运行安装/引导脚本。
+
 ## [1.33.0] — 2026-12-28
 
 ### 新增

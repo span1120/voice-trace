@@ -44,7 +44,7 @@ function Invoke-Robo([string]$Src, [string]$Dst, [string[]]$Extra = @()) {
 
 Write-Host '[1/7] 复制项目源码、模型、FFmpeg、MediaPipe 与 Demucs 离线缓存…'
 Copy-Item -LiteralPath (Join-Path $root 'app.py') -Destination $outFull
-foreach ($f in 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'MODELS.md', 'README.md') {
+foreach ($f in 'VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'MODELS.md', 'README.md') {
     if (Test-Path -LiteralPath (Join-Path $root $f)) { Copy-Item -LiteralPath (Join-Path $root $f) -Destination $outFull }
 }
 Invoke-Robo (Join-Path $root 'core') (Join-Path $outFull 'core') @('/XD', '__pycache__')
@@ -112,7 +112,7 @@ $required = @(
     '声鉴VoiceTrace.exe', 'portable.json', '使用说明.txt',
     'runtime\python\python.exe', 'runtime\python\Lib\site-packages\torch\__init__.py',
     'runtime\python\Lib\site-packages\fastapi\__init__.py', 'runtime\python\Lib\site-packages\uvicorn\__init__.py',
-    'core\config.py', 'core\av_sync.py', 'static\index.html', 'static\app.js',
+    'core\config.py', 'core\av_sync.py', 'core\updater.py', 'VERSION', 'static\index.html', 'static\app.js',
     'models\AASIST4\model.safetensors', 'models\Spectra-AASIST3\model.safetensors',
     'models\Smaug-AI-Image-Detector\model.safetensors', 'models\mediapipe\face_landmarker.task',
     'tools\ffmpeg\bin\ffmpeg.exe', 'data\demos\demos.json'

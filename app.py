@@ -92,6 +92,8 @@ from core.compute_client import (
     rewrite_remote_same_result,
     run_remote_file_job,
 )
+from core import updater as vt_updater
+from core.updater import UpdateError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("voicetrace.app")
@@ -125,6 +127,21 @@ _RESULT_WRITE_LOCK = threading.RLock()      # 同一任务 result.json 的原子
 _RATE_LOCK = threading.Lock()
 _RATE_HITS: dict[str, list[float]] = {}
 _ACCESS_TOKEN = hashlib.sha256(("vt-access:" + ACCESS_CODE).encode("utf-8")).hexdigest()[:32] if ACCESS_CODE else ""
+_UPDATE_LOOP_STARTED = False
+
+
+def _system_idle_for_update() -> bool:
+    """自动更新重启前确认没有正在运行或排队的检测任务。"""
+    with _SEGMENT_GUARD:
+        if _SEGMENT_ACTIVE:
+            return False
+    for st in list(JOB_STATE.values()):
+        if isinstance(st, dict) and st.get("status") in ("queued", "running"):
+            return False
+    for st in list(SAME_STATE.values()):
+        if isinstance(st, dict) and st.get("status") in ("queued", "running"):
+            return False
+    return True
 
 
 def _client_ip(request: Request) -> str:
@@ -280,7 +297,18 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=_cleanup_loop, args=(cleanup_stop,), daemon=True, name="vt-cleanup").start()
         log.info("public=%s access_code=%s rate_per_hour=%s max_queue=%s retention_hours=%s max_upload_mb=%s max_duration_s=%s",
                  PUBLIC_MODE, bool(ACCESS_CODE), RATE_PER_HOUR, MAX_QUEUE, RETENTION_HOURS, MAX_UPLOAD_MB, MAX_DURATION)
+    # v1.34：启动后后台检查更新；安装版在空闲且开启自动更新时自动安装并重启
+    try:
+        vt_updater.start_auto_update_loop(
+            ROOT, APP_VERSION, PORT, is_idle=_system_idle_for_update, startup_delay=6.0
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("启动自动更新检查失败（不影响使用）：%s", e)
     yield
+    try:
+        vt_updater.stop_auto_update_loop()
+    except Exception:  # noqa: BLE001
+        pass
     cleanup_stop.set()
 
 
@@ -1572,6 +1600,64 @@ async def auth_access(request: Request):
     resp.set_cookie("vt_session", _ACCESS_TOKEN, max_age=30 * 24 * 3600, httponly=True,
                     samesite="lax", secure=COOKIE_SECURE, path="/")
     return resp
+
+
+# --------------------------------------------------------------------------- #
+# v1.34 更新检测与自动更新
+# --------------------------------------------------------------------------- #
+@app.get("/api/update/status")
+def update_status():
+    """轻量轮询：返回当前/最新版本、安装形态、自动更新设置与安装进度。"""
+    return vt_updater.status(ROOT, APP_VERSION)
+
+
+@app.post("/api/update/check")
+def update_check():
+    """主动向 Gitee / GitHub 检查最新 Release（带缓存与超时回退）。"""
+    return vt_updater.check_for_update(ROOT, APP_VERSION, force=True)
+
+
+@app.post("/api/update/apply")
+async def update_apply(request: Request):
+    """下载并安装新版本（仅本地安装形态），随后由重启助手自动重启服务。"""
+    if PUBLIC_MODE:
+        raise HTTPException(403, "公开体验版不支持在线更新")
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    target = str((body or {}).get("version") or "").strip() if isinstance(body, dict) else ""
+    if not _system_idle_for_update():
+        raise HTTPException(409, "当前有检测任务正在进行，请等待完成后再更新")
+    port = request.url.port or PORT
+    try:
+        res = await asyncio.to_thread(
+            vt_updater.apply_update,
+            ROOT,
+            APP_VERSION,
+            port,
+            target or None,
+            "manual",
+            True,
+        )
+    except UpdateError as e:
+        raise HTTPException(400, str(e)) from e
+    log.info("update applied via API: %s", res)
+    return res
+
+
+@app.post("/api/update/settings")
+async def update_settings(request: Request):
+    """开关「自动检查并安装更新」。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    updates: dict[str, Any] = {}
+    if isinstance(body, dict) and "auto_update" in body:
+        updates["auto_update"] = bool(body.get("auto_update"))
+    settings = vt_updater.save_settings(ROOT, updates)
+    return {"ok": True, "settings": settings, "install": vt_updater.detect_install_mode(ROOT)}
 
 
 @app.get("/api/health")

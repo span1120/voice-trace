@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
 <link rel="icon" type="image/x-icon" href="/static/assets/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/voicetrace-icon-180.png">
-<link rel="stylesheet" href="/static/styles.css?v=1.33.0">
+<link rel="stylesheet" href="/static/styles.css?v=1.34.0">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主内容</a>
@@ -37,14 +37,22 @@
     <div class="status-pill" id="enginePill" title="本地推理引擎状态">
       <span class="dot"></span><span id="engineText">引擎加载中</span>
     </div>
+    <button class="btn btn-ghost update-chip hidden" id="updateChip" type="button" title="当前版本与软件更新">检查更新</button>
     <button class="btn btn-mic" id="topMicBtn" type="button">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
       实时麦克风
+    </button>
+    <button class="btn btn-ghost top-rec-btn" id="topRecBtn" type="button" title="选择麦克风或虚拟通道，录制后自动载入检测台">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+      录音鉴定
     </button>
   </div>
 </header>
 
 <div class="public-notice hidden" id="publicNotice" role="status"></div>
+
+<!-- ===== 新版本提示条（v1.34） ===== -->
+<div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite"></div>
 
 <main id="app" class="app-shell" aria-live="polite"></main>
 
@@ -92,6 +100,85 @@
   </div>
 </div>
 
+<!-- ===== 录音后鉴定（可选麦克风 / 虚拟通道 / 跳线）弹层 ===== -->
+<div class="modal-backdrop hidden" id="recModal" role="dialog" aria-modal="true" aria-labelledby="recTitle">
+  <div class="modal-card rec-card">
+    <button class="icon-btn modal-close" id="recClose" type="button" aria-label="关闭">✕</button>
+    <div class="mic-head">
+      <div class="eyebrow"><span class="rec-dot"></span> RECORD · 录音后鉴定</div>
+      <h2 id="recTitle">选择麦克风或虚拟通道，录制后自动载入检测台</h2>
+      <p>支持电脑上已启用的任意输入设备：实体麦克风、USB 麦、声卡输入、立体声混音、VB-CABLE / VoiceMeeter / OBS 虚拟声卡等跳线通道。流程：<b>开始录制 → 结束录制 → 自动载入检测台 → 选择内容类型 → 开始取证分析</b>。</p>
+    </div>
+    <div class="rec-body">
+      <div class="rec-device-row">
+        <label class="rec-label" for="recDevice">音频输入设备 / 虚拟通道</label>
+        <div class="rec-device-controls">
+          <select class="rec-select" id="recDevice" aria-label="选择音频输入设备"></select>
+          <button class="btn btn-ghost" id="recRefreshDevices" type="button" title="重新扫描电脑上启用的录音设备">刷新设备</button>
+        </div>
+        <p class="rec-device-hint" id="recDeviceHint">正在读取设备列表… 首次使用请允许麦克风权限；虚拟声卡/立体声混音需先在 Windows「声音设置 → 更多声音设置 → 录制」中启用。</p>
+      </div>
+      <div class="rec-options-row">
+        <label class="rec-check"><input type="checkbox" id="recRawMode" checked><span>保真原声模式：关闭浏览器降噪、回声消除与自动增益（推荐，鉴定更准确）</span></label>
+      </div>
+      <div class="rec-stage">
+        <div class="rec-timer-wrap">
+          <span class="rec-state" id="recStateLabel">准备就绪</span>
+          <b class="rec-timer" id="recTimer">00:00</b>
+          <span class="rec-limit">最长 15 分钟</span>
+        </div>
+        <div class="rec-level" aria-hidden="true"><i id="recLevelBar"></i></div>
+        <p class="mic-status" id="recStatus">点击「开始录制音频」后请播放/演唱内容。录制结束后会自动生成 WAV 文件并载入首页检测台，不会自动开始分析。</p>
+        <div class="rec-actions">
+          <button class="btn btn-primary btn-lg" id="recStartBtn" type="button"><span class="rec-btn-dot"></span> 开始录制音频</button>
+          <button class="btn btn-danger btn-lg hidden" id="recStopBtn" type="button">结束录制并载入检测台</button>
+        </div>
+      </div>
+      <div class="rec-tips">
+        <div><b>虚拟通道提示：</b>录制直播/播放器/AI 翻唱软件时，在系统里把播放输出同时送到虚拟声卡（或启用「立体声混音」），再在上方选择对应输入设备。</div>
+        <div><b>原声优先：</b>关闭浏览器音效处理可避免降噪、AGC 改变频谱与气息；如设备本身带硬件监听，请先关闭扬声器以免啸叫。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 软件更新弹层（v1.34） ===== -->
+<div class="modal-backdrop hidden" id="updateModal" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
+  <div class="modal-card update-modal-card">
+    <button class="icon-btn modal-close" id="updateClose" type="button" aria-label="关闭">✕</button>
+    <div class="mic-head">
+      <div class="eyebrow">UPDATE · 检测更新与自动更新</div>
+      <h2 id="updateTitle">软件更新</h2>
+      <p>旧版本会自动检查 Gitee / GitHub 最新发行版；安装版在空闲时自动下载、校验并覆盖程序文件（保留模型、data 与运行环境），随后自动重启。源码开发目录只提示、不覆盖。</p>
+    </div>
+    <div class="update-info-grid">
+      <div><span>当前版本</span><b id="updCur">—</b></div>
+      <div><span>最新版本</span><b id="updLatest">—</b></div>
+    </div>
+    <div class="update-notes" id="updNotes">正在读取版本信息…</div>
+    <div class="update-actions-row">
+      <button class="btn btn-ghost" id="updCheckBtn" type="button">重新检查更新</button>
+      <button class="btn btn-primary" id="updApplyBtn" type="button" disabled>立即更新并自动重启</button>
+      <a class="btn btn-ghost" id="updReleaseLink" href="#" target="_blank" rel="noopener" style="display:none">打开发行页</a>
+    </div>
+    <div class="update-settings-row">
+      <label><input type="checkbox" id="updAuto"><span>启动时自动检查并自动安装更新（空闲时执行，更新后自动重启）</span></label>
+      <span id="updModeHint">—</span>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 更新进度 / 重启遮罩（v1.34） ===== -->
+<div class="update-overlay hidden" id="updateOverlay" role="status" aria-live="polite">
+  <div class="update-overlay-card">
+    <div class="update-spinner" id="updOverlaySpinner"></div>
+    <h3 id="updOverlayTitle">正在更新声鉴 VoiceTrace</h3>
+    <p id="updOverlayMsg">正在准备更新…</p>
+    <div class="update-overlay-log" id="updOverlayLog">请保持页面打开，更新完成后会自动重启并刷新。</div>
+    <button class="btn btn-ghost hidden" id="updOverlayClose" type="button">关闭</button>
+  </div>
+</div>
+
 <div class="modal-backdrop hidden" id="accessGate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
   <div class="modal-card gate-card">
     <div class="eyebrow">声鉴 VoiceTrace · 公开体验版</div>
@@ -111,6 +198,6 @@
 
 <div class="toast-stack" id="toasts"></div>
 <audio id="demoAudio" preload="none"></audio>
-<script src="/static/app.js?v=1.33.0" defer></script>
+<script src="/static/app.js?v=1.34.0" defer></script>
 </body>
 </html>

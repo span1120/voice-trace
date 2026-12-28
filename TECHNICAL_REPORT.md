@@ -1,4 +1,4 @@
-**版本**：1.33.0（2026-12-28；v1.33.0 新增「真假切换分段 + 真唱版 / 假唱版双版本独立复检」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `core/segment_review.py` 与结果页分段色带、切换点、预览切片；混合任务把两类候选段分别拼接为独立文件并各自重跑完整检测，生成两份独立报告与各自悬浮窗切片；新增分段查询/生成 API、打印报告章节与 `tests/test_segment_review.py` 12 项 + `tests/test_segment_api.py` 4 项，详见 §5.36。v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
+**版本**：1.34.0（2026-12-28；v1.34.0 新增「录音后鉴定 + 跳线/虚拟麦克风通道 + 检测更新/自动更新」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增录音弹窗、设备枚举与虚拟通道识别、保真原声模式、16-bit PCM WAV 编码、自动载入检测台；新增 `core/updater.py` 与 `/api/update/*` 接口、更新 UI、便携版/在线安装版自动覆盖更新与重启助手；新增 `tests/test_updater.py` 11 项，详见 §5.37。v1.33.0 真假切换分段与双版本独立复检见 §5.36；v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1537,6 +1537,7 @@ v1.31.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 | `core/same_song_mix.py` | v1.22 同曲分轨拼合：读取现有 Demucs `vocals_44k_mono.wav` 与原曲 `trim.wav`，按有效起点对齐导出 `mix_both/vocals_both/accomp_both/vocal_diff` 与 `a_vocals/b_vocals/a_accomp/b_accomp` 8 条 MP3；`vocal_difference_stats()` 计算最大波形相关/最佳时移/反相残留 dB；`SAME_MIX_TRACK_ORDER`/`SAME_MIX_ARTIFACT_NAMES` 白名单；远程节点同曲分轨回传适配（详见 §5.25） |
 | `core/mechanical_feel.py` | v1.28 廉价 AI 声学机械感旁证（音频，由 `pipeline.py` 调用并写入顶层 `mechanical_feel`，实时麦克风同步）：声码器式高频谐波纹理 40% / 音高·颤音机械规整 34% / 力度·包络机械规整 26%；纯 numpy/scipy/librosa，事件带切片，仅旁证不改分；高级 AI 可伪装，未检出不能反推真人（详见 §5.31） |
 | `core/stage_effort.py` | v1.27 舞台动作—气息稳定性与高音表情旁证（视频，由 `av_sync.py` 调用）：大幅动作 × 气息异常稳定 45% / 高难段动作不收敛 30% / 高音区眉眼—面颊—口颌多通道协同 25%；复用 MediaPipe 478 点与 100 Hz 音高/响度，通道可用性门控防磨皮/侧脸误报，事件带切片；不改 AV 五分量与概率（详见 §5.30） |
+| `core/updater.py` | v1.34 检测更新与自动更新：安装形态识别、Gitee/GitHub 发行版检查与版本解析、SHA-256 解析与校验、安全解压与版本校验、白名单覆盖、备份与失败回滚、进度/状态持久化、Windows 重启助手、后台自动检查循环（详见 §5.37） |
 | `core/segment_review.py` | v1.33 真假切换分段审阅：读取 4.04 s 窗 / 1 s 步长时间轴并投影到 1 Hz，带滞回状态机划分 `ai` / `live` / `uncertain` 候选段；`mixed` 需双向累计 ≥8 s、单段 ≥6 s、均值差 ≥20pp、峰值/谷值门槛并交替；生成切换点（±2 s 不确定）、单段 ≤10 s 预览切片与完整边界说明；不修改任何评分或主证据链（详见 §5.36） |
 | `static/app.js`、`static/index.html`、`static/styles.css` | 单页前端（检测台/处理页/结果页含修音、画面与声画卡片/同曲鉴定/听看辨别/互动辨假 `#/interact`（v1.20）/算力设置/技术页/历史/麦克风弹窗）；互动辨假为纯前端常量与本地记录器，详见 §5.23；v1.21 新增 `techniqueBlock`（技巧—口颌状态）与 `speechSongBlock`（唱—说声学差异）、chips 与复制文案，详见 §5.24；v1.23 新增 `consonantBlock`（辅音口型—声学失配）、chip、复制文本、科普页第 14 条与技术原理 v1.23 面板；v1.22 新增全局播放协调器（`vtExclusivePlayback`/`vtAttachPlaybackCoordinator`，除 `same-ab`/`same-track-ab` 同步组外全站单播放）、同曲「拼合试听 · 人声/伴奏分轨」面板与逐窗「人声切片」（`#sameStemSection`、`playVocalSlice`、`.same-win-vocal`，详见 §5.25）；v1.33 新增分段审阅模块（色带、切换点、版本卡片、轮询、独立分组悬浮窗旁注与子报告横幅，详见 §5.36） |
 | `tools/recompute_jobs.py` | 按 job_id 原地重算历史任务（保留原任务目录、source 与 requested_mode） |
@@ -1612,6 +1613,31 @@ v1.32.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765
 ```
+
+### 5.37 v1.34 录音后鉴定、虚拟麦克风通道与检测更新/自动更新（不改评分）
+
+#### 5.37.1 录音后鉴定与虚拟通道（`static/app.js` / `index.html` / `styles.css`）
+
+- **设备发现与识别**：`refreshRecDevices()` 调用 `navigator.mediaDevices.enumerateDevices()` 过滤 `audioinput`，对标签匹配 `立体声混音 / stereo mix / what u hear / vb-audio / cable / voicemeeter / obs / virtual / 虚拟声卡 / 跳线` 的设备标注「虚拟通道/跳线」并在提示条列出；无标签时提示先授权麦克风；监听 `devicechange` 自动刷新，亦可点击「刷新设备」。
+- **采集路径**：`getUserMedia({audio:{deviceId:{exact}, channelCount:1, echoCancellation:!raw, noiseSuppression:!raw, autoGainControl:!raw}, video:false})`（`exact` 失败回退 `ideal`）；`AudioContext({sampleRate:48000})` 失败回退默认采样率；`ScriptProcessorNode(4096)` 收集 `Float32Array` 单声道样本；最长 15 分钟自动停止，小于 1 秒拒绝并提示；实时显示计时与 RMS 电平条。
+- **WAV 编码与载入**：`encodeWav16()` 写出标准 RIFF/WAVE 16-bit PCM 单声道文件；生成 `声鉴录音_YYYYMMDD_HHMMSS.wav` 的 `File`，附加 `_vtRecordInfo` 与 `_vtPreviewUrl`；关闭弹窗，设置 `state.mode='auto'`，调用 `selectFile(file)` 载入首页检测台并显示「现场录音已载入 · 时长 · 设备」徽标、文件元信息与 `<audio>` 本地试听，滚动并高亮内容类型选择区。用户选择类型后点击「开始取证分析」走既有 `/api/jobs`（支持远程算力；实时 `/ws/mic` 仍仅本机）。
+- **清理**：关闭/结束时停止所有轨道并关闭 AudioContext；错误显示可操作中文提示（无设备、权限拒绝、设备被拔出等）。
+
+#### 5.37.2 更新器（`core/updater.py`）
+
+1. **安装形态**：`detect_install_mode(root, public_mode)` 判定 `public / portable / installed / source_git / source / unknown`，输出 `can_apply / auto_update_default / restart / hint / label / mode`；`portable` 与 `installed` 可自动覆盖且默认自动更新，`source_git` 只检查不覆盖，`public` 不检查。
+2. **版本检查与解析**：Gitee `/releases/latest` 失败回退 `/releases?page=1&per_page=1`，GitHub `/releases/latest` 可选回退；各自 `(3.5 s, 6 s)` 超时；取最高非预发布版本；解析 `tag_name/title/body/assets/html_url/published_at`；SHA-256 来源优先级为 GitHub asset `digest` → 同源 `.sha256/.sha256.txt/.sha256sum` 附件 → Gitee 发行版正文表格；结果内存缓存 600 s 并持久化 `data/update_state.json`，网络失败回退上次缓存并标 `stale`。
+3. **安全应用**：`apply_update` 加锁；按版本汇总 Gitee→GitHub 候选源；优先下载 `open-source.zip`，流式下载带进度、上限 200 MB；有哈希强制校验，无哈希做 zip 结构与 `APP_VERSION == 目标版本` 校验；`safe_extract_source_zip` 防目录穿越/绝对路径/盘符/符号链接/zip 炸弹（8000 文件、300 MB 上限）；`collect_update_files` 仅允许 `app.py/voice_trace_compute.py/VERSION/文档/bat` 与 `core/static/scripts/docs/compute_kit/deploy`，排除 `__pycache__/*.pyc/*.pyo/*.log/*.pid`，绝不触碰 `data/models/tools/runtime/.venv/.cache/.git/dist/portable.json/tests`；`apply_staged_source` 先备份到 `data/.update_backup_v<ver>`，逐文件 `.vtnew` + `os.replace` 原子替换，失败自动回滚；写 `data/update_state.json`（`last_applied/previous_version/applied_at/trigger/source/hash_verified/files/backup_dir/restart_scheduled`）。
+4. **进度与 UI 状态**：`data/update_progress.json` 持久化 `active/stage/percent/message/target_version/error/updated_at`；重启后若 `last_applied == 当前版本` 将旧进度归一为 `done`。
+5. **自动检查与重启**：`start_auto_update_loop` 在应用 lifespan 启动，启动后 6 秒检查一次、此后每 6 小时；仅 `can_apply`、`auto_update` 开启且 `_system_idle_for_update()`（无运行中/排队检测任务与分段复检）时自动安装并重启；`schedule_restart_helper` 生成 UTF-8 BOM 的 `data/_restart_after_update.ps1`（纯 ASCII 逻辑）：等待 2.3 秒 → 通过端口找到并结束旧 `uvicorn app:app` Python 进程（匹配 `CommandLine`）→ 等端口释放最多 5 秒 → 若父进程是 `VoiceTrace` 启动器则结束旧启动器并 `Start-Process 声鉴VoiceTrace.exe --no-browser --port=<port>`，否则用所选 Python 拉起 uvicorn（设置 HF/TORCH/PYTHONPATH 等环境变量，日志写 `data/server.out.log` / `server.err.log`）。Windows 下用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`（`DETACHED_PROCESS` 会导致 powershell.exe 直接退出不执行脚本）。
+
+#### 5.37.3 API、前端、启动器与验证
+
+- **API**：`GET /api/update/status`；`POST /api/update/check`（强制刷新）；`POST /api/update/apply`（公开版 403、非空闲 409、不可覆盖模式 400 中文指引、成功返回安装/重启状态并执行 `schedule_restart_helper`）；`POST /api/update/settings`（切换 `auto_update`，仅可覆盖模式生效）；均走统一 access gate。
+- **前端**：`state.update` + `initUpdater()` 在启动时加载并每 5 s 轮询状态；`#updateChip`（当前版本 / 发现新版本红点 / 更新百分比）、`#updateBanner`（立即更新并重启 / 查看更新方法 / 稍后）、`#updateModal`（版本对照、更新说明、发行页链接、重新检查、一键更新、自动更新复选框、安装形态提示）、`#updateOverlay`（spinner/进度条/日志；重启阶段轮询 `/api/health` 直到版本匹配后 `location.reload()`；失败显示原因并允许关闭）；公开版隐藏入口。
+- **启动器与打包**：`scripts/portable_launcher.cs` 新增 `ReadDisplayVersion()` 按 `VERSION → portable.json → core/config.py` 顺序读取版本并显示；`OnFormClosing` 在停止自有 engine 后再次 `StopExistingEngine()` 清除自动重启后的残留引擎；`build_portable.ps1` 与 `build_oneclick_package.py` 复制 `VERSION`。
+- **测试与验收**：`tests/test_updater.py` 11 项通过（版本比较、发行版与哈希解析、安装模式、设置权限、安全解压与符号链接拒绝、白名单覆盖/保护目录、失败回滚、`apply_update` 哈希不匹配拒绝与成功安装、重启助手参数/标志）；浏览器注入模拟 440 Hz 音源与 USB 电容麦/立体声混音/VB-CABLE 三设备，验证设备标注与提示、计时/电平、录制 10.2 s / 960 KB 可播放 WAV、自动载入检测台、切换内容类型并提交 `/api/jobs` 得到结果；模拟新版本状态验证弹窗/提示条/进度遮罩/失败遮罩；`POST /api/update/apply` 在 git 源码目录返回 400；真实启动模拟端口 uvicorn 并调用重启助手，验证旧进程被结束、新进程响应新版本。
+- **边界**：更新只覆盖程序文件，不动模型、数据、运行环境与 `portable.json`；跨依赖大版本升级可能仍需按发行说明运行安装/引导脚本；完整在线升级链路需在正式发布后首次真实升级最终确认；录音后鉴定支持远程算力，实时 `/ws/mic` 仍仅本机；虚拟通道名称依赖声卡驱动与 Windows 声音设置；WAV 固定单声道 16-bit（48 kHz 回退默认）。
 
 ---
 
