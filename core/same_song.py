@@ -23,9 +23,9 @@ SS_SR = 16000
 FRAME_FS = 100.0          # 10 ms 帧率（F0 / RMS / 起音）
 CHROMA_FS = 10.0          # 100 ms 帧率（chroma / DTW）
 MFCC_FS = 50.0            # 20 ms 帧率（MFCC / 音色）
-MAX_COMPARE_SECONDS = 240.0
-MAX_CHROMA_FRAMES = 2600
-MAX_PITCH_FRAMES = 30000
+MAX_COMPARE_SECONDS = 360.0
+MAX_CHROMA_FRAMES = 4000
+MAX_PITCH_FRAMES = 40000
 
 # 判定阈值（工程校准，见 TECHNICAL_REPORT §5.18；不是准确率承诺）
 SAME_SONG_CHROMA_MIN = 0.62       # 内容相似度 ≥62% 才认为可做同曲比较
@@ -689,7 +689,7 @@ def compare_takes(
     a_raw = _as_mono(xa)[: int(max_seconds * sr)]
     b_raw = _as_mono(xb)[: int(max_seconds * sr)]
     if len(a_raw) < int(MIN_TAKE_SECONDS * sr) or len(b_raw) < int(MIN_TAKE_SECONDS * sr):
-        raise SameSongError(f"两段有效音频都至少需要 {MIN_TAKE_SECONDS:.0f} 秒（4 分钟以内会比较完整）")
+        raise SameSongError(f"两段有效音频都至少需要 {MIN_TAKE_SECONDS:.0f} 秒（{MAX_COMPARE_SECONDS/60:.0f} 分钟以内会比较完整）")
     a, off_a, end_a = trim_silence(a_raw, sr)
     b, off_b, end_b = trim_silence(b_raw, sr)
     active_a_sec = len(a) / sr
@@ -1112,6 +1112,9 @@ def compare_takes(
                 "path_coverage_a": round(dtw.get("path_coverage_a", 1.0), 3),
                 "path_coverage_b": round(dtw.get("path_coverage_b", 1.0), 3),
                 "band_frames": dtw["band"],
+                # v1.26：供 same_song_mix 在整段干声上做时间伸缩对齐（A 时间轴秒 → 对应 B 秒）
+                "warp_ta": [round(float(x), 3) for x in ta_sec],
+                "warp_tb": [round(float(x), 3) for x in tb_for_a],
             },
             "pitch": pitch_metrics,
             "timing": timing_metrics,
@@ -1152,7 +1155,7 @@ def compare_takes(
             "分析优先使用 Demucs 分离人声；分离失败时退回原始混音，相同伴奏会让一致度偏高，此时只作弱旁证。",
             "DTW 会把两段按和声结构对齐，因此整体变慢/变快、不同调、轻微剪辑不会阻止比较；但时长差异过大（<0.45 倍或 >2.2 倍）、不是同一段落或大幅改编会被判为无法公平比较。",
             "起音与停顿指标对混响、清唱气声、说唱/方言、伴奏鼓点分离误差敏感；麦克风距离、自动增益、压缩器会改变响度包络，影响语气动态分数。",
-            "当前每条音轨最多比较前 4 分钟；阈值来自合成变体工程校准与少量真实现场样本的观察，尚未在大规模带真值的「真人对同一首歌多次演唱 vs AI 多次生成」数据集上验证，社区可继续校准。",
+            f"当前每条音轨最多比较前 {MAX_COMPARE_SECONDS/60:.0f} 分钟（覆盖常规歌曲全长）；阈值来自合成变体工程校准与少量真实现场样本的观察，尚未在大规模带真值的「真人对同一首歌多次演唱 vs AI 多次生成」数据集上验证，社区可继续校准。",
             "若两段上传的是同一份文件（SHA-256 相同）或同一录音的转码，本页只能证明「并非两段独立演唱」，不能证明声音是 AI 生成。",
         ],
         "disclaimer": "本页是统计性取证参考：请勿仅凭同曲一致度公开指控任何个人；请保存原文件、多片段复测、结合单文件检测报告与人工听审。",

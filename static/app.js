@@ -542,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.25</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.26</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -2120,6 +2120,66 @@ function renderResult(r) {
       <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 气口—长句长音生理一致性的局限</h3><ul>${(bc.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
     </div>`;
   })();
+  const micBlock = (() => {
+    const mp = av.mic_posture || {};
+    if (!(mp.available && mp.applicable)) return '';
+    const mpTone = (mp.verdict === 'suspicious' || mp.verdict === 'weak') ? 'ai' : (mp.verdict === 'natural' ? 'real' : 'neutral');
+    const mpComponentsHtml = (mp.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.label || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 不一致倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const mpMetricsHtml = (mp.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const mKind = isVideo ? 'video' : 'audio';
+    const mpRows = (mp.events || []).slice(0, 14).map((e) => {
+      const a = Number(e.start || 0), b = Number(e.end || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${mKind}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const isMis = e.type === 'mic_posture_mismatch';
+      const badge = isMis ? '持握—近讲不一致' : '持握—近讲一致';
+      const tone = isMis ? 'ai_soft' : 'real';
+      return `<tr><td><span class="chip ${tone}" style="padding:1px 6px;font-size:10.5px">${badge}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>遮挡代理 ${(Number(e.hold_proxy_ratio || 0) * 100).toFixed(0)}% · 近讲支持 ${Number(e.near_field_support || 0).toFixed(0)}/100</td><td>${esc(e.detail || '')}</td></tr>`;
+    }).join('');
+    const cues = mp.metrics?.manual_cues || [];
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('mic', 16)} 麦克风类型—持握姿态—近讲声学一致性：拿法对不对，声音像不像正对近讲 <span class="chip ${mpTone}" style="margin-left:8px">${esc(mp.label || '')} · ${Number(mp.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(mp.headline || '')}。v1.26 不识别麦克风型号，而是对照「画面像不像手持麦贴嘴遮挡下脸」与「声音有没有近讲特征」：① <b>画面持握/遮挡代理</b>——持续演唱帧中 MediaPipe 478 点下脸/口周缺失（<code>ok=0</code> 或内唇关键点缺失）比例升高，像手持麦/手掌挡在下半脸；② <b>近讲声学支持</b>——人声 80–1200 Hz 相对 3–8 kHz 能量比与高于底噪的余量；像手持近贴却听不出近讲低频提升、声音不靠前不贴耳、可能麦头未正对大振膜或反用，则记为不一致。只有持续遮挡代理足够高才启用，耳麦/领夹麦/远放不适用。软件<b>不识别麦克风型号</b>，须回放切片并对照下方人工持握/指向清单核对（如底座式大振膜电容麦不应像动圈麦一样整只拿起手持、大振膜不应反用、动圈麦近贴时麦头应正对嘴）。只作旁证，不改 AV 五分量与综合分。</p>
+      <div class="pv-components">${mpComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${mpMetricsHtml}</section>
+      ${mpRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>判定</th><th>时间范围 / 对应切片</th><th>读数</th><th>说明</th></tr></thead><tbody>${mpRows}</tbody></table></div>` : ''}
+      ${cues.length ? `<div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 人工持握/指向核对清单（软件不识别麦克风型号，请人耳人眼复核）</h3><ul>${cues.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>` : ''}
+      ${reasonList((mp.explanations?.for_ai || []).slice(0, 3), '未发现成段的手持遮挡代理与近讲声学不足并存；这不等于证明持麦姿态或麦克风正确。')}
+      ${(mp.explanations?.for_real || []).length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${(mp.explanations?.for_real || []).map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 麦克风持握—近讲一致性的局限</h3><ul>${(mp.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
+  const highJumpBlock = (() => {
+    const hj = av.high_jump_posture || {};
+    if (!(hj.available && hj.applicable)) return '';
+    const hjTone = (hj.verdict === 'suspicious' || hj.verdict === 'weak') ? 'ai' : (hj.verdict === 'natural' ? 'real' : 'neutral');
+    const hjComponentsHtml = (hj.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.label || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 失配倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail">${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const hjMetricsHtml = (hj.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const hKind = isVideo ? 'video' : 'audio';
+    const kindLabel = (t) => ({ jump: '高跳跃音', fast_run: '快走句/快字', micro_tremor: '持续调制微颤' }[t] || t || '');
+    const hjRows = (hj.events || []).slice(0, 16).map((e) => {
+      const tr = Array.isArray(e.time_range) ? e.time_range : [e.start || 0, e.end || 0];
+      const a = Number(tr[0] || 0), b = Number(tr[1] || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${hKind}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const failed = e.verdict === 'failed';
+      return `<tr><td><span class="chip ${failed ? 'ai_soft' : 'real'}" style="padding:1px 6px;font-size:10.5px">${esc(kindLabel(e.type))} · ${failed ? '口型响应失败' : '口型响应通过'}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(e.title || '')}</td><td>${esc(e.detail || '')}</td></tr>`;
+    }).join('');
+    return `
+    <div class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('wave', 16)} 高跳跃音 / 快字—口型响应速度与微颤：音跳上去时口型跟上了吗 <span class="chip ${hjTone}" style="margin-left:8px">${esc(hj.label || '')} · ${Number(hj.score || 0).toFixed(0)}/100</span></h3>
+      <p class="extra-note" style="margin-top:4px">${esc(hj.headline || '')}。v1.26 从音频 100 Hz 音高轨迹找两类高难度瞬间：① <b>高跳跃音</b>——0.28 s 内向上跳 ≥3.5 个半音，检查起跳前 0.40 s 到起跳后 0.45 s 内口颌是否及时（≤0.30 s 达半幅）且幅度足够地张开；② <b>快字/快走句</b>——1.2 s 内 ≥4 次音高切换，检查口颌是否有持续的开口运动；③ <b>持续调制微颤</b>——音频有 4–8 Hz 音高/响度颤音或快走句调制（≥0.55 s）时，画面口颌是否残留同频微颤。高跳跃音/快字阶段口型变化慢、幅度不足或长期平直无微颤，记为口型响应失败并附切片。MediaPipe 478 点只看可见口颌，看不到舌头/声带；闭口音、假声/轻声高音、克制口型、远景、侧脸、遮挡、美颜磨皮与整体音画偏移都会影响结果。只作旁证，不改 AV 五分量与综合分。</p>
+      <div class="pv-components">${hjComponentsHtml}</div>
+      <section class="pv-metrics-grid" style="margin-top:10px">${hjMetricsHtml}</section>
+      ${hjRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>类型 / 判定</th><th>时间范围 / 对应切片</th><th>摘要</th><th>读数与说明</th></tr></thead><tbody>${hjRows}</tbody></table></div>` : ''}
+      ${reasonList((hj.explanations?.for_ai || []).slice(0, 3), '可评估的高跳跃音/快字事件中，口颌响应大多及时且幅度足够；这不等于证明所有高音/快字口型自然。')}
+      ${(hj.explanations?.for_real || []).length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${(hj.explanations?.for_real || []).map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+      <div class="limits-panel" style="margin-top:10px"><h3>${icon('alert', 16)} 高跳跃音/快字口型响应的局限</h3><ul>${(hj.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>
+    </div>`;
+  })();
   const avBlock = (av && av.available) ? (av.applicable ? `
     <div class="section-head"><div><div class="eyebrow">AUDIO-VISUAL CONSISTENCY · CROSS-MODAL</div><h2>声画跨模态一致性：是声音牵动表情，还是表情表演声音</h2><p>对画面中能稳定检出的人脸做 MediaPipe 478 点逐帧追踪（15 fps），再看它是否与声音同步：音节能量 ↔ 口型开合、元音 F1 ↔ 开口度、眉眼/唇形 ↔ 音高与音色、神态笑意/紧绷 ↔ 歌声低沉/明亮；并检查表情是否系统性提前于声音、呼吸气口与现场动态。实时输出声画不一致指数与分项证据。</p></div><div class="sh-side"><span class="chip ${avTone}">${esc(av.label || '')}</span></div></div>
     <section class="pv-hero panel">
@@ -2147,6 +2207,8 @@ function renderResult(r) {
     ${techniqueBlock}
     ${consonantBlock}
     ${breathBlock}
+    ${micBlock}
+    ${highJumpBlock}
     ${av.plot_url ? `<section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('visual', 16)} 声画对齐曲线：口型/元音/表情 vs 声音</h3><img class="contact-img" src="${av.plot_url}?t=${Date.now()}" alt="声画一致性三联图"><p class="extra-note">上：口型开合（标准化）与人声能量包络；中：浊音帧第一共振峰 F1 与口型开合的散点及线性趋势；下：基频 F0（MIDI）与眉眼闭合/抬眉动作。三张图均由本次视频逐帧计算，不是示意图。</p></section>` : ''}
     <div class="evidence-grid" style="margin-top:14px">
       <div class="panel ev-col ai"><div class="ev-col-head"><div class="badge">${icon('alert', 16)}</div><h3>支持「声画不一致 / 疑似对口型或配音」的旁证</h3><span>${avReasonsFor.length} 条</span></div>${reasonList(avReasonsFor, '本次没有观察到足够强的声画脱节旁证。')}</div>
@@ -2185,6 +2247,8 @@ function renderResult(r) {
   if (av.technique_state?.available && av.technique_state?.applicable) chips.push(`<span class="chip ${av.technique_state.verdict === 'suspicious' || av.technique_state.verdict === 'weak' ? 'ai' : (av.technique_state.verdict === 'natural' ? 'real' : 'neutral')}">技巧—口颌 ${Number(av.technique_state.score || 0).toFixed(0)} / 100 · ${esc(av.technique_state.label || '')}</span>`);
   if (av.consonant_posture?.available && av.consonant_posture?.applicable) chips.push(`<span class="chip ${av.consonant_posture.verdict === 'suspicious' || av.consonant_posture.verdict === 'weak' ? 'ai' : (av.consonant_posture.verdict === 'natural' ? 'real' : 'neutral')}">辅音口型 ${Number(av.consonant_posture.score || 0).toFixed(0)} / 100 · ${esc(av.consonant_posture.label || '')}</span>`);
   if (av.breath_capacity?.available && av.breath_capacity?.applicable) chips.push(`<span class="chip ${av.breath_capacity.verdict === 'suspicious' || av.breath_capacity.verdict === 'weak' ? 'ai' : (av.breath_capacity.verdict === 'natural' ? 'real' : 'neutral')}">气口长音 ${Number(av.breath_capacity.score || 0).toFixed(0)} / 100 · ${esc(av.breath_capacity.label || '')}</span>`);
+  if (av.mic_posture?.available && av.mic_posture?.applicable) chips.push(`<span class="chip ${av.mic_posture.verdict === 'suspicious' || av.mic_posture.verdict === 'weak' ? 'ai' : (av.mic_posture.verdict === 'natural' ? 'real' : 'neutral')}">麦克风持握 ${Number(av.mic_posture.score || 0).toFixed(0)} / 100 · ${esc(av.mic_posture.label || '')}</span>`);
+  if (av.high_jump_posture?.available && av.high_jump_posture?.applicable) chips.push(`<span class="chip ${av.high_jump_posture.verdict === 'suspicious' || av.high_jump_posture.verdict === 'weak' ? 'ai' : (av.high_jump_posture.verdict === 'natural' ? 'real' : 'neutral')}">高跳/快字口型 ${Number(av.high_jump_posture.score || 0).toFixed(0)} / 100 · ${esc(av.high_jump_posture.label || '')}</span>`);
   if (sc.av_adjustment?.applied) chips.push(`<span class="chip ${Number(sc.av_adjustment.delta_pct) >= 0 ? 'ai' : 'real'}">声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%</span>`);
   if (sc.consensus_calibration?.applied) chips.push(`<span class="chip ai">跨源强一致校准：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%）</span>`);
   if (sc.partial) chips.push(`<span class="chip ai">检测到局部可疑区间</span>`);
@@ -2655,6 +2719,10 @@ function initResultInteractions(r, ctx) {
       if (consC.available && consC.applicable) extra.push(`辅音口型—声学失配指数：${Number(consC.score || 0).toFixed(0)} / 100（${consC.label || ''}；齿音/唇音/舌音可见口型体态在同期音频缺少对应辅音声学标记，${consC.metrics?.mismatch_total ?? 0}/${consC.metrics?.assessable_total ?? 0} 次失配，仅旁证，不改分）`);
       const bcC = av.breath_capacity || {};
       if (bcC.available && bcC.applicable) extra.push(`气口—长句长音生理一致性指数：${Number(bcC.score || 0).toFixed(0)} / 100（${bcC.label || ''}；最长连续 ${Number(bcC.metrics?.longest_run_s || 0).toFixed(1)} s、最长单音 ${Number(bcC.metrics?.longest_note_s || 0).toFixed(1)} s，气口支撑可疑 ${bcC.metrics?.support_suspicious_count ?? 0} 段，画面气口疑点 ${bcC.metrics?.visual_mismatch_count ?? 0} 次，仅旁证，不改分）`);
+      const mpC = av.mic_posture || {};
+      if (mpC.available && mpC.applicable) extra.push(`麦克风持握—近讲一致性指数：${Number(mpC.score || 0).toFixed(0)} / 100（${mpC.label || ''}；持续遮挡代理 ${(Number(mpC.metrics?.hold_proxy_ratio || 0) * 100).toFixed(0)}%，近讲声学支持 ${Number(mpC.metrics?.near_field_support || 0).toFixed(0)}/100，不一致 ${Number(mpC.metrics?.mismatch_event_count || 0)} 段/${Number(mpC.metrics?.mismatch_seconds || 0).toFixed(1)} s；不识别麦克风型号，仅旁证，不改分）`);
+      const hjC = av.high_jump_posture || {};
+      if (hjC.available && hjC.applicable) extra.push(`高跳跃音/快字—口型响应指数：${Number(hjC.score || 0).toFixed(0)} / 100（${hjC.label || ''}；高跳失败 ${hjC.metrics?.jump_failed ?? 0}/${hjC.metrics?.jump_assessable ?? 0}、快走句偏平 ${hjC.metrics?.fast_run_failed ?? 0}/${hjC.metrics?.fast_run_assessable ?? 0}、调制段缺微颤 ${hjC.metrics?.micro_tremor_failed ?? 0}/${hjC.metrics?.micro_tremor_assessable ?? 0}，仅旁证，不改分）`);
       if (sc.av_adjustment?.applied) extra.push(`声画调整：整曲校准后 ${Number(sc.p_ai_after_music ?? sc.p_ai_audio_only ?? 0).toFixed(1)}% → 融合后 ${Number(sc.av_adjustment.p_after_av_pct ?? sc.p_ai ?? 0).toFixed(1)}%（logit ${Number(sc.av_adjustment.logit_delta) >= 0 ? '+' : ''}${Number(sc.av_adjustment.logit_delta).toFixed(3)}）`);
     } else if (av.available) extra.push(`声画一致性：不适用（${av.label || ''}）`);
     const mvC = r.multivoice || {};
@@ -2913,6 +2981,30 @@ const GUIDE_EYE_CUES = [
       ['别误判', '本软件无法直接识别你唱的是哪种口音、什么情绪，也不做歌词识别，只测声学耦合；训练有素的歌手可以刻意保持统一音色，气声唱法、长音慢歌、说唱/念白、耳语、强压缩/EQ/混响、人声分离和低码率也会让真人看起来“构音扁”或“响度—音色不联动”。反过来，高级 AI 也可以把口音、语气、咬字一起模仿得很自然；没检出脱耦不代表真人，检出脱耦也不能单独定性，必须回放原始文件切片核对。', 'caution'],
     ],
     link: '口音—语气拟态一致性（表层音高/响度/明亮度韵律 vs 共振峰/起音构音细节 vs 响度—发声音色联动；不识别口音/情绪/歌词，仅旁证不改分）',
+  },
+  {
+    num: '17', kind: 'eye', tag: '看 · 麦克风与持握',
+    title: '底座式大振膜电容麦被整只拿起来手持、麦头没正对嘴或反着用，声音却不靠前、不贴耳',
+    lead: '不同的麦克风要用不同的拿法：底座式大振膜电容麦本该固定在底座/防震架上、振膜正对嘴；动圈麦才常被手握近贴。很多没有音乐基础的人不懂这些，拿麦姿势和声音会同时露馅。',
+    rows: [
+      ['看什么', '① 先认麦：底座式大振膜电容麦有没有被整只手抓起来当手持麦？大振膜麦头有没有反着用（对着背面/后面）？手握动圈麦时是不是一把攥住网罩、麦头却歪向一侧而不是正对嘴？② 再听声：近贴正对时人声通常更靠前、更贴耳、低频更饱满（可能喷麦）；反用、远放或麦头没对准时，人声偏远、房间感/混响偏大、低频单薄、像外放或后期贴上去的。③ 最后合起来：画面像手持麦贴嘴遮挡下脸，声音却完全没有近讲感，或画面麦头方向与“贴耳靠前”的听感对不上，就要重点怀疑。'],
+      ['为什么', '麦克风指向性、振膜位置和近讲效应会同时改变收音：心形/大振膜麦克风需要振膜正面正对口部，才有靠前贴耳的近讲低频和清晰度；把底座电容麦整只拿起来、反用或像动圈麦一样握网罩，收音会变闷、偏远、拾到更多房间声。没有音乐基础的人用 AI 假唱时，往往只顾“有个麦在嘴前”的姿势，却不知道不同麦克风拿法不同，于是姿态与声学对不上。'],
+      ['当场试', '把某一段疑似“手持近贴”的切片 0.5 倍速循环：① 只看画面对照麦的样子、握的位置、麦头朝向和嘴的距离；② 挡住画面只听 3 秒，判断人声是不是靠前贴耳、低频饱满，还是偏远、空、像后期贴的；③ 合起来核对是否矛盾。再对照人工清单：底座式大振膜电容麦不应整只拿起手持；大振膜麦不应反用；动圈麦近贴时麦头应正对嘴而不是攥着网罩；耳麦/领夹麦口周不遮挡，应换看麦头位置与声音空间感。'],
+      ['别误判', '软件不识别麦克风品牌/型号，也不自动判断电容麦还是动圈麦；画面只用口周/下脸关键点缺失当“像手持麦遮挡”的代理，侧脸、低头、手挡脸、口罩都会触发；近讲声学只看低/高频比与高于底噪余量，EQ、压缩、混响、伴奏串入、人声分离残留与手机自动增益都会影响读数。耳麦/领夹麦/远放或没有持续遮挡时不适用；真实歌手也可能客串玩麦或使用无线手持电容麦。', 'caution'],
+    ],
+    link: '麦克风类型—持握姿态—近讲声学一致性（持续演唱帧出现手持/遮挡代理时，近讲低/高频能量比与人声余量是否支持；不识别型号，仅旁证不改分）',
+  },
+  {
+    num: '18', kind: 'eye', tag: '看 · 高跳跃音与快字',
+    title: '高跳跃音或快字阶段，口型变化慢半拍、幅度不够，或持续颤音/快走句时嘴和下巴几乎不动',
+    lead: '真人唱高跳跃音、快速走句时，神经会提前给口颌和唇部下指令，口型会及时、足幅地跟上；强颤音或快走句时，口唇与下颌还会有细微抖动。AI 假唱常只在匀速念口型，遇到突然高跳或快字就慢半拍、张不开或完全僵住。',
+    rows: [
+      ['看什么', '① <b>高跳跃音</b>：找旋律突然向上跳（如低音区突然拔高 ≥3–4 个半音）的瞬间，0.5 倍速看起跳前 0.3 秒到起跳后 0.4 秒：嘴和下巴有没有及时、明显张开？还是音已经上去半秒了，嘴才慢慢动一点，甚至几乎没变？② <b>快字/快走句</b>：找一句很快的字或连续转音，盯住 1 秒多：嘴唇、嘴角、下颌有没有连续变化？还是嘴型像一张固定图，只有声音在动？③ <b>微颤</b>：找长高音或强颤音段，看口唇/下巴有没有跟着微微发抖；再听有没有 4–8 Hz 的颤音或快速起伏，若声音颤得厉害、嘴和下巴长期完全不动，值得怀疑。'],
+      ['为什么', '发声与构音器官受运动预计划控制：高音要打开口腔、抬起软腭、加大下颌与唇部动作，快字要口颌高频重设，强颤音会让口唇/下颌和喉部产生同频微动。AI 假唱若靠统一的“张嘴/闭嘴”门控或慢速对口型，面对突如其来的高跳、快字、强颤音就会跟不上；没受过训练的人或廉价的嘴型驱动也常出现同样问题。'],
+      ['当场试', '① 循环一个高跳瞬间，先只听 1 秒，在任何画面之外确认音确实跳上去了；再只看画面看嘴什么时候张开、张多大；最后合起来比较时间差与幅度。② 用 0.5 倍速慢放快走句，看口型是不是“跟每个字走”，而不是整句一个口型。③ 有颤音的长音段，把声音关掉，只看嘴和下巴是否微微在抖。'],
+      ['别误判', 'MediaPipe 478 点看不到舌头/声带，高跳跃音与快字由音高轨迹自动估计，不是歌词识别；闭口音（m/b/p）、假声/轻声高音、头声、克制咬字的实力派歌手可能动作很小；远景、侧脸、手持麦遮挡、15 fps 抽帧、美颜磨皮与整体音画偏移都会让真人口型看起来慢或平；反过来，AI 也能学会刻意张大嘴和点头。必须回放原视频切片核对，不能单凭一条证据指控。', 'caution'],
+    ],
+    link: '高跳跃音/快字—口型响应速度与微颤（0.28 s 内上跳 ≥3.5 半音、1.2 s 内 ≥4 次音高切换的快走句、4–8 Hz 持续调制段；检查口颌是否及时足幅响应与有可见微颤，仅旁证不改分）',
   },
 ];
 
@@ -4226,6 +4318,39 @@ function renderTech() {
   </section>
 
   <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('layers', 19)} 同曲鉴定 · 双干声整段自动对齐、时间伸缩拼合与同源判定（v1.26 升级）</h2>
+    <p class="extra-note" style="margin-top:0">原理：AI 不知疲倦，可以用同一模板/同一参数生成几乎一样的版本；真人每次演唱都会受情绪、疲惫、嗓子状态、环境、设备更换影响，音高、节奏、咬字、气口、颤音不可能逐音重合。v1.26 把比较长度默认放宽到最多前 6 分钟（<span class="mono">MAX_COMPARE_SECONDS=360</span>，<span class="mono">MAX_CHROMA_FRAMES=4000</span>，<span class="mono">MAX_PITCH_FRAMES=40000</span>），并对 Demucs 分离出的 A/B 两段干声做整段自动对齐，而不是只看开头几秒或仅按起点叠加。</p>
+    <table class="tech-table"><thead><tr><th>步骤 / 产物</th><th>怎么测</th><th>为什么指向 AI / 同源复现</th><th>什么时候失灵或误判</th></tr></thead><tbody>
+      <tr><td><b>① 粗对齐（10 fps）</b></td><td>把 100 fps 音高轨迹降采样成 10 fps 硬半音音级 one-hot（自动做整体移调搜索对齐）并拼接 13 维 MFCC，得到 10 fps 音级+MFCC 联合特征；用 librosa <span class="mono">sequence.dtw(metric="cosine", backtrack=True)</span> 求全段 A→B 时间映射，零静音帧用常数单位向量防 NaN。失败时回退硬半音音级 DTW 或 compare_takes 的结果。</td><td>真人两次演唱如果速度、拖拍、片段结构不同，粗 DTW 能把对应乐句拉回同一时间轴，避免“因为唱快了/拖了所以看起来不同”的假差异；AI 同源模板通常骨架几乎逐音对应。</td><td>版本差异过大、段落删减/变速过多、伴奏掩蔽、人声过弱或分离失败时粗路径可能错位；整体移调过大时移调搜索也有限。</td></tr>
+      <tr><td><b>② 细对齐（100 fps）</b></td><td>在粗映射 ±150 ms 带内做 100 fps 带状动态规划（联合音级/MFCC/能量等特征，步长 ≤3 帧，跳步罚 0.12，斜率罚按局部速度偏离 1.0 的平方 0.05，相对粗映射偏移另罚 0.0025/帧）；再用 1 s 块、0.25 s 步、±250 ms 互相关搜索估计残差时移（阈值 0.65，峰值 98% 内取离 0 最近、3 点中值滤波）并做平滑，修正后把 B 干声按连续映射做时间伸缩（DTW 重采样）输出到 A 时间轴。不改音高。</td><td>100 fps 细对齐能追到 10 ms 级的音符/音节边界，让两段真正同秒同位；真实重唱的速度微差会被时间伸缩吸收，剩下的是音高、音色、颤音、咬字与换气差异。</td><td>采样级相位对时间伸缩极其敏感：同源但经过 2% 加速的时间伸缩后波形相关可能很低（合成验证约 0.19），所以不能只看波形相关，要看音高轨迹分支。细对齐失败时回退有效起点对齐并在结果中标注。</td></tr>
+      <tr><td><b>③ 拼合试听 / 反相差异</b></td><td>生成 <span class="mono">vocals_aligned_both</span>（对齐后 A+B 等响度叠加，默认主听）、<span class="mono">vocals_aligned_diff</span>（对齐等响度 A − B，越接近静音越像同一模板）、<span class="mono">b_vocals_aligned</span>（B 干声已伸缩到 A 时间轴，可同一秒位切换 A/B 对比），并保留 <span class="mono">vocals_both</span> / <span class="mono">vocal_diff</span> 起点对齐旧版与 <span class="mono">mix_both</span> / <span class="mono">accomp_both</span> / 各段人声伴奏；若反相检查发现 B 与 A 全局相关 &lt;−0.25 则先翻正 B 再拼合。</td><td>真人两次独立演唱即使同调同速，细微音高、颤音、咬字、换气也会让拼合出现“合唱感/分叉”，反相后仍有明显残留；同模板/同源复现则大段同相重合、反相后接近静音（或只剩分离/编码误差）。</td><td>Demucs 分离残留、重编码、不同混音/EQ/压缩/混响、响度归一与移调都会改变波形相关与反相残留；不同调的真人或移调 AI 会让拼合明显不协和/分叉，AI 换调/换模型也可能有差异；反相静音不能当司法级消音鉴定。</td></tr>
+      <tr><td><b>④ 同源档位判定</b></td><td>对齐后计算分块波形相关中位/能量加权（<span class="mono">wave_corr</span>）、反相残留 dB、全局相关；音高用 16 kHz YIN 100 fps 轨迹，算绝对音高差中位/P90（不扣移调）、扣整体移调后的残余偏差 P90 与音高轨迹相关 <span class="mono">pitch_corr</span>，以及时间伸缩比。分档：<span class="mono">wave_corr ≥0.95 且绝对音高中位差 ≤25 音分</span> →「同录音级 / 同模板强旁证」；<span class="mono">pitch_corr ≥0.993 且扣移调残余 P90 ≤8 音分且重叠 ≥2 s</span>（波形低也可）→「音高轨迹同源级 / 同模板强旁证」；<span class="mono">wave_corr ≥0.82 且同音高或残余中位 ≤35 音分</span> →「高度相似」；绝对音高差中位 ≥60 或 P90 ≥120 音分且波形低 →「音调明显不一致，更像两次独立演唱」。</td><td>拼合试听若几乎听不出差异、对齐波形高度重合或音高轨迹逐音重合，说明两段不是两次独立演唱，而是同一模板/同源音频的再导出、时间伸缩或重复生成；真人每次都会受情绪/疲惫/嗓子/环境/设备影响，音高、时长与细节必有可测差异。</td><td>同一歌手的同编曲重唱、强修音/自动调音、同伴奏垫音、翻唱同一伴奏可能偏高；低波形相关不能反推为真人（AI 换模型/换调/重生成也会低）；音频最长分析 6 分钟，超长歌曲后段或版本结构差异过大不在内；只作人工听审旁证，不单独定性 AI。</td></tr>
+    </tbody></table>
+    <p class="extra-note">工作口径：两段录音文件可能录制时间不一致，软件自动对齐后给出整段统计、5 秒窗（2.5 秒步长）局部相似度、逐窗人声切片与 A/B 分轨同步对照；「几乎听不出差异」是「两段不是独立演唱」的强旁证，不写“确定 AI”。该模块只进入同曲鉴定，不改单文件检测、声画分量与综合 AI 概率。</p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('mic', 19)} 麦克风类型—持握姿态—近讲声学一致性（视频，0–100 不一致倾向，v1.26 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「底座式大振膜电容麦被手持、麦头没正对或反用、电容麦反着用声音不靠前不贴耳；很多假唱者没有音乐基础拿错麦克风」。<b>本模块不识别麦克风品牌/型号，也不自动判断电容麦还是动圈麦，不训练新模型</b>；只用 MediaPipe 478 点与音频近讲代理做可解释旁证。有视频时在 15 fps 声画网格（前 60 秒）检查：① <b>画面持握/遮挡代理</b>——持续演唱活跃帧（<span class="mono">voiced 且 db ≥ max(底噪+6 dB, −42 dB)</span>）中 <span class="mono">rows.ok=0</span>（人脸未检出/丢失）或内唇 <span class="mono">gap/iaper</span> 为 NaN 的帧占比 <span class="mono">hold_proxy_ratio</span>；像手持麦/手掌挡在下脸与口周时升高。只有 ≥0.18 才适用，耳麦/领夹麦/远放不遮挡时直接不适用。② <b>近讲声学支持</b> 0–100——取 100 Hz 音频特征 <span class="mono">low_ratio</span>（80–1200 Hz 能量比）与 <span class="mono">hf_ratio</span>（3–8 kHz）的中位，算 <span class="mono">R = 10·log10((low+0.01)/(hf+0.005))</span>，映射 <span class="mono">s_ratio = clip((R+2)/14, 0, 1)</span>；再算高于底噪余量 <span class="mono">L = db − noise_floor</span>，<span class="mono">s_floor = clip((L−10)/16, 0, 1)</span>；<span class="mono">support = 100 × s_ratio × (0.65 + 0.35×s_floor)</span>。近讲音色（低/高频比）是主证据，底噪余量只是倍率修正，不会把“没有近讲低频”的高响度音轨抬成近讲。</p>
+    <table class="tech-table"><thead><tr><th>分量 / 判定</th><th>怎么测</th><th>为什么指向 AI / 持握—近讲不一致</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 画面持握/遮挡代理（权重 35%，构成项）</b></td><td>持续演唱活跃帧中 <span class="mono">hold_proxy_ratio</span>；<span class="mono">occ_score = clip((hold−0.18)/(0.42−0.18),0,1)×100</span>；<span class="mono">face_coverage</span> 同时报告。1 s 窗 / 0.5 s 步进，窗内演唱活跃 ≥25% 才统计；窗遮挡占比 ≥0.22 且同窗近讲支持 ≤38 记失配窗，≥0.22 且支持 ≥58 记一致窗；相交且间隔 ≤0.5 s 的窗合并，累计 ≥0.8 s 才满足强门槛、≥0.5 s 满足弱门槛。</td><td>底座式大振膜电容麦正常应固定在底座/防震架上、振膜正面朝向口部，手不会挡在下脸；若整只拿起来手持、握网罩或反用，画面常出现手/麦身挡住下脸或口周关键点缺失。动圈麦手持近贴时也会遮挡下脸，所以这个代理本身只说明“像手持贴嘴”，必须结合近讲声学判断。</td><td>侧脸、低头、口罩、手挡脸、镜头切走都会触发遮挡代理；耳麦/领夹麦/远放不适用；它不能区分底座电容麦、无线手持电容麦与动圈麦。底座麦是否被拿起、麦头是否正对大振膜只有看原视频才可靠。</td></tr>
+      <tr><td><b>② 近讲声学支持（整段与逐窗）</b></td><td><span class="mono">near_mismatch = clip(100 − support, 0, 100)</span>；综合失配原始分 <span class="mono">score_raw = 50 + (near_mismatch − 50) × (0.55 + 0.45×occ_strength)</span>（<span class="mono">occ_strength=occ_score/100</span>）；人声来源为分离人声时 <span class="mono">conf=0.86</span>，混音 <span class="mono">conf=0.66</span>；<span class="mono">score = 50 + (score_raw − 50)×conf</span>。强疑点需 score ≥64 且有累计失配段或遮挡 ≥0.42；弱疑点需 score ≥56 且累计失配 ≥0.5 s 或遮挡 ≥0.18；≤42 且有 3 段支持 ≥58 的窗 →「一致（旁证）」；其余常见封顶 55/63.5。</td><td>心形大振膜正经近讲（2–8 cm、振膜正对嘴）会带来低频近讲提升与强直达声，低/高频比更高；把底座电容麦像动圈麦那样拿在手里、麦头歪掉或反用背面，收音距离和指向性都变差：人声不靠前、不贴耳、低频单薄、房间混响/伴奏感偏多，近讲支持就会低，与画面“像手持贴嘴”矛盾。</td><td>不同麦克风指向性/EQ/压缩/混响、伴奏串入、Demucs 分离残留、自动增益与高低切都会改变低/高频比和底噪余量；远距离录音、后期混音或伴奏过响也可能让真人呈现同样失配。它只是代理，不是声学测量或麦克风型号识别。</td></tr>
+    </tbody></table>
+    <p class="extra-note">输出：整段指数、分量、3 张指标卡、逐窗失配/一致事件（每条带 <span class="mono">time_range</span>，进入证据链、悬浮窗旁注与切片）、以及 6 条<b>人工持握/指向清单</b>——底座式大振膜电容麦应固定底座/防震架、振膜正面朝嘴，不应整只拿起手持或握网罩；大振膜电容麦不应反用；动圈麦可手持近贴但网罩应正对嘴、2–8 cm、不要攥网罩；手持电容麦/无线麦避免反握或网罩贴嘴喷气；耳麦/领夹麦头在嘴角侧方 1–2 cm 且不遮挡口周（此时本模块不适用）；收音听感要人工听审（靠前/低频饱满/喷麦 vs 偏远/房间感/高增益）。<b>只作旁证，不改 AV 五分量、声画置信度、综合 AI 概率与同曲判定，不单独定性。</b></p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 高跳跃音/快字—口型响应速度与微颤（视频，0–100 失配倾向，v1.26 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「高跳跃音和字的阶段，假唱嘴型变化慢或没有颤动」。用 100 Hz 音高/响度轨迹找两类事件，再在 15 fps 口颌网格（<span class="mono">gap/iaper/jawOpen</span> 合成可见开口度；原始波动低于测量底限的通道不参与 z 归一化，防止把静止噪声放大成动作）上逐事件检查。① <b>高跳跃音</b>：0.28 s 内向上跳 ≥3.5 半音（当前稳定音高与回看窗前音高中位差），至少间隔 0.35 s；每个事件比较起跳前 0.40 s 与起跳后 0.45 s 的开口度，要求峰值变化 ≥ max(0.10σ, 1.6×噪声底限) 且达到半幅变化的时间 ≤0.30 s（约 4–5 帧），否则记「口型响应慢/平」。② <b>快字/快走句</b>：1.2 s 滑窗内相邻 0.10 s 音高切换 ≥1 半音、合并 0.18 s 内重复后的切换次数 ≥4，且窗内有声占比 ≥55%；检查该段口颌帧间运动量中位是否 ≥ max(0.055σ/帧, 1.6×底限)，低于则记「快字阶段口型偏慢/偏平」。③ <b>持续调制微颤</b>：对有声连续段做 0.25 s 趋势残差，合成 <span class="mono">mod = sqrt(clip(res_midi,0)^2 + (res_db/6)^2)</span>（0.75 s 窗 / 0.25 s 步，P80 ≥0.18 为有持续调制段且 ≥0.55 s）；对同段画面口颌去 0.33 s 趋势后的残差标准差 <span class="mono">vis_strength</span>，若 &lt;0.010σ 记「缺少可见微颤」。</p>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么指向 AI / 口型不同步</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 高跳跃音口型响应（55%）</b></td><td>事件见上；单分量 <span class="mono">score = 50 + 45×clip((fail_rate − 0.15)/0.55, −1, 1)</span>。若整段画面口颌原始波动极低（std &lt;0.08σ 且通道都被底限过滤）则视为“平”，使用绝对 0.10σ 阈值避免噪声自校准。</td><td>高跳跃音需要声带拉紧、软腭抬起、口腔打开与下颌下降，真人会在起跳前 40–350 ms 预先开始张口，音起后 0.3 s 内达到明显开口；假唱/慢速嘴型驱动常在音已上跳后才慢慢动一点，甚至音高走势与口型完全脱节。</td><td>闭口音（m/b/p）、假声/轻声高音、头声、训练有素的克制唱法、长音慢歌、侧脸、遮挡、15 fps 抽帧、美颜磨皮与整体音画偏移都会造成假失配；AI 也可学会刻意张大嘴，通过不等于真人。</td></tr>
+      <tr><td><b>② 快字/快走句口型运动（20%）</b></td><td>同上，<span class="mono">fail_rate</span> 为该段口颌运动量中位数低于阈值的快走句比例；单分量公式同上。</td><td>真人快速咬字需要口颌、唇、舌连续重设；若声音在 1 秒多内连续换好几次音（快字/花腔/快速转音），嘴和下巴却像固定图片几乎不动，提示只对口型门控没跟上真实构音。</td><td>快速连读的闭口音、腹语式小口型、侧脸/咬唇、连贯转音只靠喉部而嘴型变化小、遮挡与滤镜、15 fps 抽帧都会漏检；慢歌/字少的音轨无可评快走句时不启用该分量并归一权重。</td></tr>
+      <tr><td><b>③ 持续调制段可见微颤（25%）</b></td><td>有音频 4–8 Hz 调制的持续段（≥0.55 s）逐段比较画面口颌去趋势残差 std 与 0.010σ；不足 3 个可评事件时整模块返回不适用；单分量公式同上。</td><td>真人强颤音/高音用力时喉部、下巴、嘴唇常出现同频微抖；音频有强 4–8 Hz 颤音或快速调制但画面口唇/下颌长段完全静止，可能口型只是机械门控。</td><td>喉部主导颤音、闭口哼鸣、轻颤音（调制 &lt;0.18 不纳入）、面部克制、低帧率抽样把微颤平均掉、磨皮与压缩、遮挡都可能误报；晃头/点头动作也可能冒充微颤，只作旁证。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分与门槛：三分量可用者按 0.55/0.20/0.25 重新归一加权得 <span class="mono">raw</span>；可评事件少于 3 个返回「不适用」。<span class="mono">conf = clip(0.66 + 0.22×min(1, 可评事件数/12), 0.66, 0.90)</span>，混音输入 ×0.90；<span class="mono">score = 50 + (raw − 50)×conf</span>。<b>强疑点</b>需 score ≥64、失败 ≥3 次、失败率 ≥50% 且高跳分量失败率 ≥40%（若有）；<b>弱疑点</b>需 score ≥56、失败 ≥2 次、失败率 ≥30% 且高跳失败率 ≥25%；其余封顶 55/63.5；score ≤42 且过半通过 →「自然（旁证）」。所有事件带起止时间并进入证据链、悬浮窗旁注与可回放切片。<b>只作旁证，不改 AV 五分量、声画置信度、综合 AI 概率与同曲判定；478 点看不到舌头/声带，闭口音、假声与 15 fps 限制需回放切片人工核对。</b></p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
     <h2>${icon('wave', 19)} 口音—语气拟态一致性：高级 AI 能模仿口音与语气，但表层腔调有没有底层咬字与发声力度支撑（音频，0–100 脱耦倾向，v1.25 新增）</h2>
     <p class="extra-note" style="margin-top:0">针对「高级的 AI 假唱还可以模仿口音和语气」：<b>不把“有口音、有语气、有情绪起伏”当作真人证据</b>。真实的口音与语气不是单独叠在声音上的音高/音量滤镜，而是由咬字习惯、元音空间、辅音力度、共鸣位置、呼吸与发声音色一起耦合出来的；本模块用纯 numpy/scipy/librosa 在 16 kHz 单声道音频上测两项互相独立的声学耦合。<b>① 韵律—构音耦合（60%）</b>：把平滑音高跨度、响度跨度、谱质心明亮度跨度合成“表层韵律 P”，对照共振峰移动速度/快速过渡比例/起音密度构成的“咬字构音 A”，若 P 很高而 A 很扁（脱耦窗）持续成片，像腔调/语气叠在平滑人声上；<b>② 响度—发声力度耦合（40%）</b>：响度大起伏窗内如果谱质心/亮度或与响度的相关不随动，像后级增益/音量包络在“演语气”。<b>边界：本模块不识别口音、方言、情绪、歌词或语言，也不判断“像不像某地人”；只分析前 60 秒；阈值来自历史真人样本与合成场景的保守工程校准，尚无确认 AI 模仿口音/语气阳性样本；只作旁证，不改写 AV 五分量、声画置信度、综合 AI 概率与同曲判定。训练有素的歌手可以保持统一音色，气声/长音/说唱/耳语、强压缩/EQ/混响、Demucs 分离与低码率都会影响读数；高级 AI 也可能把口音、语气、咬字一起模仿好而不触发脱耦。</b></p>
     <table class="tech-table"><thead><tr><th>分项（权重）</th><th>怎么测</th><th>为什么可能指向 AI / 拟态脱耦</th><th>什么时候失灵或误报</th></tr></thead><tbody>
@@ -4713,7 +4838,7 @@ function renderSameSong() {
         <ul>
           <li><b>A 段</b>：放较早 / 作为参考的那一次演唱。</li>
           <li><b>B 段</b>：放较近 / 待比对的那一次演唱。</li>
-          <li>尽量是<b>同一首歌、同一段落</b>，两段长度相近（3 秒起，建议 20 秒以上，最多取前 4 分钟）。</li>
+          <li>尽量是<b>同一首歌、同一段落</b>，两段长度相近（3 秒起，建议 20 秒以上，默认最多取前 6 分钟）。</li>
           <li>选填两次的设备、环境、身体/情绪状态与相隔时间，然后开始。</li>
         </ul>
       </div>
@@ -4831,7 +4956,7 @@ function renderSameProcessing() {
     <div class="same-bar"><i id="sameProcBar" style="width:${pct}%"></i></div>
     <div class="same-proc-stage" id="sameProcStage">${esc(last.label || '正在上传并排队，等待 GPU 空闲…')}</div>
     <div class="same-proc-log" id="sameProcLog">${(job.events || []).map((ev) => `<div>· ${esc(ev.label || ev.message || '')}</div>`).join('') || '<div>等待任务开始…</div>'}</div>
-    <p class="same-start-note" style="margin-top:12px">${icon('info', 14)} 每条音轨只取前 4 分钟进行比较；人声分离（Demucs）比较耗时，通常需要几十秒到数分钟，请保持页面打开。</p>
+    <p class="same-start-note" style="margin-top:12px">${icon('info', 14)} 每条音轨默认最多取前 6 分钟进行比较；人声分离（Demucs）比较耗时，通常需要几十秒到数分钟，请保持页面打开。</p>
   </div>`;
 }
 function updateSameProcUI() {
@@ -4912,7 +5037,7 @@ function samePlayerMediaTag(which, f) {
   }
   return `<audio id="sameMedia${W}" data-vt-sync-group="same-ab" controls preload="metadata" src="${url}"></audio>`;
 }
-const SAME_MIX_MAIN_KEYS = ['mix_both', 'vocals_both', 'accomp_both', 'vocal_diff'];
+const SAME_MIX_MAIN_KEYS = ['vocals_aligned_both', 'vocals_aligned_diff', 'a_vocals', 'b_vocals_aligned', 'mix_both', 'vocals_both', 'accomp_both', 'vocal_diff'];
 function sameStemPanelHtml(r) {
   const meta = r.stem_audio;
   if (!meta || typeof meta !== 'object' || meta.available === false || !meta.tracks) {
@@ -4933,15 +5058,26 @@ function sameStemPanelHtml(r) {
   const ident = meta.vocal_identity || {};
   let identHtml = '';
   if (ident.available) {
-    const corrPct = Number(ident.max_corr) * 100;
+    const corrNum = ident.wave_corr ?? ident.max_corr;
+    const corrPct = Number(corrNum) * 100;
     const tone = ['ai', 'warn', 'neutral', 'real'].includes(ident.tone) ? ident.tone : 'neutral';
+    const pcorr = ident.pitch_corr;
+    const presid = ident.pitch_resid_p90_cents;
+    const pmed = ident.pitch_abs_median_cents;
+    const scale = ident.time_scale_ratio;
+    const extraChip = [];
+    if (pcorr != null && isFinite(Number(pcorr))) extraChip.push(`音高轨迹相关 ${(Number(pcorr) * 100).toFixed(1)}%`);
+    if (presid != null && isFinite(Number(presid))) extraChip.push(`扣移调残余 P90 ${Number(presid).toFixed(1)} 音分`);
+    if (pmed != null && isFinite(Number(pmed))) extraChip.push(`绝对音高差中位 ${Number(pmed).toFixed(1)} 音分`);
+    if (scale != null && isFinite(Number(scale))) extraChip.push(`时间伸缩比 ${Number(scale).toFixed(3)}`);
     identHtml = `<div class="same-ident tone-${tone}">
       <div class="same-ident-head">
-        <b>${icon('wave', 15)} 人声一致性：${esc(ident.label || '')}</b>
-        <span>波形最大相关 ${Number.isFinite(corrPct) ? corrPct.toFixed(1) : '—'}% · 反相残留 ${ident.residual_db ?? '—'} dB</span>
+        <b>${icon('wave', 15)} 整段对齐人声一致性：${esc(ident.label || '')}</b>
+        <span>对齐波形相关 ${Number.isFinite(corrPct) ? corrPct.toFixed(1) : '—'}% · 反相残留 ${ident.residual_db ?? '—'} dB</span>
       </div>
       <p>${esc(ident.summary || '')}</p>
-      <p class="same-ident-note">搜索范围：有效人声开头 ${ident.compared_seconds ?? '—'} s，允许 ±120 ms 时移；分档参考：≥97.5% 同录音级 · ≥90% 高度相似 · ≥72% 较相似。${ident.best_lag_ms !== undefined ? `最佳对齐时移 ${ident.best_lag_ms} ms。` : ''}该指标仅作波形级旁证，不是 AI 概率。</p>
+      ${extraChip.length ? `<div class="same-chip-rows" style="margin:6px 0">${extraChip.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}<span class="chip ${ident.aligned ? 'cyan' : 'neutral'}">${ident.aligned ? '整段自动时间对齐 + 残差修正' : '仅有效起点对齐（自动对齐未成功）'}</span></div>` : ''}
+      <p class="same-ident-note">搜索范围：有效去静音人声段 ${ident.compared_seconds ?? '—'} s（最多前 6 分钟）；先 10 fps 音级+MFCC DTW 粗对齐，再 100 fps 音高/音级 ±150 ms 细对齐与 ±250 ms 残差修正。分档参考：对齐波形相关 ≥95% 且同音高 → 同录音级强旁证；≥82% → 高度相似；音高轨迹相关 ≥99.3% 且扣移调残余 P90 ≤8 音分 → 音高轨迹同源级；音高绝对偏差 ≥60 音分 → 音调明显不一致。该指标仅作人工听审旁证，不是 AI 概率，也不能单独定性。</p>
     </div>`;
   } else {
     identHtml = `<div class="same-ident tone-neutral"><div class="same-ident-head"><b>${icon('wave', 15)} 人声一致性不可用</b></div><p>${esc(ident.reason || '至少一段未能分离人声，无法计算波形相关与反相残留。')}</p></div>`;
@@ -4962,7 +5098,7 @@ function sameStemPanelHtml(r) {
   return `
     <div class="same-stem-wrap">
       <div class="same-stem-block">
-        <div class="same-stem-head"><b>${icon('layers', 14)} 双歌拼合试听</b><span>按有效演唱起点对齐，两段同时播放；可切换为人声/伴奏叠加或人声反相差异</span></div>
+        <div class="same-stem-head"><b>${icon('layers', 14)} 双干声整段自动对齐拼合试听</b><span>先把 A/B 分离干声按全曲旋律与节奏自动对齐（时间伸缩），默认听「干声拼合」；可切「干声反相」听差异残留，或切「A 干声 / B 干声对齐」在同一时间刻度直接 A/B 切换对比</span></div>
         <div class="same-mix-chips" id="sameMixChips">${chips}</div>
         <audio id="sameMixAudio" controls preload="metadata"></audio>
         <p class="same-mix-hint" id="sameMixHint">${esc(mainHint)}</p>
@@ -5099,12 +5235,12 @@ function renderSameResult(r) {
         <div class="same-player">
           <div class="same-player-head"><b>A · ${esc(fa.filename || '第一段')}</b><span>${fa.duration ? fmtTime(fa.duration) : ''}</span></div>
           ${samePlayerMediaTag('a', fa)}
-          <div class="pmeta">${esc(fa.is_video ? '视频' : '音频')} · ${fmtBytes(fa.size_bytes || 0)} · SHA-256 ${esc((fa.sha256 || '').slice(0, 16))}…${fa.browser_video ? ' · 原视频直接播放' : ' · 试听为前 4 分钟音频'}</div>
+          <div class="pmeta">${esc(fa.is_video ? '视频' : '音频')} · ${fmtBytes(fa.size_bytes || 0)} · SHA-256 ${esc((fa.sha256 || '').slice(0, 16))}…${fa.browser_video ? ' · 原视频直接播放' : ' · 试听为前 6 分钟音频'}</div>
         </div>
         <div class="same-player">
           <div class="same-player-head"><b>B · ${esc(fb.filename || '第二段')}</b><span>${fb.duration ? fmtTime(fb.duration) : ''}</span></div>
           ${samePlayerMediaTag('b', fb)}
-          <div class="pmeta">${esc(fb.is_video ? '视频' : '音频')} · ${fmtBytes(fb.size_bytes || 0)} · SHA-256 ${esc((fb.sha256 || '').slice(0, 16))}…${fb.browser_video ? ' · 原视频直接播放' : ' · 试听为前 4 分钟音频'}</div>
+          <div class="pmeta">${esc(fb.is_video ? '视频' : '音频')} · ${fmtBytes(fb.size_bytes || 0)} · SHA-256 ${esc((fb.sha256 || '').slice(0, 16))}…${fb.browser_video ? ' · 原视频直接播放' : ' · 试听为前 6 分钟音频'}</div>
         </div>
       </div>
       <div class="same-sync-row">
@@ -5165,7 +5301,7 @@ function buildSameCopyText(r) {
   lines.push(`同曲内容匹配：${Number((r.same_song || {}).content_similarity || 0).toFixed(1)}% · 移调 ${(r.same_song || {}).key_shift_semitones ?? '—'} 半音`);
   const ident = r.stem_audio && r.stem_audio.vocal_identity;
   if (ident && ident.available) {
-    lines.push(`人声一致性旁证：${ident.label || ''}（波形最大相关 ${(Number(ident.max_corr) * 100).toFixed(1)}%，反相残留 ${ident.residual_db} dB）`);
+    lines.push(`人声一致性旁证：${ident.label || ''}（对齐波形相关 ${(Number(ident.wave_corr ?? ident.max_corr) * 100).toFixed(1)}%，反相残留 ${ident.residual_db} dB${ident.pitch_corr != null ? `，音高轨迹相关 ${(Number(ident.pitch_corr) * 100).toFixed(1)}%` : ''}${ident.pitch_resid_p90_cents != null ? `，扣移调残余 P90 ${Number(ident.pitch_resid_p90_cents).toFixed(1)} 音分` : ''}${ident.pitch_abs_median_cents != null ? `，绝对音高差中位 ${Number(ident.pitch_abs_median_cents).toFixed(1)} 音分` : ''}；${ident.aligned ? '整段自动对齐' : '仅有效起点对齐'}）`);
     if (ident.summary) lines.push(ident.summary);
   }
   lines.push(`结论说明：${v.detail || ''}`);

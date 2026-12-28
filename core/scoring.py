@@ -591,6 +591,30 @@ def build_explanations(
                 add(for_real, f"气口—长句长音：{item.get('title', '')}", item.get("detail", ""),
                     0.40 * float(item.get("strength", 0.3)),
                     time_ranges=item.get("time_ranges"), source_key="breath_capacity")
+        # v1.26 麦克风类型—持握姿态—近讲声学一致性（仅旁证，不改分）
+        mp = av.get("mic_posture") or {}
+        if mp.get("applicable"):
+            mp_exp = mp.get("explanations") or {}
+            for item in (mp_exp.get("for_ai") or [])[:3]:
+                add(for_ai, f"麦克风持握—近讲：{item.get('title', '')}", item.get("detail", ""),
+                    0.58 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="mic_posture")
+            for item in (mp_exp.get("for_real") or [])[:1]:
+                add(for_real, f"麦克风持握—近讲：{item.get('title', '')}", item.get("detail", ""),
+                    0.38 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="mic_posture")
+        # v1.26 高跳跃音/快字—口型响应速度与微颤（仅旁证，不改分）
+        hj = av.get("high_jump_posture") or {}
+        if hj.get("applicable"):
+            hj_exp = hj.get("explanations") or {}
+            for item in (hj_exp.get("for_ai") or [])[:3]:
+                add(for_ai, f"高跳跃音/快字口型：{item.get('title', '')}", item.get("detail", ""),
+                    0.60 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="high_jump_posture")
+            for item in (hj_exp.get("for_real") or [])[:1]:
+                add(for_real, f"高跳跃音/快字口型：{item.get('title', '')}", item.get("detail", ""),
+                    0.40 * float(item.get("strength", 0.3)),
+                    time_ranges=item.get("time_ranges"), source_key="high_jump_posture")
     # —— 唱—说声学差异（同段里的唱段与说段混响/底噪/音色/响度是否出现多类断层；仅旁证，不改分） ——
     ss = result.get("speech_song")
     if ss and ss.get("applicable"):
@@ -790,6 +814,25 @@ def build_explanations(
                 "片段开头无前文、伴奏/和声串入、人声分离/降噪/混响、鼻子吸气、侧脸/遮挡/低分辨率/15 fps 抽帧/美颜滤镜都会影响结果，"
                 "口周张开并不能测量肺活量或真实吸气量；支撑比不是呼吸生理测量，且尚无确认 AI 阳性样本校准强/弱门槛；"
                 "该维度只作旁证，不改写 AV 五分量、声画置信度与综合 AI 概率，也不单独定性。"
+            )
+        _mp_lim = av.get("mic_posture") or {}
+        if _mp_lim.get("applicable"):
+            limitations.append(
+                "麦克风类型—持握姿态—近讲声学一致性旁证（v1.26）不识别麦克风品牌/型号，也不自动判断电容麦或动圈麦；"
+                "画面只用 MediaPipe 478 点人脸/口周缺失作为「像手持麦贴嘴遮挡下脸」的代理，音频只用 80–1200 Hz 与 3–8 kHz 能量比、"
+                "人声高于底噪余量作为近讲声学代理。侧脸、低头、手挡脸、口罩、镜头切走都会触发遮挡代理；不同指向性、EQ、压缩、混响、"
+                "伴奏串入、人声分离残留与自动增益都会改变近讲读数。若没有持续遮挡代理（如耳麦、领夹麦、远放）则本旁证不适用；"
+                "仅靠画面与声学无法确认麦克风大振膜是否正对嘴部，必须回放切片并对照人工持握/指向清单（底座大振膜电容麦不应像动圈麦一样手持、"
+                "大振膜麦不应反用、动圈麦近贴时麦头应正对嘴部而非握网罩）。该维度只作旁证，不改写 AV 五分量、声画置信度、综合 AI 概率与同曲判定。"
+            )
+        _hj_lim = av.get("high_jump_posture") or {}
+        if _hj_lim.get("applicable"):
+            limitations.append(
+                "高跳跃音/快字—口型响应速度与微颤旁证（v1.26）由 100 Hz 音高轨迹找 0.28 s 内上跳 ≥3.5 半音的高跳跃音与 1.2 s 内 ≥4 次"
+                "音高切换的快走句，再在 15 fps 口颌网格上检查起跳后 0.30 s 内是否出现足够开口变化及其后持续 4–8 Hz 调制段是否有可见微颤。"
+                "它不是歌词/语音识别；闭口音（m/b/p）、假声/轻声高音、克制口型、远景、侧脸、手持麦遮挡、15 fps 抽帧、美颜磨皮与整体音画偏移"
+                "都可能让真人口型响应看起来慢或平，而 AI 也能学会更大的口型与点头动作。该维度只作旁证，不改写 AV 五分量、声画置信度、"
+                "综合 AI 概率与同曲判定，也不单独定性；请回放对应高跳/快字切片核对口型起势、幅度与微颤。"
             )
     _ss_lim = result.get("speech_song") or {}
     if _ss_lim.get("applicable"):

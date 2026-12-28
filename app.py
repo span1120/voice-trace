@@ -98,7 +98,7 @@ SAME_SONG_DIR: Path = DATA_DIR / "same_song"
 SAME_STATE: dict[str, dict[str, Any]] = {}
 SAME_EVENTS: dict[str, list[dict[str, Any]]] = {}
 SAME_LOCK = threading.Lock()
-# 同曲鉴定只取每条音轨前 4 分钟（另加少量余量供解码/淡入淡出），避免长录屏 Demucs 耗时过久
+# 同曲鉴定默认最多取每条音轨前 6 分钟（另加少量余量供解码/淡入淡出），避免超长录屏 Demucs 耗时过久
 SAME_TRIM_SECONDS = float(SAME_SONG_MAX_SECONDS) + 5.0
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts", ".3gp", ".mpg", ".mpeg"}
 BROWSER_VIDEO_EXTS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -627,7 +627,7 @@ def _same_song_thread(same_id: str) -> None:
                             entry["available"] = False
                             entry["url"] = None
                             entry["reason"] = "远程节点未回传该分轨文件（请将算力节点升级到 v1.22+）"
-                    main_keys = ("mix_both", "vocals_both", "accomp_both", "vocal_diff")
+                    main_keys = ("mix_both", "vocals_aligned_both", "vocals_both", "accomp_both", "vocal_diff")
                     saved_ok = any(bool((saved_mix["tracks"].get(k) or {}).get("available")) for k in main_keys)
                     if saved_ok:
                         saved_mix["available"] = True
@@ -1584,7 +1584,7 @@ def same_song_media(same_id: str, which: str):
 
 @app.get("/api/same-song/{same_id}/audio/{which}")
 def same_song_audio(same_id: str, which: str):
-    """始终返回前 4 分钟试听 mp3（即使源文件是视频）。"""
+    """返回试听 mp3（默认最多前 6 分钟；即使源文件是视频）。"""
     if not re.fullmatch(r"[a-f0-9]{6,20}", same_id):
         raise HTTPException(400, "invalid same-song id")
     which = which.lower()
@@ -2218,6 +2218,53 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             "<table><tr><th>类型</th><th>时间范围 / 证据切片</th><th>音频/画面读数</th><th>气口与支撑</th></tr>"
             + "".join(_bc_rows) + "</table></div>"
         )
+    mic_html = _aux_block_html("麦克风类型—持握姿态—近讲声学一致性（持续演唱帧出现手持麦/手挡下脸式遮挡代理时，80–1200 Hz / 3–8 kHz 能量比与人声余量是否支持近讲；不识别麦克风型号，仅旁证不改分）", (r.get("av_sync") or {}).get("mic_posture") or {}, "持握—近讲不一致指数")
+    _mp = (r.get("av_sync") or {}).get("mic_posture") or {}
+    if _mp.get("available") and _mp.get("applicable"):
+        _mp_info = (r.get("audio") or {}).get("info") or {}
+        _mp_kind = "video" if (_mp_info.get("is_video") or _mp_info.get("has_video")) else "audio"
+        _mp_rows = []
+        for _e in (_mp.get("events") or [])[:16]:
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else [0, 0]
+            _a, _b = float(_tr[0] or 0), float(_tr[1] or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind={_mp_kind}&start={_a:.1f}&end={_b:.1f}"
+            _tag = "持握—近讲不一致" if _e.get("type") == "mic_posture_mismatch" else "持握—近讲一致"
+            _mp_rows.append(
+                f"<tr><td><b>{_tag}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>遮挡代理 {float(_e.get('hold_proxy_ratio') or 0) * 100:.0f}% · 近讲支持 {float(_e.get('near_field_support') or 0):.0f}/100</td>"
+                f"<td>{_esc(_e.get('detail') or '')}</td></tr>"
+            )
+        _cues = ((_mp.get("metrics") or {}).get("manual_cues") or [])
+        _cue_html = "".join(f"<li>{_esc(c)}</li>" for c in _cues)
+        mic_html += (
+            "<div class='card'><b>麦克风持握—近讲事件表（点击切片回放核对麦头方向、握姿与声音是否靠前贴耳）</b>"
+            + ("<table><tr><th>判定</th><th>时间范围 / 证据切片</th><th>读数</th><th>说明</th></tr>" + "".join(_mp_rows) + "</table>" if _mp_rows else "")
+            + (f"<div style='margin-top:8px'><b>人工持握/指向核对清单（软件不识别麦克风型号，须人耳人眼复核）</b><ul>{_cue_html}</ul></div>" if _cue_html else "")
+            + "</div>"
+        )
+    hj_html = _aux_block_html("高跳跃音/快字—口型响应速度与微颤（0.28 s 内上跳 ≥3.5 半音的起跳与 1.2 s 内 ≥4 次音高切换的快走句，检查口颌是否及时充分开口；4–8 Hz 持续调制段检查可见微颤；478 点/15 fps 限制，仅旁证不改分）", (r.get("av_sync") or {}).get("high_jump_posture") or {}, "高跳跃音/快字口型失配指数")
+    _hj = (r.get("av_sync") or {}).get("high_jump_posture") or {}
+    if _hj.get("available") and _hj.get("applicable") and (_hj.get("events") or []):
+        _hj_info = (r.get("audio") or {}).get("info") or {}
+        _hj_kind = "video" if (_hj_info.get("is_video") or _hj_info.get("has_video")) else "audio"
+        _hj_rows = []
+        for _e in (_hj.get("events") or [])[:18]:
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else [0, 0]
+            _a, _b = float(_tr[0] or 0), float(_tr[1] or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind={_hj_kind}&start={_a:.1f}&end={_b:.1f}"
+            _tag = "口型响应失败" if _e.get("verdict") == "failed" else "口型响应通过"
+            _kind_txt = {"jump": "高跳跃音", "fast_run": "快走句/快字", "micro_tremor": "持续调制微颤"}.get(_e.get("type"), _e.get("type") or "")
+            _hj_rows.append(
+                f"<tr><td><b>{_esc(_kind_txt)} · {_tag}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>{_esc(_e.get('title') or '')}</td><td>{_esc(_e.get('detail') or '')}</td></tr>"
+            )
+        hj_html += (
+            "<div class='card'><b>高跳跃音/快字口型事件表（每条均附原视频切片，点击回放逐帧核对起跳口型与微颤）</b>"
+            "<table><tr><th>类型 / 判定</th><th>时间范围 / 证据切片</th><th>摘要</th><th>读数与说明</th></tr>"
+            + "".join(_hj_rows) + "</table></div>"
+        )
     ss_html = _aux_block_html("唱—说声学差异（同段里的候选唱段 vs 说段：混响尾音/底噪、MFCC 音色分布与谱质心、响度；自动分段非语音识别，仅旁证不改分）", r.get("speech_song") or {}, "唱—说声学断层指数")
     accent_html = _aux_block_html("口音—语气拟态一致性（表层音高/响度/明亮度韵律 vs 共振峰/起音构音细节 vs 响度—发声音色联动；不识别口音/情绪/歌词，仅旁证不改分）", r.get("accent_tone") or {}, "口音—语气拟态旁证指数")
     _at = r.get("accent_tone") or {}
@@ -2569,6 +2616,8 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {tech_html}
 {cons_html}
 {breath_html}
+{mic_html}
+{hj_html}
 {mv_html}
 {ss_html}
 {accent_html}

@@ -36,6 +36,8 @@ from .preparation import analyze_preparation, preparation_unavailable
 from .technique_state import analyze_technique_state, technique_unavailable
 from .consonant_posture import analyze_consonant_posture, consonant_posture_unavailable
 from .breath_capacity import analyze_breath_capacity, breath_capacity_unavailable
+from .mic_posture import analyze_mic_posture, mic_posture_unavailable
+from .high_jump_posture import analyze_high_jump_posture, high_jump_posture_unavailable
 
 log = logging.getLogger("voicetrace.av_sync")
 
@@ -1878,6 +1880,59 @@ def analyze_av_sync(
             ),
         })
 
+    # v1.26 麦克风类型—持握姿态—近讲声学一致性：像手持/遮挡下脸时，近讲声学是否支持
+    try:
+        mic_posture = analyze_mic_posture(
+            rows, t_grid, fps, gap_v, iaper_v, jawopen_v, A,
+            audio_source=audio_src,
+            duration_s=analyze_s,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV mic posture analysis failed")
+        mic_posture = mic_posture_unavailable(f"麦克风持握—近讲声学一致性分析异常：{type(e).__name__}: {e}")
+    if mic_posture.get("available") and mic_posture.get("applicable"):
+        metrics["mic_posture"] = mic_posture.get("metrics")
+        _mpm = mic_posture.get("metrics") or {}
+        metrics_cards.append({
+            "label": "麦克风持握—近讲一致",
+            "value": (
+                f"遮挡代理 {float(_mpm.get('hold_proxy_ratio') or 0) * 100:.0f}% · "
+                f"近讲支持 {float(_mpm.get('near_field_support') or 0):.0f}/100 · "
+                f"指数 {mic_posture['score']:.0f}/100"
+            ),
+            "hint": (
+                "持续演唱帧出现手持麦/手挡下脸式遮挡代理，同时低/高频近讲支持不足时提示持握—近讲矛盾；"
+                "不识别麦克风型号，侧脸/低头/手挡脸也会触发，仅旁证不改分；请回放切片并对照人工持握/指向清单"
+            ),
+        })
+
+    # v1.26 高跳跃音/快字—口型响应速度与微颤：快速上跳/快走句是否及时张口、持续调制段是否有可见微颤
+    try:
+        high_jump_posture = analyze_high_jump_posture(
+            t_grid, fps, gap_v, iaper_v, jawopen_v, A,
+            audio_source=audio_src,
+            duration_s=analyze_s,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("AV high jump posture analysis failed")
+        high_jump_posture = high_jump_posture_unavailable(f"高跳跃音/快字口型响应分析异常：{type(e).__name__}: {e}")
+    if high_jump_posture.get("available") and high_jump_posture.get("applicable"):
+        metrics["high_jump_posture"] = high_jump_posture.get("metrics")
+        _hjm = high_jump_posture.get("metrics") or {}
+        metrics_cards.append({
+            "label": "高跳跃音/快字—口型响应",
+            "value": (
+                f"高跳 {_hjm.get('jump_failed', 0)}/{_hjm.get('jump_assessable', 0)} 次失败 · "
+                f"快字偏平 {_hjm.get('fast_run_failed', 0)}/{_hjm.get('fast_run_assessable', 0)} 段 · "
+                f"微颤缺 {_hjm.get('micro_tremor_failed', 0)}/{_hjm.get('micro_tremor_assessable', 0)} 段 · "
+                f"指数 {high_jump_posture['score']:.0f}/100"
+            ),
+            "hint": (
+                "0.28 s 内上跳 ≥3.5 半音的高跳跃音、1.2 s 内 ≥4 次音高切换的快走句，检查口颌是否及时充分开口；"
+                "4–8 Hz 持续调制段检查口颌可见微颤；闭口音/假声/15 fps 抽帧/滤镜会漏检，仅旁证不改分"
+            ),
+        })
+
     # 9) 绘图（失败不影响主结果）
     plot_url = None
     try:
@@ -1909,6 +1964,8 @@ def analyze_av_sync(
         "technique_state": technique_state,
         "consonant_posture": consonant_posture,
         "breath_capacity": breath_capacity,
+        "mic_posture": mic_posture,
+        "high_jump_posture": high_jump_posture,
         "metrics": metrics,
         "metrics_cards": metrics_cards,
         "frames": frames_out,

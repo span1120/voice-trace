@@ -2,6 +2,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.26.0] — 2026-12-28
+
+### 新增
+
+- **同曲鉴定：双干声整段自动对齐、时间伸缩拼合与同源判定升级（`core/same_song.py`、`core/same_song_mix.py`）**：
+  - 比较上限由 4 分钟放宽到 **6 分钟**（`MAX_COMPARE_SECONDS=360.0`、`MAX_CHROMA_FRAMES=4000`、`MAX_PITCH_FRAMES=40000`），`metrics["dtw"]` 保留粗对齐 `warp_ta/warp_tb`。
+  - 粗对齐改为 **10 fps 音级 + MFCC 联合特征**（自动整体移调搜索，零静音帧用常数单位向量避免 cosine NaN）跑 `librosa.sequence.dtw(metric="cosine", global_constraints=False, backtrack=True)`；失败回退硬半音音级 DTW 或 `compare_takes_dtw`。
+  - 细对齐改为 **100 fps 带斜率惩罚的带状动态规划**：粗映射 ±150 ms 带、步长 ≤3 帧、跳步罚 0.12、斜率罚 `0.05×(局部速度−1.0)²`、相对粗映射偏移罚 0.0025/帧；再用 1 s 块/0.25 s 步、±250 ms 宽搜（相关阈 0.65、峰值 98% 内取离 0 最近、3 点中值滤波）估计残差时移并做平滑；B 干声按连续映射时间伸缩到 A 时间轴（不改音高）。
+  - 试听轨增至 11 条：`SAME_MIX_TRACK_ORDER` 新增/调整 `vocals_aligned_both`（对齐双干声拼合，默认主听）、`vocals_aligned_diff`（对齐反相差异）、`b_vocals_aligned`（B 干声对齐到 A 时间轴，同秒 A/B 切换）；若全局相关 <−0.25 先翻正 B；旧 `vocals_both/vocal_diff/mix_both` 等保留回退。
+  - 身份判定新增**音高轨迹分支**：`contour_ultra`（`pitch_corr≥0.993`、扣整体移调后残余 P90≤8 音分、重叠≥2 s）可判 `near_identical`（音高轨迹同源级强旁证），`contour_strong`（`pitch_corr≥0.985`、残余 P90≤15 音分）可判 `very_similar`；保留波形相关 0.95/0.82/0.62 与绝对音高差 25/60/120 音分档位；输出 `wave_corr/pitch_corr/pitch_resid_p90_cents/pitch_abs_median_cents/time_scale_ratio/aligned/residual_correction_ms` 等字段。仍只作整段听审旁证、不单独定性 AI。
+  - 合成验证：完全同源 `wave_corr≈0.9996, residual_db≈−28.8, near_identical`；2% 加速 +34 音分同源 `pitch_corr≈0.999, pitch_resid_p90≈1.9 → near_identical（音高轨迹同源级）`；移调 +2 半音 `different_pitch`；不同旋律 `different/different_pitch`；0.25 s 前导静音延迟同源可粗对齐并判 `near_identical`。
+- **麦克风类型—持握姿态—近讲声学一致性旁证（视频，`core/mic_posture.py` → `av_sync.mic_posture`，只作旁证不改分）**：不识别麦克风品牌/型号、不自动判断电容/动圈麦、不新增模型。持续演唱活跃帧（`voiced` 且 `db≥max(底噪+6,−42)`）中以 `rows.ok=0` 或内唇 `gap/iaper` 缺失作为「像手持麦/手挡下脸贴嘴」遮挡代理 `hold_proxy_ratio`；≥0.18 才适用（耳麦/领夹麦/远放不适用）。音频近讲支持 `support=100×s_ratio×(0.65+0.35×s_floor)`，其中 `s_ratio=clip(((10log10((low+0.01)/(hf+0.005)))+2)/14,0,1)`（80–1200 Hz vs 3–8 kHz）、`s_floor=clip(((db−noise_floor)−10)/16,0,1)`。综合 `score_raw=50+(near_mismatch−50)×(0.55+0.45×occ_strength)`，`occ_strength=clip((hold−0.18)/(0.42−0.18),0,1)`；人声来源 conf=0.86、混音 0.66；`score=50+(raw−50)×conf`。1 s 窗/0.5 s 步，遮挡≥0.22 且支持≤38 记失配窗、≥0.22 且支持≥58 记一致窗，合并 ≥0.8 s 才强、≥0.5 s 才弱；≥64 且（累计失配 ≥0.8 s 或遮挡 ≥0.42）强疑点，≥56 且（累计 ≥0.5 s 或遮挡 ≥0.18）弱疑点，≤42 且 3 段支持 ≥58 → natural，其余封顶 55/63.5。输出 6 条人工持握/指向核对清单（底座大振膜电容麦应固定底座正对嘴、不应整只拿起手持/握网罩/反用；动圈麦近贴网罩正对嘴 2–8 cm；耳麦/领夹麦不适用等）与逐窗事件切片。
+- **高跳跃音/快字—口型响应速度与微颤旁证（视频，`core/high_jump_posture.py` → `av_sync.high_jump_posture`，只作旁证不改分）**：15 fps 口颌 `gap/iaper/jawOpen` 稳健 z 合成可见开口度（原始波动低于测量底限的通道不参与，避免把静止噪声放大；全部静止返回 0）。100 Hz 音高轨迹找：① **高跳跃音**——0.28 s 内上跳 ≥3.5 半音（间隔 ≥0.35 s），要求起跳前 0.40 s 到起跳后 0.45 s 口颌峰值变化 ≥max(0.10σ, 1.6×底限) 且半幅变化用时 ≤0.30 s，否则「口型响应慢/平」；② **快字/快走句**——1.2 s 窗内相邻 0.10 s 音高切换 ≥1 半音、合并 0.18 s 内重复后 ≥4 次且有声占比 ≥55%，口颌帧间运动中位需 ≥max(0.055σ/帧, 1.6×底限)；③ **持续调制微颤**——0.75 s 窗/0.25 s 步，音频 0.25 s 趋势残差调制 `sqrt(clip(res_midi,0)²+(res_db/6)²)` P80≥0.18 且 ≥0.55 s，画面口颌去 0.33 s 趋势残差 std <0.010σ 记缺可见微颤。权重 0.55/0.20/0.25（可用者归一），单分量 `50+45×clip((fail_rate−0.15)/0.55,−1,1)`；可评事件 <3 不适用；conf=clip(0.66+0.22×min(1,事件数/12),0.66,0.90)（混音 ×0.90）；强疑点需 ≥64、失败 ≥3、失败率 ≥50% 且高跳失败率 ≥40%，弱疑点 ≥56、失败 ≥2、失败率 ≥30% 且高跳失败率 ≥25%，其余封顶 55/63.5；≤42 且过半通过为 natural。
+- **接入与展示**：`core/av_sync.py` 在气口模块后调用并写入 `metrics`、`metrics_cards`、顶层 `mic_posture` 与 `high_jump_posture`；`core/scoring.py` 增加两条旁证证据链（`source_key="mic_posture"/"high_jump_posture"`，权重 0.58/0.60，带 `time_ranges`）与 2 条 limitations，不改分；`core/evidence_clips.py` 新增两个 scope 并自动生成可回放切片；`static/app.js` 结果页新增 `micBlock`/`highJumpBlock` 面板、两条顶部 chip、复制结论，同曲页适配 11 轨默认 `vocals_aligned_both`、A/B 同轴切换、新 identity 字段与 6 分钟文案；科普页新增第 17/18 条观察法；技术原理页新增同曲 v1.26 对齐拼合说明与两条旁证完整公式/阈值/局限；`app.py` 打印报告新增 `mic_html`/`hj_html` 辅助块、事件表与切片链接。
+
+### 测试与验证
+
+- 新增 `tests/test_mic_posture.py`（5 项）、`tests/test_high_jump_posture.py`（3 项）、`tests/test_same_song_mix.py` 新增 `TestAlignedVocalIdentity`（2 项）并更新旧字段；全套 **137 项**单测通过（原有 127 项 + 本轮 10 项，纯 numpy 合成，无需 GPU/权重）。
+- 缓存真实视频样本（`data/jobs/24087f542c30/source.mp4`）跑通 `analyze_av_sync`：`high_jump_posture` 可评 7 事件（高跳 3 次失败 1 次、快走句 2 段失败 0、调制段 2 段失败 0）→ normal 51.9；`mic_posture` 人脸覆盖率 99.6%、无遮挡代理 → 不适用，未误报。
+- `node --check static/app.js`、Python `py_compile` 通过。
+
+### 边界
+
+- 三个模块均为可解释旁证，不新增模型权重，不改模型、AV 五分量、声画置信度、综合 AI 概率与同曲五维/判定，不单独定性；同曲对齐受版本/段落差异、变速、分离残留与响应敏感影响，低波形相关不能反推真人（用音高轨迹分支兜底）；麦克风持握不识别型号、侧脸/低头/手挡脸会触发遮挡代理、耳麦/领夹麦不适用；高跳跃/快字受闭口音、假声、克制唱法、15 fps 抽帧、遮挡、美颜磨皮与整体音画偏移影响，478 点看不到舌头/声带。所有疑点须回放切片并对照人工清单核对。
+
 ## [1.25.0] — 2026-12-28
 
 ### 新增
