@@ -651,6 +651,18 @@ def build_explanations(
             add(for_real, f"口音—语气拟态：{item.get('title', '')}", item.get("detail", ""),
                 0.38 * float(item.get("strength", 0.3)),
                 time_ranges=item.get("time_ranges"), source_key="accent_tone")
+    # —— 廉价 AI 声学机械感（过纯高频谐波 / 固定正弦颤音 / 死平力度包络；仅旁证，不改分） ——
+    mf = result.get("mechanical_feel")
+    if mf and mf.get("applicable"):
+        mf_exp = mf.get("explanations") or {}
+        for item in (mf_exp.get("for_ai") or [])[:3]:
+            add(for_ai, f"声学机械感：{item.get('title', '')}", item.get("detail", ""),
+                0.58 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="mechanical_feel")
+        for item in (mf_exp.get("for_real") or [])[:2]:
+            add(for_real, f"声学机械感：{item.get('title', '')}", item.get("detail", ""),
+                0.40 * float(item.get("strength", 0.3)),
+                time_ranges=item.get("time_ranges"), source_key="mechanical_feel")
     # —— 发音/咬字动力学（音频旁证，不改概率） ——
     ar = result.get("articulation")
     if ar and ar.get("applicable"):
@@ -874,6 +886,16 @@ def build_explanations(
             "响度自动化、Demucs 分离、降噪/去齿音、混响、低码率与 16 kHz 分析带宽都会造成假脱耦或漏检；"
             "共振峰由 LPC 估计、起音峰只是频谱通量代理，不是构音器官或情绪测量。该维度只作可解释旁证，不改写 AV 五分量、声画置信度、"
             "综合 AI 概率、同曲五维评分与任何判决阈值；未检出脱耦不能证明真人。"
+        )
+    _mf_lim = result.get("mechanical_feel") or {}
+    if _mf_lim.get("applicable"):
+        limitations.append(
+            "廉价 AI 声学机械感旁证（v1.28）只测三类线索：① 2–7 kHz 高频谐波周期性（HF-HNR）异常高叠加谱平坦度异常低（过纯/声码器式纹理）；"
+            "② 4–8 Hz 颤音在多数长音上持续出现且正弦拟合纯度高，或平直长音去趋势音高微扰极小；③ 持续段 100 ms 能量包络去 0.31 s 趋势后的微起伏过低。"
+            "它针对常见廉价 AI 歌声/声码器的「机械感」，没有检出不能证明真人——高级神经声码器可加入气声、颤音漂移与力度微动态来伪装；"
+            "反过来，强降噪/去齿音、压缩/限制器、修音、EQ、低码率、MIDI 音源/合成器与 Demucs 分离人声也可能制造过纯纹理、规整颤音或死平包络；"
+            "仅分析前 60 秒、16 kHz 单声道，说唱/短音/大量停顿会让分量不可用并自动收缩置信度。该维度只作可解释旁证，不改写 AV 五分量、声画置信度、"
+            "综合 AI 概率、同曲五维评分与任何判决阈值；所有疑点需回放原文件切片核对。"
         )
     _mv_lim = result.get("multivoice") or {}
     if _mv_lim.get("applicable"):

@@ -2326,6 +2326,26 @@ def _render_report_html(r: dict[str, Any], job_id: str) -> str:
             "<table><tr><th>类型</th><th>时间范围 / 证据切片</th><th>读数与说明</th></tr>"
             + "".join(_at_rows) + "</table></div>"
         )
+    mechanical_html = _aux_block_html("廉价 AI 声学机械感（2–7 kHz 过纯高频谐波 / 4–8 Hz 固定正弦颤音或零微扰平直音 / 持续段力度包络死平；针对廉价声码器式机械感，高级 AI 可伪装，仅旁证不改分）", r.get("mechanical_feel") or {}, "声学机械感旁证指数")
+    _mf = r.get("mechanical_feel") or {}
+    if _mf.get("available") and _mf.get("applicable") and (_mf.get("events") or []):
+        _mf_info = (r.get("audio") or {}).get("info") or {}
+        _mf_kind = "video" if (_mf_info.get("is_video") or _mf_info.get("has_video")) else "audio"
+        _mf_rows = []
+        for _e in (_mf.get("events") or [])[:16]:
+            _tr = _e.get("time_range") if isinstance(_e.get("time_range"), list) else [0, 0]
+            _a, _b = float(_tr[0] or 0), float(_tr[1] or 0)
+            _href = f"/api/jobs/{job_id}/evidence-clip?kind={_mf_kind}&start={_a:.1f}&end={_b:.1f}"
+            _mf_rows.append(
+                f"<tr><td><b>{_esc(_e.get('label') or '')}</b></td>"
+                f"<td>{_a:.2f}–{_b:.2f} s（{float(_e.get('duration_s') or 0):.2f} s）<br><small><a href='{_href}' target='_blank' rel='noopener'>切片 {_a:.1f}–{_b:.1f} s</a></small></td>"
+                f"<td>{_esc(_e.get('detail') or '')}</td></tr>"
+            )
+        mechanical_html += (
+            "<div class='card'><b>声学机械感事件表（每条均附原视频/音频切片，点击回放核对声码器式金属音、固定颤音、平直音高或死平力度）</b>"
+            "<table><tr><th>类型</th><th>时间范围 / 证据切片</th><th>读数与说明</th></tr>"
+            + "".join(_mf_rows) + "</table></div>"
+        )
     _mv = r.get("multivoice") or {}
     if _mv.get("available") and _mv.get("applicable") and (_mv.get("events") or []):
         _mv_info = (r.get("audio") or {}).get("info") or {}
@@ -2662,6 +2682,7 @@ ul{{margin:6px 0;padding-left:20px}} li{{margin-bottom:7px}}
 {mv_html}
 {ss_html}
 {accent_html}
+{mechanical_html}
 <h2>多维取证证据矩阵</h2><table><tr><th style="width:150px">维度</th><th>实测与解释</th><th style="width:90px">AI/异常倾向</th></tr>{rows_dims}</table>
 <p class="muted">声学维度分数越高越偏 AI；声画跨模态一致性的分数越高表示口型/表情与声音越不一致（仅作辅助，置信度足够时对综合分做上限 ±0.40 logit 的保守调整）。</p>
 {f'<h2>法证频谱图</h2><img src="{spec_url}" style="width:100%;border:1px solid #1e2c3b;border-radius:12px">' if spec_url else ''}

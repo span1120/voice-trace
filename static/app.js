@@ -542,7 +542,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · v1.27</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · v1.28</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">把任意带声音的文件交给声鉴：<b>2 个 2026 最新旗舰神经判别模型独立投票</b>，叠加 <b>AudioSet 内容理解、WavLM 说话人向量、Demucs 人声分离、SOFIA 歌声专项</b>，再从<b>频谱天花板、谐波纹理、微韵律、说话人一致性、瞬态接缝、来源元数据</b>六维做声学取证，实时给出 0–100 的 AI 倾向分数。另加<b>人声修音检测</b>（F0 是否被吸附到半音网格）、<b>视频画面逐帧 AI 检测</b>（Smaug + CommunityForensics + 人脸复核）与 <b>声画跨模态一致性</b>（MediaPipe 478 点口型/表情时序 vs 音节能量、元音 F1、基频，新增「音高—表情/口型耦合」判断是「声音牵动表情」还是「表情只跟着音量表演」），以及<b>人声生理约束筛查</b>（跨音区音色是否统一到不像换声、大动态跨度下是否仍保持同一音色、音高是否带来应有的力量/明亮度变化、长乐句是否缺气口）。把「为什么」拆开讲清楚。语音、歌声、视频都能测。</p>
     <div class="hero-stats">
@@ -1790,6 +1790,49 @@ function renderResult(r) {
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 口音—语气拟态一致性的局限与复核建议</h3><ul>${(at.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>`;
   })();
 
+  // ===== 廉价 AI 声学机械感（高频过纯谐波 / 固定正弦颤音 / 死平力度包络） =====
+  const mechanicalFeelBlock = (() => {
+    const mf = r.mechanical_feel || {};
+    if (!(mf.available && mf.applicable)) return '';
+    const mfTone = (mf.verdict === 'suspicious' || mf.verdict === 'weak') ? 'ai' : (mf.verdict === 'natural' ? 'real' : 'neutral');
+    const mfComponentsHtml = (mf.components || []).map((c) => {
+      const scv = clamp(Number(c.score || 0), 0, 100);
+      return `<div class="pv-comp"><div class="pv-comp-top"><b>${esc(c.name || c.key || '')}<small style="font-weight:400;color:var(--muted)"> · 权重 ${(Number(c.weight || 0) * 100).toFixed(0)}%</small></b><span>${scv.toFixed(0)}<small> / 100 机械倾向</small></span></div><div class="pv-comp-bar"><i style="width:${scv}%"></i><em class="pv-mid" title="50 = 中性"></em></div><div class="pv-comp-detail"><b>${esc(c.headline || '')}</b>　${esc(c.detail || '')}</div></div>`;
+    }).join('');
+    const mfMetricsHtml = (mf.metrics_cards || []).map((m) => `<div class="pv-metric"><span>${esc(m.label || '')}</span><b>${esc(m.value || '—')}</b><small>${esc(m.hint || '')}</small></div>`).join('');
+    const mfKind = isVideo ? 'video' : 'audio';
+    const mfRows = (mf.events || []).slice(0, 16).map((e) => {
+      const a = Number((e.time_range || [0, 0])[0] || 0), b = Number((e.time_range || [0, 0])[1] || 0);
+      const href = r.job_id ? `/api/jobs/${encodeURIComponent(r.job_id)}/evidence-clip?kind=${mfKind}&start=${a.toFixed(1)}&end=${b.toFixed(1)}` : '';
+      const toneCls = ['vocoder_texture', 'synthetic_vibrato', 'flat_pitch_micro', 'flat_envelope'].includes(e.type) ? 'ai_soft' : 'neutral';
+      return `<tr><td><span class="chip ${toneCls}" style="padding:1px 6px;font-size:10.5px">${esc(e.label || e.type || '')}</span></td><td>${a.toFixed(2)}–${b.toFixed(2)} s（${Number(e.duration_s || 0).toFixed(2)} s）<br><small>${href ? `<a href="${href}" target="_blank" rel="noopener">切片 ${a.toFixed(1)}–${b.toFixed(1)} s ↗</a>` : '—'}</small></td><td>${esc(e.detail || '')}</td></tr>`;
+    }).join('');
+    const mfForReal = (mf.explanations?.for_real || []).slice(0, 3);
+    const mfPartial = mf.metrics?.partial_components ? '<span class="chip neutral">仅部分分量可用 · 置信度收缩</span>' : '';
+    return `
+    <div class="section-head"><div><div class="eyebrow">CHEAP-AI MECHANICAL FEEL</div><h2>廉价 AI 声学机械感：声码器式过纯高频、固定正弦颤音与死平力度包络</h2><p>v1.28 新增的音频旁证：不少廉价 AI 假唱/歌声合成/实时声码器听感机械、金属味重，其实在声学上会留下三类过度规整的痕迹：① <b>声码器式高频谐波纹理（40%）</b>——2–7 kHz 高频谐波周期性（HF-HNR）异常高、谱平坦度异常低，声音“过于纯净”，缺少真人气声、摩擦噪声与声门不规则性；② <b>音高/颤音机械规整（34%）</b>——几乎每个长音都带同一频率/深度的正弦颤音，或平直长音去趋势后的音高微扰只有几音分；③ <b>持续段力度包络死平（26%）</b>——100 ms 能量包络去掉 0.31 s 慢趋势后几乎没有呼吸与共鸣带来的 1–3 Hz 微起伏。它针对的是<b>容易听出机械感的廉价 AI</b>；高级神经声码器可以加入气声、颤音漂移与动态微动态来伪装，强降噪/压缩/修音也会制造类似规整，只作旁证，不改写综合 AI 概率。</p></div><div class="sh-side"><span class="chip ${mfTone}">${esc(mf.label || '')}</span></div></div>
+    <section class="pv-hero panel">
+      <div class="pv-hero-grid">
+        <div class="pv-score tone-${mfTone}">
+          <div class="pv-score-k">声学机械感旁证指数</div>
+          <div class="pv-score-big"><b>${Number(mf.score || 0).toFixed(0)}</b><small>/ 100</small></div>
+          <div class="pv-score-sub">50 = 中性 · ≥64 且至少两分量≥62（或单分量≥84）并满足时长门槛为强旁证 · ≥56 且至少一分量≥62 为弱疑点（仅旁证）</div>
+          <div class="pv-tags"><span class="chip">${mf.source === 'vocals' ? '基于分离人声轨' : (mf.source === 'mix' ? '基于混音音轨' : '麦克风实时音频')}</span><span class="chip">有效浊音 ${Number(mf.metrics?.voiced_seconds || 0).toFixed(1)} s</span><span class="chip">可疑累计 ${Number(mf.metrics?.suspicious_seconds || 0).toFixed(1)} s</span>${mfPartial}<span class="chip neutral">不参与概率融合</span></div>
+        </div>
+        <div>
+          <div class="dim-headline">${esc(mf.headline || '')}</div>
+          <p class="dim-summary">${esc(mf.summary || '')}</p>
+          <div class="pv-components">${mfComponentsHtml}</div>
+        </div>
+      </div>
+    </section>
+    <section class="pv-metrics-grid">${mfMetricsHtml}</section>
+    ${mfRows ? `<div class="seg-table-wrap" style="margin-top:10px"><table class="mini-table"><thead><tr><th>机械感类型</th><th>时间范围 / 对应切片</th><th>读数与说明</th></tr></thead><tbody>${mfRows}</tbody></table></div><p class="extra-note">上表按可疑时长排序；每行附原视频/音频切片，建议戴耳机回放核对那段是否真有金属声码器味、机械固定颤音、零微扰平直音或死平力度，并对照原始未处理文件排除强降噪/压缩/修音影响。</p>` : ''}
+    <section class="panel panel-pad reveal" style="margin-top:14px"><h3>${icon('sliders', 16)} 本次达到阈值的声学机械感线索</h3>${reasonList((mf.explanations?.for_ai || []).slice(0, 4), '未发现声码器式过纯高频、固定正弦颤音、零微扰平直音或死平力度包络；这可能说明它不靠廉价声码器，也可能是高级 AI 刻意加入了气声与动态微扰，不能反推真人。')}</section>
+    ${mfForReal.length ? `<p class="extra-note" style="margin-top:8px"><b>同向/自然线索：</b>${mfForReal.map((x) => esc(x.title || '')).join('；')}</p>` : ''}
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 声学机械感旁证的局限与复核建议</h3><ul>${(mf.explanations?.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>`;
+  })();
+
   // ===== 视频画面 AI 检测 =====
   const vis = r.visual || {};
   const vEx = vis.explanations || {};
@@ -2282,6 +2325,7 @@ function renderResult(r) {
   if (mvAvail) chips.push(`<span class="chip ${mvTone}">多声源 ${Number(mv.score || 0).toFixed(0)} / 100 · ${esc(mv.label || '')}</span>`);
   if (r.speech_song?.available && r.speech_song?.applicable) chips.push(`<span class="chip ${(r.speech_song.verdict === 'suspicious' || r.speech_song.verdict === 'weak') ? 'ai' : (r.speech_song.verdict === 'natural' ? 'real' : 'neutral')}">唱—说差异 ${Number(r.speech_song.score || 0).toFixed(0)} / 100 · ${esc(r.speech_song.label || '')}</span>`);
   if (r.accent_tone?.available && r.accent_tone?.applicable) chips.push(`<span class="chip ${(r.accent_tone.verdict === 'suspicious' || r.accent_tone.verdict === 'weak') ? 'ai' : (r.accent_tone.verdict === 'natural' ? 'real' : 'neutral')}">口音语气拟态 ${Number(r.accent_tone.score || 0).toFixed(0)} / 100 · ${esc(r.accent_tone.label || '')}</span>`);
+  if (r.mechanical_feel?.available && r.mechanical_feel?.applicable) chips.push(`<span class="chip ${(r.mechanical_feel.verdict === 'suspicious' || r.mechanical_feel.verdict === 'weak') ? 'ai' : (r.mechanical_feel.verdict === 'natural' ? 'real' : 'neutral')}">声学机械感 ${Number(r.mechanical_feel.score || 0).toFixed(0)} / 100 · ${esc(r.mechanical_feel.label || '')}</span>`);
   if (vis.available) chips.push(`<span class="chip ${vTone}">画面 AI ${Number(vis.p_ai || 0).toFixed(1)}% · ${esc(vis.label || '')}</span>`);
   if (av.available && av.applicable) chips.push(`<span class="chip ${avTone}">声画一致性 ${Number(av.score || 0).toFixed(0)} / 100 · ${esc(av.label || '')}</span>`);
   if (pe.available && pe.applicable) chips.push(`<span class="chip ${peTone}">语气—表情 ${Number(pe.score || 0).toFixed(0)} / 100 · ${esc(pe.label || '')}</span>`);
@@ -2424,6 +2468,8 @@ function renderResult(r) {
   ${speechSongBlock}
 
   ${accentToneBlock}
+
+  ${mechanicalFeelBlock}
 
   ${visualBlock}
 
@@ -2776,6 +2822,8 @@ function initResultInteractions(r, ctx) {
     if (ssC.available && ssC.applicable) extra.push(`唱—说声学差异指数：${Number(ssC.score || 0).toFixed(0)} / 100（${ssC.label || ''}；候选唱段 ${Number(ssC.metrics?.song_duration || 0).toFixed(1)} s / 说段 ${Number(ssC.metrics?.speech_duration || 0).toFixed(1)} s，混响尾音/底噪/音色/响度对比，仅旁证，不改分）`);
     const atC = r.accent_tone || {};
     if (atC.available && atC.applicable) extra.push(`口音—语气拟态一致性指数：${Number(atC.score || 0).toFixed(0)} / 100（${atC.label || ''}；韵律—构音脱耦 ${Number(atC.metrics?.decoupled_seconds || 0).toFixed(2)} s、响度—音色脱耦 ${Number(atC.metrics?.effort_decoupled_seconds || 0).toFixed(2)} s；不识别口音/情绪，仅旁证，不改分）`);
+    const mfC = r.mechanical_feel || {};
+    if (mfC.available && mfC.applicable) extra.push(`廉价 AI 声学机械感旁证指数：${Number(mfC.score || 0).toFixed(0)} / 100（${mfC.label || ''}；HF-HNR ${mfC.metrics?.hf_hnr_median_db ?? '—'} dB、2–7 kHz 平坦度 ${mfC.metrics?.hf_flatness_median ?? '—'}、固定颤音纯度 ${mfC.metrics?.vibrato_purity_median ?? '—'}、力度微起伏 ${mfC.metrics?.envelope_ripple_median_db ?? '—'} dB、可疑累计 ${Number(mfC.metrics?.suspicious_seconds || 0).toFixed(1)} s；仅旁证，不改分）`);
     if (sc.consensus_calibration?.applied) extra.push(`v1.9 跨源强一致校准（${sc.consensus_calibration.matched === 'strong' ? '强一致' : '中高一致'}）：${Number(sc.consensus_calibration.before_pct ?? 0).toFixed(1)}% → ${Number(sc.consensus_calibration.after_pct ?? sc.p_ai ?? 0).toFixed(1)}%（证据下限 ${Number(sc.consensus_calibration.floor_pct ?? 0).toFixed(0)}%；AASIST4/Spectra/SOFIA 与整曲 AST-Music 多源同向）`);
     const txt = `【声鉴 VoiceTrace 检测结论】\n文件：${r.filename}\n类型：${r.content?.type_label || ''}\n结论：${v.label || ''}\n综合 AI 概率：${r.content?.content_type === 'music' ? '不适用（纯音乐）' : Number(sc.p_ai).toFixed(1) + '%'}\n置信度：${sc.confidence?.score} / 100（${sc.confidence?.label}）${extra.length ? '\n' + extra.join('\n') : ''}\n${r.explanations?.summary || ''}\n（统计性取证判断，不等同于司法鉴定）`;
     try { await navigator.clipboard.writeText(txt); toast('结论已复制到剪贴板', 'ok'); } catch (e) { toast('复制失败，请手动选择文本', 'err'); }
@@ -3062,6 +3110,18 @@ const GUIDE_EYE_CUES = [
       ['别误判', '没有人体姿态模型时软件只能看头动，看不到肩部与全身舞蹈；摄像头晃动、裁切、变焦也可伪装大幅动作。训练有素的歌手、舞者、偶像、使用无线耳返或长期舞台经验者可以边跳边稳，强压缩/限制器/修音/后期也会把气息起伏抹平；反过来，有人天生表情少、高音不闭眼、只习惯皱眉，有人戴墨镜、刘海遮眼、远景或侧脸，15 fps 抽帧与美颜磨皮会漏掉细微表情。表情是弱旁证，不能单凭「动作大、表情少」指控假唱，必须回放原视频切片并结合气口、口型、高音吃力与整段一致性综合判断。', 'caution'],
     ],
     link: '舞台动作—气息稳定性与高音表情（大幅动作×气息超稳 / 高难段动作不收敛 / 高音区闭眼·挤眼·面颊·皱眉·下颌多通道协同缺失；头动为上半身代理，仅旁证不改分，可回放切片）',
+  },
+  {
+    num: '20', kind: 'ear', tag: '听 · 廉价 AI 机械感',
+    title: '人声机械感很重、一股电子金属味，往往是比较廉价的 AI 假唱，反而容易听出来',
+    lead: '很多廉价 AI 假唱靠声码器/拼接直接生成人声，声音容易发紧、发硬、发亮得过头；而高级 AI 会刻意加进气声、颤音漂移和力度起伏来伪装。机械感重是很有用的第一道线索，但不能只凭“听着像电子音”就下结论。',
+    rows: [
+      ['听什么', '① <b>高频是否“太纯”</b>：长音里该有的气声、唇齿摩擦、细微沙沙声几乎听不到，高频像一条干净的电子线，甚至带金属光泽或机器人味；② <b>颤音是否像机器打拍子</b>：每个长音都颤，而且频率、幅度、波形几乎一模一样，缺少真人颤音会有的快慢起伏、深浅变化与重新起颤；③ <b>长音力度是否死平</b>：持续长音里声音不喘、不抖、没有自然的鼓起与回落，像音量旋钮被钉死；④ <b>断句与尾音是否过于整齐</b>：每句收尾都像被刀切齐，缺少真人换字、吞音与气息衰减。'],
+      ['为什么', '真人发声带声门不规则振动、呼吸噪声、口腔摩擦和肌肉微颤，所以高频不会是绝对纯净的周期波，长音也总会有一点音高与力度的自然漂移。廉价声码器/纯谐波合成器为求清晰会把高频做得过纯、颤音做成固定正弦 LFO、力度压成死平包络，听感就机械、金属、机器人；高级神经声码器可以加入气声、微颤与动态来伪装。'],
+      ['当场试', '① 戴耳机找一段 5 秒以上的长音或高音：先听有没有气声/唇齿噪声，再听颤音是否每拍都一模一样；② 用手机慢放或看软件的声学机械感面板：高频 HNR 异常高、2–7 kHz 平坦度异常低、颤音纯度异常高、力度微起伏过低会分别标出；③ 对照原始无损文件，排除强降噪、去齿音、压缩、修音、低码率与混响造成的“过干净”。'],
+      ['别误判', '强降噪/去齿音/压缩/限制器/修音/低码率/合成器或 MIDI 伴奏、人声分离也会把真人声音处理得过于干净；高级 AI 可以加入气声与微动态而不露机械感，所以<b>没检出机械感不能证明真人</b>；说唱、短音、大量停顿可能样本不足。机械感只作旁证，不能单凭“好听/不好听”“电子味”指控，要结合口型、生理约束、气口、口音语气拟态与声画一致性核对。', 'caution'],
+    ],
+    link: '廉价 AI 声学机械感（声码器式过纯高频谐波 40% / 固定正弦颤音或零微扰平直音 34% / 死平力度包络 26%；仅旁证不改分，事件可回放切片）',
   },
 ];
 
@@ -4100,6 +4160,8 @@ function renderInteract() {
 
   <div class="guide-note guide-note--amber reveal">${icon('shield', 15)}<span><b>先约定三条底线：</b>① 互动前先礼貌询问：“方便做个现场小测试吗？不方便没关系。”对方拒绝就停止。② 一次只改一个变量（改词、改调或停顿），不连珠炮式逼问，不逼高音/破音、不要求危险动作。③ 互动记录只是“疑点线索”，不是判决；不能仅凭它公开指控、网暴或骚扰任何人，尤其不要把“不会即兴、拒绝配合、一次破音”当证据。</span></div>
 
+  <div class="guide-note guide-note--cyan reveal">${icon('info', 15)}<span><b>先听一层“机械感”：</b>廉价 AI 假唱常带很重的电子味、金属味、机器人味——高频过纯缺少气声、每个长音都是同频同幅的固定颤音、长音力度像被钉死。这类对手<b>互动时可能露破绽，听感上也较好分辨</b>；高级 AI 会把气声、颤音漂移与力度微动态一起做出来，更像真人，需要靠改词、改调、破音、战术停顿、气口、口颌与声画一致性等更多层去问。听到机械感可作第一条线索，但不要只凭“像电子音”就公开指控，请把原文件交给检测台的「廉价 AI 声学机械感」面板核对对应音频切片。</span></div>
+
   <div class="section-head">
     <div><div class="eyebrow">PART 01 · KNOW THE LAYERS</div><h2>先看懂对手：不同价位/架构，破绽出在不同层</h2><p>下面是按典型技术路线分的四档，不是品牌名单；价格不等于架构，同一产品可能叠加预录、换脸、实时变声。看它“倒在哪一层”，比猜它“是什么牌子”有用。</p></div>
   </div>
@@ -4405,6 +4467,18 @@ function renderTech() {
       <tr><td><b>③ 持续调制段可见微颤（25%）</b></td><td>有音频 4–8 Hz 调制的持续段（≥0.55 s）逐段比较画面口颌去趋势残差 std 与 0.010σ；不足 3 个可评事件时整模块返回不适用；单分量公式同上。</td><td>真人强颤音/高音用力时喉部、下巴、嘴唇常出现同频微抖；音频有强 4–8 Hz 颤音或快速调制但画面口唇/下颌长段完全静止，可能口型只是机械门控。</td><td>喉部主导颤音、闭口哼鸣、轻颤音（调制 &lt;0.18 不纳入）、面部克制、低帧率抽样把微颤平均掉、磨皮与压缩、遮挡都可能误报；晃头/点头动作也可能冒充微颤，只作旁证。</td></tr>
     </tbody></table>
     <p class="extra-note">评分与门槛：三分量可用者按 0.55/0.20/0.25 重新归一加权得 <span class="mono">raw</span>；可评事件少于 3 个返回「不适用」。<span class="mono">conf = clip(0.66 + 0.22×min(1, 可评事件数/12), 0.66, 0.90)</span>，混音输入 ×0.90；<span class="mono">score = 50 + (raw − 50)×conf</span>。<b>强疑点</b>需 score ≥64、失败 ≥3 次、失败率 ≥50% 且高跳分量失败率 ≥40%（若有）；<b>弱疑点</b>需 score ≥56、失败 ≥2 次、失败率 ≥30% 且高跳失败率 ≥25%；其余封顶 55/63.5；score ≤42 且过半通过 →「自然（旁证）」。所有事件带起止时间并进入证据链、悬浮窗旁注与可回放切片。<b>只作旁证，不改 AV 五分量、声画置信度、综合 AI 概率与同曲判定；478 点看不到舌头/声带，闭口音、假声与 15 fps 限制需回放切片人工核对。</b></p>
+  </section>
+
+  <section class="panel tech-block reveal" style="margin-top:16px">
+    <h2>${icon('wave', 19)} 廉价 AI 声学机械感（音频，0–100 机械倾向，v1.28 新增）</h2>
+    <p class="extra-note" style="margin-top:0">针对「廉价的 AI 假唱，人声机械感比较重，是比较好分辨的」：很多廉价 AI 假唱 / 歌声合成 / 实时声码器听感发硬、发金属味、机器人味，本模块把这种直觉拆成三条可解释的声学线索。<b>只针对容易听出机械感的廉价 AI；高级神经声码器可以加入气声、颤音漂移与力度微动态来伪装，未检出不能反推真人。</b>只分析前 60 秒、16 kHz 单声道；只作旁证，不改写 AV 五分量、声画置信度、综合 AI 概率与同曲判定。</p>
+    <table class="tech-table"><thead><tr><th>分量（权重）</th><th>怎么测</th><th>为什么指向廉价 AI / 声码器</th><th>什么时候失灵或误报</th></tr></thead><tbody>
+      <tr><td><b>① 声码器式高频谐波纹理（40%）</b></td><td>在 10 ms 浊音帧上把音频经 4 阶 Butterworth 带通到 2–7 kHz，以 512 点窗、按当前基频周期做分数延迟归一化自相关，得到逐帧高频谐波噪声比 <span class="mono">HF-HNR(dB)</span>；同步算 2–7 kHz 谱平坦度。取有效浊音帧中位数：<span class="mono">hnr_cue = clip((HNR−4.5)/(9.5−4.5),0,1)</span>，<span class="mono">flat_cue = clip((0.016−平坦度)/(0.016−0.008),0,1)</span>，<span class="mono">tex_cue = 0.55×hnr_cue + 0.45×flat_cue</span>，<span class="mono">comp1 = clip(50 + 42×tex_cue, 5, 95)</span>；自然反向扣分：HNR ≤4.5 dB 且平坦度 ≥0.018 扣 7，仅一项满足扣 3。帧级事件要求 HNR ≥6 dB 且平坦度 ≤0.016，或 HNR ≥4.5 dB 且平坦度 ≤0.010，且 <span class="mono">tex_cue ≥0.25</span> 才产出。</td><td>真人歌声带气声、口腔摩擦噪声、声门不规则振动与高频微扰，2–7 kHz 谐波周期性有限、谱平坦度较高；声码器/纯谐波合成器把高频谐波拼得过于纯净，HNR 异常高而平坦度趋近 0，听感就“电子味、金属味、机器人味”。历史校准：28 段真人分离人声 HNR 中位 −12–+4 dB、平坦度 0.021–0.18；合成声码器样本 HNR 9.3–10.0 dB、平坦度 0.0003–0.0066。</td><td>强降噪、去齿音、压缩/限制器、EQ 提亮、低码率、MIDI 音源/合成器与 Demucs 分离人声都可能让高频变纯；气声唱法、耳语或高频本来很弱的录音会让指标不稳；部分分量不可用时按剩余权重归一且置信度 ×0.88。不直接判断音乐风格或录音设备。</td></tr>
+      <tr><td><b>② 音高 / 颤音机械规整（34%）</b></td><td>0.8 s 窗 / 0.4 s 步，窗内浊音占比 ≥0.92、相邻 10 ms 帧最大音高跳变 ≤1.2 半音；先对 F0 做 7 帧（70 ms）滑动平均压低追踪噪声，再线性去趋势并对残差做 4–8 Hz 正弦拟合，得到频带能量占比 <span class="mono">band_ratio</span>、正弦拟合纯度 <span class="mono">purity</span> 与深度 <span class="mono">depth_st</span>。颤音窗 = <span class="mono">band_ratio ≥0.45 且 depth_st ≥0.10 半音</span>，平直窗 = <span class="mono">band_ratio &lt;0.25</span>。<b>固定振动 LFO 线索</b>：颤音窗 ≥4 个、覆盖率 0.55→0.90 映射 0–1、纯度 0.72→0.82 映射 0–1，两者相乘 <span class="mono">vib_cue</span>；<b>平直零微扰线索</b>：平直窗 ≥3 个、去趋势残差中位 12→4 音分映射 0–1、残差 ≤12 音分的窗占比 0.30→0.80 映射 0–1，相乘 <span class="mono">flat_cue</span>；<span class="mono">pitch_cue = max(vib_cue, flat_cue)</span>，<span class="mono">comp2 = clip(50 + 42×pitch_cue, 5, 95)</span>。自然反向扣分：平直残差中位 ≥20 音分扣 5，或颤音纯度 ≤0.70 扣 3。事件 <span class="mono">synthetic_vibrato</span>（纯度 ≥0.78 合并）与 <span class="mono">flat_pitch_micro</span>（残差 ≤12 音分合并），各最多 8 条。</td><td>真人颤音由喉部与呼吸肌群动态控制，速率、深度、相位与重新起颤都会自然漂移；平直长音也会有声门下压与肌肉控制带来的细微音高起伏。廉价 AI 常把颤音做成几乎固定频率/深度的正弦 LFO，或把长音音高量化得几乎零微扰（几音分以内），听起来机械、像风琴或电子乐器。</td><td>torchcrepe 逐帧 F0 追踪本身有 ±20 音分左右抖动，模块用 70 ms 平滑压噪并保留反向扣分；但强修音、自动修音、颤音效果器、乐器/和声叠轨、说唱与短音会干扰；美声/民族/戏曲中高度规整的颤音也可能接近阈值。高级 AI 可加入人为颤音漂移与微扰来逃逸。</td></tr>
+      <tr><td><b>③ 力度 / 包络机械规整（26%）</b></td><td>用 100 ms（1600 采样）RMS 能量、10 ms 帧移；取活跃段（能量 ≥max(0.001, 0.03×P92)）中连续 ≥0.50 s 的段，两端各裁掉 0.12 s。对 dB 包络减去 31 帧（≈0.31 s）居中滑动均值得到高频残差，计算稳健标准差 <span class="mono">ripple_db = 1.4826×MAD</span>；<span class="mono">env_cue = clip((0.35−中位微起伏)/(0.35−0.10),0,1)</span>，<span class="mono">comp3 = clip(50 + 42×env_cue, 5, 95)</span>。自然反向扣分：微起伏 ≥0.80 dB 扣 7，≥0.50 dB 扣 4；微起伏 ≤0.15 dB 的持续段生成 <span class="mono">flat_envelope</span> 事件（最多 16 条总事件）。历史校准：真人 0.91–2.88 dB，合成机器人 0.031–0.093 dB。</td><td>真人在持续发声时，呼吸支撑、声带张力与共鸣腔变化会带来 1–3 Hz 的力度微起伏；廉价声码器/采样拼接常在持续段把能量压得死平，听起来“直”“硬”“像电子琴延音”。</td><td>只测 100 ms 级包络，不是呼吸或声带生理测量；强压缩/限制器、自动增益、修音、混响与 Demucs 分离会抹平或改变微起伏；歌词密集、断句多、短音与说唱会让持续段不足；高级 AI 可以加入力度微动态来伪装。</td></tr>
+    </tbody></table>
+    <p class="extra-note">评分与档位：三分量按 0.40/0.34/0.26 用可用者归一得到 <span class="mono">raw</span>；基础 <span class="mono">conf = clip(0.68 + 0.14×min(1, 有效浊音秒/20) + 0.08×min(1, 可测长音窗数/20), 0.68, 0.90)</span>，仅单分量可用时 <span class="mono">conf ×0.88</span>；<span class="mono">score = 50 + (raw−50)×conf</span>。<b>强疑点</b>：raw ≥64 且（至少两个分量 ≥62，或单分量 ≥84）、可疑秒数 ≥1.0 s、有效浊音 ≥3.0 s；<b>弱疑点</b>：raw ≥56 且至少一分量 ≥62、可疑秒数 ≥0.6 s、有效浊音 ≥2.5 s；弱疑点封顶 63.5，非疑点封顶 55；自然模式需 score ≤48 且反向自然证据成立。事件含 <span class="mono">vocoder_texture / synthetic_vibrato / flat_pitch_micro / flat_envelope</span>，全部带起止时间、读数、原声/原视频切片，自动进入证据链与悬浮窗旁注；只作旁证，不改任何分数。</p>
+    <p class="extra-note"><b>工程校准（不是准确率声明）：</b>合成机器人（固定正弦颤音、过纯高频、死平包络）→ suspicious：score 83.2 / raw 90.7 / 三分量 91.7–92.0，HF-HNR 9.44 dB、平坦度 0.00657、颤音覆盖率 100% 纯度 0.812、微起伏 0.093 dB；平直音高机器人 → suspicious 84.2 / raw 92.0；自然合成对照 → natural 45.2（HF-HNR −2.21 dB、平坦度 0.476、微起伏 1.238 dB、事件 0）；历史 28 段缓存真人分离人声全部 natural（score 44.3–45.2，events=0）；真实视频回归样本 <span class="mono">24087f542c30</span>（18.6 s）→ natural 44.5（HF-HNR −0.3 dB、平坦度 0.067、微起伏 1.01 dB、events=0），综合 AI 概率 55.68%、AV 52.5% 均不变。<b>阈值来自真人分离人声与合成声码器样本的小样本工程校准，尚无确认 AI 阳性直播样本做校准</b>；欢迎社区贡献廉价 AI 假唱/声码器样本与带强降噪、修音的真实反例。该模块只作旁证，任何疑点必须回放切片人工核对，并结合口型、气口、口音—语气拟态、声画一致性综合判断；未检出不能证明真人。</p>
   </section>
 
   <section class="panel tech-block reveal" style="margin-top:16px">

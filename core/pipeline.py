@@ -986,6 +986,28 @@ def _process_after_routing(
         emit({"type": "progress", "stage": "pitch", "pct": 95,
               "label": f"口音—语气拟态：{accent_tone.get('label')}（指数 {accent_tone.get('score')}/100）"})
 
+    # ---------- 4b-6) 廉价 AI 声学机械感（过纯高频谐波 / 固定正弦颤音 / 死平包络，不改概率） ----------
+    emit({"type": "progress", "stage": "pitch", "pct": 95,
+          "label": "廉价 AI 声学机械感：高频谐波纹理 · 颤音/音高规整度 · 持续段力度微起伏"})
+    try:
+        from .mechanical_feel import analyze_mechanical_feel, mechanical_feel_unavailable
+    except Exception as e:  # noqa: BLE001
+        log.exception("mechanical_feel import failed")
+        analyze_mechanical_feel = None
+        mechanical_feel_unavailable = None
+        model_errors.append(f"声学机械感模块加载失败: {type(e).__name__}: {e}")
+    mechanical_feel = None
+    if analyze_mechanical_feel is not None:
+        try:
+            mechanical_feel = analyze_mechanical_feel(pitch_audio, SR, content_type=content_type, source=pitch_source)
+        except Exception as e:  # noqa: BLE001
+            log.exception("mechanical_feel analysis failed")
+            mechanical_feel = mechanical_feel_unavailable(f"声学机械感分析异常：{type(e).__name__}: {e}", content_type=content_type, source=pitch_source)
+            model_errors.append(f"声学机械感: {type(e).__name__}: {e}")
+    if mechanical_feel and mechanical_feel.get("applicable"):
+        emit({"type": "progress", "stage": "pitch", "pct": 95,
+              "label": f"声学机械感：{mechanical_feel.get('label')}（指数 {mechanical_feel.get('score')}/100）"})
+
     # ---------- 4c) 声画跨模态一致性（有可见人脸的视频） ----------
     try:
         from .av_sync import analyze_av_sync, av_unavailable
@@ -1063,6 +1085,7 @@ def _process_after_routing(
         "multivoice": multivoice,
         "speech_song": speech_song,
         "accent_tone": accent_tone,
+        "mechanical_feel": mechanical_feel,
         "visual": visual,
         "av_sync": av_sync,
         "music_gen": music_gen,
@@ -1179,6 +1202,11 @@ def finalize_quick_from_array(
         mic_at = _at_fn(audio16k, SR, content_type=content_type, source="mic")
     except Exception:  # noqa: BLE001
         mic_at = None
+    try:
+        from .mechanical_feel import analyze_mechanical_feel as _mf_fn
+        mic_mf = _mf_fn(audio16k, SR, content_type=content_type, source="mic")
+    except Exception:  # noqa: BLE001
+        mic_mf = None
     base = {
         "job_id": job_id, "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "filename": filename, "file_size": int(audio16k.nbytes), "engine": {"device": str(manager.device), "gpu": manager.gpu_name, "version": APP_VERSION},
@@ -1186,6 +1214,7 @@ def finalize_quick_from_array(
         "spectrogram_ok": spec_ok, "model_errors": merr, "sampled_windows": sampled,
         "pitch": pitch, "physiology": mic_phys, "articulation": mic_art, "environment": mic_env,
         "prosody": mic_pros, "multivoice": mic_mv, "speech_song": mic_ss, "accent_tone": mic_at,
+        "mechanical_feel": mic_mf,
         "visual": visual,
         "music_gen": {"available": False, "applicable": False, "level": "na",
                       "reason": "实时麦克风采集，不启用整曲 AI 音乐生成检测"},
