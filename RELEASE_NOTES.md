@@ -174,18 +174,18 @@
   git clone --branch v1.31.0 https://github.com/span1120/voice-trace.git
   ```
 
-- 国内镜像：<https://gitee.com/span98/voice-trace>（发行版 `v1.29.0` 附源码 zip 与独立算力套件 zip）；GitHub 发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.29.0> 附源码 zip、独立算力套件 zip 及各自 `.sha256`。
+- 国内镜像：<https://gitee.com/span98/voice-trace>（发行版 `v1.31.0` 附源码 zip 与独立算力套件 zip）；GitHub 发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.31.0> 附源码 zip、独立算力套件 zip 及各自 `.sha256`。
 - 解压源码后，Windows + NVIDIA 显卡用户双击 `一键安装并启动.bat`（自动装 Python、依赖、FFmpeg 与模型）；硬件门槛见 `配置清单.md`（仅音频显存 8 GB 起；视频全功能 12 GB 起、推荐 16 GB；内存 16 GB；约 25–30 GB 磁盘）。RTX 2060 8 GB 可跑音频检测，视频全功能不保证。
-- 绿色便携版：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（目录名沿用旧版以兼容快捷方式，内置引擎 **1.29.0**，已同步本次报告目录与疑点时间轴、互动辨假 2.0（含任务附带记录与打印报告）、可复现评测脚本与文档，并保留 v1.28 廉价 AI 声学机械感、v1.27 舞台动作—气息稳定性与高音表情、v1.26 同曲对齐拼合、麦克风持握—近讲一致性与高跳跃音/快字口型响应旁证、v1.25 口音—语气拟态、v1.24 气口—长句长音、v1.23 辅音口型—声学失配、v1.22 同曲分轨拼合与全站单播放、v1.21 两类旁证、v1.20 互动辨假与 v1.19 证据切片悬浮窗）。
+- 绿色便携版：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（目录名沿用旧版以兼容快捷方式，内置引擎 **1.31.0**，已同步 v1.31 战术性破绽边界与结果页/报告/互动辨假全链路、v1.30 清唱不等于真唱修正与优先复核、v1.29 报告目录与疑点时间轴、互动辨假 2.0、可复现评测脚本与文档，并保留 v1.28 廉价 AI 声学机械感、v1.27 舞台动作—气息稳定性与高音表情、v1.26 同曲对齐拼合、麦克风持握—近讲一致性与高跳跃音/快字口型响应旁证、v1.25 口音—语气拟态、v1.24 气口—长句长音、v1.23 辅音口型—声学失配、v1.22 同曲分轨拼合与全站单播放、v1.21 两类旁证、v1.20 互动辨假与 v1.19 证据切片悬浮窗）。
 - **独立算力套件（v1.18 新增，各版同步打包）**：下载 `VoiceTrace-v1.31.0-compute-kit.zip` 并解压，按上方「独立算力套件怎么用」操作；只下载模型不需要 NVIDIA 显卡，运行算力节点需带 NVIDIA 显卡的电脑（门槛同完整版）；低配/无显卡电脑可启动主软件后连远程节点做离线文件与同曲鉴定，但**不能使用实时麦克风**。
 - **在线网页版暂不提供**：作者目前没有云服务器、域名备案与长期运维条件，也不考虑由作者单独运营在线版，因此不把在线版列为当前可用方式；`deploy/` 仅作为未来社区朋友加入共建的技术储备保留。
 
 ## 校验
 
-- 源码包：本发行版附件提供 `VoiceTrace-v1.29.0-open-source.zip`（129 个文件、3,242,625 字节；本地打包 SHA-256 `1a9a34021a056b83a6f7a694220e4245c53dd7670820e0da5a11708166552330`；GitHub Actions 在 Linux 重新打包可能因换行符略有差异，实际以各平台附件为准）与 `VoiceTrace-v1.29.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**；Gitee 发行版正文另写明 Gitee 附件的实测大小与 SHA-256。
-- 独立算力套件：`VoiceTrace-v1.31.0-compute-kit.zip` 共 52 个文件、479,770 字节，不含模型/主界面/用户数据（包含 `core/interaction_record.py` 在内的 `core/*.py`、`voice_trace_compute.py`、`compute_kit/*` 与更新后的 `docs/COMPUTE_NODE.md`）；Windows/本地构建 SHA-256 `673b183724af056bdc2d6e5db2d99f3f7f79693702801eed0a8f25d00205e2ba`；GitHub Actions（Linux）自动构建附件因压缩库版本压缩流可能略有差异，解压内容一致（以该平台随附 `.sha256` 为准）。**请以各平台随附的 `.sha256` 文件为准**（GitHub 提供 `.sha256` 附件；Gitee 不接受 `.sha256` 附件，正文写入 Gitee 附件哈希）。
-- PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.29.0-open-source.zip` 与 `Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.31.0-compute-kit.zip`（与各自 `.sha256` 文件内容对比）。
-- 也可解压后运行 `python -m unittest discover -s tests -v` 验证（**167 项**，无需 GPU 与权重；`test_compute_node.py` 会启动本机 uvicorn 线程，日志中一条预期失败堆栈属正常测试）。
+- 源码包：本发行版附件提供 `VoiceTrace-v1.31.0-open-source.zip`（159 个条目、3,337,398 字节；本地打包 SHA-256 `1fba42f9bb051ef435253aa045681c1eb846dbecbe4af532427ff8de930474f9`；GitHub Actions 在 Linux 重新打包可能因换行符略有差异，实际以各平台附件为准）与 `VoiceTrace-v1.31.0-open-source.zip.sha256`；**校验值以随附 `.sha256` 文件为准**；Gitee 发行版正文另写明 Gitee 附件的实测大小与 SHA-256。
+- 独立算力套件：`VoiceTrace-v1.31.0-compute-kit.zip` 共 53 个文件、486,037 字节，不含模型/主界面/用户数据（包含 `core/interaction_record.py`、`core/tactical_flaw.py` 在内的 `core/*.py`、`voice_trace_compute.py`、`compute_kit/*` 与更新后的 `docs/COMPUTE_NODE.md`）；本地打包 SHA-256 `1ab41d506b01c983ea30142c202b157e185515c11d6e6732798dc4042439b352`；GitHub Actions（Linux）自动构建附件因压缩库版本压缩流可能略有差异，解压内容一致（以该平台随附 `.sha256` 为准）。**请以各平台随附的 `.sha256` 文件为准**（GitHub 提供 `.sha256` 附件；Gitee 不接受 `.sha256` 附件，正文写入 Gitee 附件哈希）。
+- PowerShell 校验：`Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.31.0-open-source.zip` 与 `Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.31.0-compute-kit.zip`（与各自 `.sha256` 文件内容对比）。
+- 也可解压后运行 `python -m unittest discover -s tests -v` 验证（**179 项**，无需 GPU 与权重；`test_compute_node.py` 会启动本机 uvicorn 线程，日志中一条预期失败堆栈属正常测试）。
 
 ## 欢迎参与共建
 

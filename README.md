@@ -630,7 +630,7 @@ new-chat/
 | `scripts\portable_launcher.cs` | 便携版启动器源码（C# WinForms：启动内置 Uvicorn、轮询 `/api/health`、自动开浏览器、停止并退出、查看日志） |
 | `scripts\make_portable_icon.py` | 生成便携版 `portable_icon.ico` 图标 |
 | `scripts\setup_windows.ps1` | 新电脑从零安装：缺失 Python 3.12 时自动安装、创建 `.venv`、装依赖、装 MediaPipe、下载 FFmpeg 与全部模型；已装好的依赖自动跳过；支持 `-CheckOnly`、`-CreateShortcut`；v1.18 新增 `-LauncherName "启动算力节点.bat"` 供算力套件复用（不建主软件快捷方式） |
-| `scripts\build_compute_kit.py` | v1.18 纯标准库打包脚本：生成 `dist\VoiceTrace-v1.29.0-compute-kit\`、`.zip` 与 `.sha256`（不含 `models/`、`app.py`、`static/`） |
+| `scripts\build_compute_kit.py` | v1.18 纯标准库打包脚本：生成 `dist\VoiceTrace-v1.31.0-compute-kit\`、`.zip` 与 `.sha256`（不含 `models/`、`app.py`、`static/`） |
 | `deploy\start_server.sh` | 未来在线版共建用：Linux 云 GPU 服务器部署脚本（安装 Docker/NVIDIA runtime → 生成口令 → 启动 Docker Compose + Caddy HTTPS）；**当前不提供官方在线服务** |
 | `scripts\setup_models.py` | 幂等下载全部模型（支持 `--check` 只检查；`fast_download.py` 负责 HF 镜像分段下载） |
 | `scripts\smoke_models.py` | 各模型加载 / 前向冒烟 |
