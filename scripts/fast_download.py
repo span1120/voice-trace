@@ -95,6 +95,76 @@ def log(msg: str) -> None:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+# ---------------------------------------------------------------------------
+# v1.37 全局聚合进度（供安装器单一步骤展示多文件并行下载总进度）
+# ---------------------------------------------------------------------------
+
+_progress_lock = threading.Lock()
+_progress = {
+    "enabled": False,
+    "total": 0,
+    "done": 0,
+    "files_total": 0,
+    "files_done": 0,
+    "last_emit": 0.0,
+}
+
+
+def reset_progress(enabled: bool | None = None) -> None:
+    """重置聚合进度；enabled 省略时保留当前开关。"""
+    with _progress_lock:
+        if enabled is not None:
+            _progress["enabled"] = bool(enabled)
+        _progress["total"] = 0
+        _progress["done"] = 0
+        _progress["files_total"] = 0
+        _progress["files_done"] = 0
+        _progress["last_emit"] = 0.0
+
+
+def _progress_emit(force: bool = False) -> None:
+    line = ""
+    with _progress_lock:
+        if not _progress["enabled"]:
+            return
+        now = time.time()
+        if not force and now - _progress["last_emit"] < 0.4:
+            return
+        _progress["last_emit"] = now
+        done = int(_progress["done"])
+        total = int(_progress["total"])
+        if total > 0:
+            done = min(done, total)
+        line = (f"VT_PROGRESS {done} {total} "
+                f"{int(_progress['files_done'])} {int(_progress['files_total'])}")
+    # 独立打印，避免持锁做 I/O；带锁保证多线程不把一行拆开
+    with print_lock:
+        print(line, flush=True)
+
+
+def _progress_register(size: int) -> None:
+    if size <= 0:
+        return
+    with _progress_lock:
+        _progress["total"] += int(size)
+        _progress["files_total"] += 1
+    _progress_emit()
+
+
+def _progress_advance(n: int) -> None:
+    if n <= 0:
+        return
+    with _progress_lock:
+        _progress["done"] += int(n)
+    _progress_emit()
+
+
+def _progress_file_done() -> None:
+    with _progress_lock:
+        _progress["files_done"] += 1
+    _progress_emit(force=True)
+
+
 def url_for(repo: str, fn: str, mirror: str) -> str:
     return f"{mirror.rstrip('/')}/{repo}/resolve/main/{fn}"
 
@@ -365,13 +435,15 @@ def _download_parallel(repo: str, fn: str, dest: Path, size: int,
     def chunk_path(idx: int) -> Path:
         return tmpdir / f"{idx:05d}.part"
 
-    # 统计已下载分块
+    # 统计已下载分块（断点续传）
     for idx, start, end in chunks:
         p = chunk_path(idx)
         if p.exists() and p.stat().st_size == end - start + 1:
             done_bytes += end - start + 1
             done_chunks += 1
             resumed_chunks += 1
+    if done_bytes > 0:
+        _progress_advance(done_bytes)
     log(f"  {fn}: {size / 1048576:.1f} MB / {total_chunks} 块 / {workers} 线程"
         + (f"，已续传 {resumed_chunks} 块（{done_bytes / 1048576:.1f} MB）" if resumed_chunks else ""))
 
@@ -459,6 +531,7 @@ def _download_parallel(repo: str, fn: str, dest: Path, size: int,
                         speed = done_bytes / max(now - started, 1e-6) / 1048576
                         log(f"  {fn}: {done_bytes / 1048576:.0f}/{size / 1048576:.0f} MB "
                             f"({100 * done_bytes / size:.0f}%) {speed:.1f} MB/s")
+                _progress_advance(want)
                 return
             except Exception as e:  # noqa: BLE001
                 last_err = e
@@ -556,16 +629,23 @@ def _download_stream_fallback(repo: str, fn: str, dest: Path, resolved: list[dic
 # 对外接口：fetch(repo, rel_dir, fn)
 # ---------------------------------------------------------------------------
 
-def fetch(repo: str, rel_dir: str, fn: str):
+def fetch(repo: str, rel_dir: str, fn: str, workers: int | None = None):
     dest = ROOT / rel_dir / fn
     key = f"{rel_dir}/{fn}"
     if _check_local(dest, key):
-        log(f"SKIP {key} ({dest.stat().st_size / 1048576:.1f} MB，已校验)")
+        size = dest.stat().st_size
+        _progress_register(size)
+        _progress_advance(size)
+        _progress_file_done()
+        log(f"SKIP {key} ({size / 1048576:.1f} MB，已校验)")
         return
 
     resolved, size = resolve_all(repo, fn)
     if dest.exists() and dest.stat().st_size > 0 and size > 0 and dest.stat().st_size == size:
         _manifest_set(key, size, repo, fn)
+        _progress_register(size)
+        _progress_advance(size)
+        _progress_file_done()
         log(f"SKIP {key} ({size / 1048576:.1f} MB，远端尺寸一致)")
         return
     if dest.exists() and dest.stat().st_size != size:
@@ -576,18 +656,25 @@ def fetch(repo: str, rel_dir: str, fn: str):
     if size <= 0:
         got = _download_stream_fallback(repo, fn, dest, resolved)
         _manifest_set(key, got, repo, fn)
+        _progress_register(got)
+        _progress_advance(got)
+        _progress_file_done()
         log(f"OK {key}")
         return
+    _progress_register(size)
     if size <= SMALL_LIMIT:
         _download_small(repo, fn, dest, resolved, size)
+        _progress_advance(size)
     elif any(x.get("range_ok") for x in resolved):
         working = [x for x in resolved if x.get("range_ok")]
-        _download_parallel(repo, fn, dest, size, working)
+        _download_parallel(repo, fn, dest, size, working, workers=workers)
     else:
         _download_stream_fallback(repo, fn, dest, resolved)
+        _progress_advance(size)
     if not dest.exists() or dest.stat().st_size != size:
         raise RuntimeError(f"下载完成但大小校验失败：{key}")
     _manifest_set(key, size, repo, fn)
+    _progress_file_done()
     log(f"OK {key}")
 
 
@@ -647,6 +734,7 @@ def fetch_url(urls: list[str] | str, dest: Path, expected_size: int | None = Non
 
 
 def main() -> int:
+    reset_progress(enabled=True)
     which = sys.argv[1:] or ["all"]
     groups = list(GROUPS.keys()) if "all" in which else which
     failed: list[str] = []

@@ -30,6 +30,8 @@ namespace VoiceTraceSetup
                 // .NET Framework 4.x 默认可能未启用 TLS 1.2；3072 = Tls12
                 ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072;
                 ServicePointManager.Expect100Continue = false;
+                // v1.37：.NET Framework 默认每主机仅 2 个并发连接，放开后分段多线程才真正并行
+                ServicePointManager.DefaultConnectionLimit = 32;
             }
             catch { }
             Application.EnableVisualStyles();
@@ -622,6 +624,8 @@ namespace VoiceTraceSetup
         private readonly List<string> _logLines = new List<string>();
         private Process _activeProcess;
         private volatile bool _cancelRequested;
+        private bool _modelsHasAggregate;
+        private double _modelsProgressFraction;
         private string _zipPath = "";
         private string _extractDetail = "";
         private string _finishDetail = "";
@@ -656,19 +660,15 @@ namespace VoiceTraceSetup
         private void BuildSteps()
         {
             AddStep("preflight", "检测运行环境并自动补齐", "Windows 64 位、PowerShell、VC++ 运行库、目录权限、旧进程与网络", 3);
-            AddStep("download", "准备一键安装包", "约 75 MB · 自动选择本地、Gitee / GitHub 可用源", 6);
+            AddStep("download", "准备一键安装包", "约 75 MB · 多源并发测速 + 多线程分块下载（支持断点续传）", 6);
             AddStep("extract", "解压程序与基础资源", "源码、网页界面与 SOFIA / MediaPipe 小模型", 3);
             AddStep("copy", "写入客户端启动器", "安装完成后同一个 exe 即启动入口", 1);
             AddStep("python", "准备 Python 3.12 运行环境", "已安装则复用；缺失时自动从国内镜像静默安装并校验", 4);
             AddStep("venv", "创建独立虚拟环境 (.venv)", "不污染系统 Python", 2);
-            AddStep("deps", "安装并校验 Python 依赖", "PyTorch / FastAPI 等约 5 GB · 多镜像自动重试 + 导入自检", 16);
+            AddStep("deps", "安装并校验 Python 依赖", "PyTorch / FastAPI 等约 5 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检", 16);
             AddStep("ffmpeg", "准备并校验 FFmpeg 音视频工具", "优先复用依赖内置版本，多源回退", 3);
-            AddStep("model_core", "下载并校验核心声纹检测模型", "AASIST4 / Spectra 等 · 约 3.8 GB", 27);
-            AddStep("model_extra", "下载并校验扩展声纹与音频模型", "AST-ASVspoof5 / AudioSet / WavLM · 约 1.0 GB", 8);
-            AddStep("model_music", "下载并校验整曲 AI 音乐检测模型", "AST-Music-60s · 约 0.35 GB", 3);
-            if (_profile == "full")
-                AddStep("model_vision", "下载并校验画面 AI 检测模型", "Smaug / CommunityForensics · 约 1.0 GB", 7);
-            AddStep("model_small", "准备并校验 SOFIA / MediaPipe 资源", "约 76 MB（安装包已自带，自动校验）", 2);
+            int modelWeight = 27 + 8 + 3 + 2 + (_profile == "full" ? 7 : 0);
+            AddStep("models", "并行下载并校验全部检测模型", "多文件同时下载 + 8 MB 分块并发 · 约 5–6 GB · 自动选最快镜像并支持断点续传", modelWeight);
             AddStep("finish", "创建快捷方式与最终全量自检", "校验文件、Python、依赖、FFmpeg 与全部所选模型", 2);
             InstallStep launch = AddStep("launch", "启动声鉴 VoiceTrace", "自动打开启动窗口与本地检测台", 2);
             if (_opt.NoLaunch)
@@ -927,31 +927,8 @@ namespace VoiceTraceSetup
                         SetDetail(idx, "FFmpeg 已就绪并通过运行校验");
                     }
                     break;
-                case "model_core":
-                    RunPhase(idx, "models", "core");
-                    VerifyModels(idx, new string[] { "core" }, "核心声纹检测模型");
-                    SetDetail(idx, "核心声纹检测模型已下载并通过校验");
-                    break;
-                case "model_extra":
-                    RunPhase(idx, "models", "extra");
-                    VerifyModels(idx, new string[] { "extra" }, "扩展声纹与音频模型");
-                    SetDetail(idx, "扩展声纹与音频模型已下载并通过校验");
-                    break;
-                case "model_music":
-                    RunPhase(idx, "models", "music");
-                    VerifyModels(idx, new string[] { "music" }, "整曲 AI 音乐检测模型");
-                    SetDetail(idx, "整曲 AI 音乐检测模型已下载并通过校验");
-                    break;
-                case "model_vision":
-                    RunPhase(idx, "models", "vision");
-                    VerifyModels(idx, new string[] { "vision" }, "画面 AI 检测模型");
-                    SetDetail(idx, "画面 AI 检测模型已下载并通过校验");
-                    break;
-                case "model_small":
-                    RunPhase(idx, "models", "sofia");
-                    RunPhase(idx, "models", "mediapipe");
-                    VerifyModels(idx, new string[] { "sofia", "mediapipe" }, "SOFIA / MediaPipe 资源");
-                    SetDetail(idx, "SOFIA / MediaPipe 资源已就绪并通过校验");
+                case "models":
+                    RunModelsParallel(idx);
                     break;
                 case "finish": DoFinish(idx); break;
                 case "launch": DoLaunch(idx); break;
@@ -1004,6 +981,18 @@ namespace VoiceTraceSetup
             }
             string mpDir = Path.Combine(_targetDir, @"tools\mp_libs");
             if (!Directory.Exists(mpDir)) Log("提示：未发现 tools\\mp_libs 目录（MediaPipe 声画模块可能受限），稍后模型校验阶段会继续检查。");
+        }
+
+        private void RunModelsParallel(int idx)
+        {
+            List<string> groups = new List<string>();
+            groups.Add("core"); groups.Add("extra"); groups.Add("music");
+            if (_profile == "full") groups.Add("vision");
+            groups.Add("sofia"); groups.Add("mediapipe");
+            lock (_sync) { _modelsHasAggregate = false; _modelsProgressFraction = 0; }
+            RunPhase(idx, "models", String.Join(",", groups.ToArray()));
+            VerifyModels(idx, groups.ToArray(), "全部检测模型");
+            SetDetail(idx, "全部检测模型已并行下载并通过校验");
         }
 
         private void VerifyModels(int idx, string[] groups, string label)
@@ -1159,6 +1148,192 @@ namespace VoiceTraceSetup
             DownloadFromUrls(idx, urls.ToArray());
         }
 
+        private sealed class DownloadProbe
+        {
+            public string Url = "";
+            public bool Ok;
+            public bool RangeOk;
+            public long TotalSize;
+            public double LatencyMs;
+            public string Error = "";
+        }
+
+        private sealed class RangeNotSupportedException : Exception
+        {
+            public RangeNotSupportedException(string message) : base(message) { }
+        }
+
+        private sealed class ChunkRequestContext
+        {
+            public volatile HttpWebRequest Request;
+            public volatile bool Aborted;
+            public void Abort()
+            {
+                Aborted = true;
+                try
+                {
+                    HttpWebRequest r = Request;
+                    if (r != null) r.Abort();
+                }
+                catch { }
+            }
+        }
+
+        // v1.37：并发探测所有候选镜像，优先选延迟最低的源；失败源仍排在后面兜底
+        private List<DownloadProbe> ProbeUrls(string[] urls)
+        {
+            int n = urls == null ? 0 : urls.Length;
+            DownloadProbe[] results = new DownloadProbe[n];
+            Thread[] threads = new Thread[n];
+            for (int i = 0; i < n; i++)
+            {
+                int slot = i;
+                threads[i] = new Thread(delegate()
+                {
+                    try { results[slot] = ProbeOne(urls[slot]); }
+                    catch (Exception ex)
+                    {
+                        DownloadProbe p = new DownloadProbe();
+                        p.Url = urls[slot]; p.Error = ex.Message;
+                        results[slot] = p;
+                    }
+                });
+                threads[i].IsBackground = true;
+                threads[i].Start();
+            }
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(4500);
+            for (int i = 0; i < n; i++)
+            {
+                int remain = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                if (remain > 0) threads[i].Join(remain);
+            }
+            List<DownloadProbe> good = new List<DownloadProbe>();
+            List<DownloadProbe> bad = new List<DownloadProbe>();
+            for (int i = 0; i < n; i++)
+            {
+                DownloadProbe p = results[i];
+                if (p == null)
+                {
+                    p = new DownloadProbe();
+                    p.Url = urls[i]; p.Error = "探测超时";
+                }
+                if (p.Ok) good.Add(p); else bad.Add(p);
+                if (p.Ok)
+                    Log("下载源探测：" + HostOf(p.Url) + " 可用（" + p.LatencyMs.ToString("0", CultureInfo.InvariantCulture) + " ms"
+                        + (p.RangeOk ? "，支持分段并发" : "，不支持分段并发") + "）");
+                else
+                    Log("下载源探测：" + HostOf(p.Url) + " 不可用（" + Shorten(p.Error, 80) + "）");
+            }
+            // 保持原有下载源优先级（Gitee 优先），只把探测失败的源排到后面跳过/兜底
+            good.AddRange(bad);
+            return good;
+        }
+
+        private HttpWebResponse OpenRangeResponse(string url, long start, long end, int timeoutMs, int readWriteTimeoutMs, ChunkRequestContext ctx)
+        {
+            string cur = url;
+            for (int hop = 0; hop < 6; hop++)
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(cur);
+                req.UserAgent = "VoiceTrace-Setup/" + Program.AppVersion + " (Windows NT 10.0; Win64; x64)";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = readWriteTimeoutMs;
+                req.AllowAutoRedirect = false;
+                req.Method = "GET";
+                if (start >= 0)
+                {
+                    if (end >= start) req.AddRange(start, end);
+                    else req.AddRange(start);
+                }
+                if (ctx != null) ctx.Request = req;
+                HttpWebResponse resp = null;
+                try
+                {
+                    resp = (HttpWebResponse)req.GetResponse();
+                }
+                catch (WebException we)
+                {
+                    HttpWebResponse err = we.Response as HttpWebResponse;
+                    if (err != null)
+                    {
+                        int est = (int)err.StatusCode;
+                        string eloc = err.Headers["Location"];
+                        if ((est == 301 || est == 302 || est == 303 || est == 307 || est == 308) && !String.IsNullOrEmpty(eloc))
+                        {
+                            try { err.Close(); } catch { }
+                            if (ctx != null) ctx.Request = null;
+                            cur = new Uri(new Uri(cur), eloc).AbsoluteUri;
+                            continue;
+                        }
+                    }
+                    throw;
+                }
+                int code = (int)resp.StatusCode;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                {
+                    string loc = resp.Headers["Location"];
+                    resp.Close();
+                    if (ctx != null) ctx.Request = null;
+                    if (String.IsNullOrEmpty(loc)) throw new Exception("下载源重定向缺少 Location");
+                    cur = new Uri(new Uri(cur), loc).AbsoluteUri;
+                    continue;
+                }
+                return resp;
+            }
+            throw new Exception("下载源重定向次数过多");
+        }
+
+        private DownloadProbe ProbeOne(string url)
+        {
+            DownloadProbe p = new DownloadProbe();
+            p.Url = url;
+            Stopwatch sw = Stopwatch.StartNew();
+            try
+            {
+                using (HttpWebResponse resp = OpenRangeResponse(url, 0, 0, 3500, 3500, null))
+                {
+                    p.LatencyMs = sw.Elapsed.TotalMilliseconds;
+                    int code = (int)resp.StatusCode;
+                    string ct = resp.ContentType ?? "";
+                    if (ct.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        p.Error = "返回网页而非安装包";
+                        return p;
+                    }
+                    if (code == 206)
+                    {
+                        string cr = resp.Headers["Content-Range"] ?? "";
+                        Match m = Regex.Match(cr, @"bytes\s+(\d+)-(\d+)/(\d+|\*)");
+                        if (!m.Success || m.Groups[1].Value != "0")
+                        {
+                            p.Error = "Content-Range 异常：" + cr;
+                            return p;
+                        }
+                        p.RangeOk = true;
+                        long total;
+                        if (m.Groups[3].Value != "*" && long.TryParse(m.Groups[3].Value, out total)) p.TotalSize = total;
+                        p.Ok = true;
+                        return p;
+                    }
+                    if (code == 200)
+                    {
+                        p.RangeOk = false;
+                        p.TotalSize = resp.ContentLength > 0 ? resp.ContentLength : 0;
+                        p.Ok = true;
+                        return p;
+                    }
+                    p.Error = "HTTP " + code;
+                    return p;
+                }
+            }
+            catch (Exception ex)
+            {
+                p.LatencyMs = sw.Elapsed.TotalMilliseconds;
+                p.Error = ex.Message;
+                return p;
+            }
+        }
+
         private void DownloadFromUrls(int idx, string[] urls)
         {
             string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
@@ -1166,14 +1341,16 @@ namespace VoiceTraceSetup
             string part = cache + ".part";
             string lastErr = "没有可用下载源";
             try { Directory.CreateDirectory(cacheDir); } catch { }
-            foreach (string url in urls)
+            List<DownloadProbe> probes = ProbeUrls(urls);
+            foreach (DownloadProbe probe in probes)
             {
+                string url = probe.Url;
                 if (_cancelRequested) throw new OperationCanceledException();
                 try
                 {
                     Log("尝试下载源：" + url);
                     UpdateStep(idx, "连接下载源：" + HostOf(url), -1);
-                    DownloadOnce(idx, url, part);
+                    DownloadOnceFast(idx, url, part, probe);
                     TryVerifyRemoteSha(url, part);
                     ValidatePackageZip(part);
                     if (File.Exists(cache)) File.Delete(cache);
@@ -1193,14 +1370,347 @@ namespace VoiceTraceSetup
                         ex.Message.IndexOf("版本", StringComparison.Ordinal) >= 0 ||
                         ex.Message.IndexOf("安装包", StringComparison.Ordinal) >= 0)
                     {
-                        try { if (File.Exists(part)) File.Delete(part); } catch { }
+                        TryDeleteFile(part);
+                        try { string cd = part + ".vtdl"; if (Directory.Exists(cd)) Directory.Delete(cd, true); } catch { }
                     }
                 }
             }
             throw new Exception("下载失败（已尝试所有镜像）：" + lastErr);
         }
 
-        private void DownloadOnce(int idx, string url, string dest)
+        private void DownloadOnceFast(int idx, string url, string dest, DownloadProbe probe)
+        {
+            DownloadProbe p = probe != null ? probe : ProbeOne(url);
+            long total = p != null && p.Ok ? p.TotalSize : 0;
+            bool canParallel = p != null && p.Ok && p.RangeOk && total >= 4L * 1024 * 1024;
+            if (!canParallel)
+            {
+                if (p != null && p.Ok && !p.RangeOk) Log("当前下载源不支持多线程分段，回退单连接下载");
+                else if (p != null && !p.Ok) Log("下载源探测失败（" + Shorten(p.Error, 60) + "），尝试单连接下载");
+                DownloadSingle(idx, url, dest);
+                return;
+            }
+            try
+            {
+                DownloadSegmented(idx, url, dest, total);
+                return;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (RangeNotSupportedException ex)
+            {
+                Log("当前下载源不支持多线程分段（" + ex.Message + "），自动回退单连接下载");
+                try { string cd = dest + ".vtdl"; if (Directory.Exists(cd)) Directory.Delete(cd, true); } catch { }
+                DownloadSingle(idx, url, dest);
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log("多线程分段下载失败（" + ex.Message + "），保留已完成分块，回退单连接续传…");
+                try
+                {
+                    DownloadSingle(idx, url, dest);
+                    try { string cd = dest + ".vtdl"; if (Directory.Exists(cd)) Directory.Delete(cd, true); } catch { }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex2)
+                {
+                    throw new Exception(ex.Message + "；单连接回退失败：" + ex2.Message);
+                }
+            }
+        }
+
+        private static string ChunkFilePath(string chunkDir, int idx)
+        {
+            return Path.Combine(chunkDir, idx.ToString("00000", CultureInfo.InvariantCulture) + ".part");
+        }
+
+        private void ReportSegmentedProgress(int idx, long done, long total, int workers, bool force, DateTime[] lastUi, object uiLock)
+        {
+            bool emit = false;
+            lock (uiLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                if (force || (now - lastUi[0]).TotalMilliseconds >= 180)
+                {
+                    lastUi[0] = now;
+                    emit = true;
+                }
+            }
+            if (!emit) return;
+            double frac = total > 0 ? Math.Min(0.99, (double)done / total) : -1;
+            string detail;
+            if (total > 0)
+            {
+                int pct = (int)(frac * 100);
+                detail = "多线程下载中 " + (done / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " / "
+                    + (total / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB（" + pct + "%）· " + workers + " 线程";
+            }
+            else detail = "多线程下载中 " + (done / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB · " + workers + " 线程";
+            UpdateStep(idx, detail, frac);
+        }
+
+        private void DownloadSegmented(int idx, string url, string dest, long total)
+        {
+            const long chunkSize = 8L * 1024 * 1024;
+            int maxWorkers = 6;
+            string envWorkers = Environment.GetEnvironmentVariable("VOICETRACE_DL_WORKERS");
+            int parsedWorkers;
+            if (!String.IsNullOrEmpty(envWorkers) && int.TryParse(envWorkers, out parsedWorkers) && parsedWorkers >= 1 && parsedWorkers <= 16)
+                maxWorkers = parsedWorkers;
+            string chunkDir = dest + ".vtdl";
+            string metaFile = Path.Combine(chunkDir, "meta.txt");
+            string meta = url + "\n" + total.ToString(CultureInfo.InvariantCulture) + "\n" + chunkSize.ToString(CultureInfo.InvariantCulture);
+            bool reusable = false;
+            try
+            {
+                if (Directory.Exists(chunkDir) && File.Exists(metaFile) &&
+                    String.Equals(File.ReadAllText(metaFile, Encoding.UTF8), meta, StringComparison.Ordinal))
+                    reusable = true;
+            }
+            catch { }
+            if (!reusable)
+            {
+                try { if (Directory.Exists(chunkDir)) Directory.Delete(chunkDir, true); } catch { }
+                Directory.CreateDirectory(chunkDir);
+                File.WriteAllText(metaFile, meta, new UTF8Encoding(false));
+            }
+            else Log("发现未完成的分段下载缓存，继续断点续传：" + chunkDir);
+            try
+            {
+                foreach (string tmp in Directory.GetFiles(chunkDir, "*.tmp")) TryDeleteFile(tmp);
+            }
+            catch { }
+
+            int chunkCount = (int)((total + chunkSize - 1) / chunkSize);
+            long doneBytes = 0;
+            for (int i = 0; i < chunkCount; i++)
+            {
+                long start = (long)i * chunkSize;
+                long end = Math.Min(total - 1, start + chunkSize - 1);
+                long want = end - start + 1;
+                string cp = ChunkFilePath(chunkDir, i);
+                try { if (File.Exists(cp) && new FileInfo(cp).Length == want) doneBytes += want; } catch { }
+            }
+            int workers = Math.Min(maxWorkers, Math.Max(1, chunkCount));
+            Log("开始多线程分段下载：" + (total / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB / "
+                + chunkCount + " 块 / " + workers + " 线程"
+                + (doneBytes > 0 ? "，已续传 " + (doneBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB" : ""));
+
+            object stateLock = new object();
+            object uiLock = new object();
+            DateTime[] lastUi = new DateTime[] { DateTime.MinValue };
+            int nextIndex = 0;
+            bool stop = false;
+            Exception fatal = null;
+            long progressDone = doneBytes;
+            ReportSegmentedProgress(idx, progressDone, total, workers, true, lastUi, uiLock);
+
+            Thread[] threads = new Thread[workers];
+            for (int w = 0; w < workers; w++)
+            {
+                threads[w] = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        int chunkIdx;
+                        lock (stateLock)
+                        {
+                            if (stop) return;
+                            chunkIdx = nextIndex;
+                            nextIndex++;
+                        }
+                        if (chunkIdx >= chunkCount) return;
+                        long start = (long)chunkIdx * chunkSize;
+                        long end = Math.Min(total - 1, start + chunkSize - 1);
+                        long want = end - start + 1;
+                        string cp = ChunkFilePath(chunkDir, chunkIdx);
+                        try
+                        {
+                            bool already = false;
+                            try { already = File.Exists(cp) && new FileInfo(cp).Length == want; } catch { }
+                            if (already) continue;
+                            FetchRangeChunk(url, cp, start, end, want);
+                            long snapshot;
+                            lock (stateLock) { progressDone += want; snapshot = progressDone; }
+                            ReportSegmentedProgress(idx, snapshot, total, workers, false, lastUi, uiLock);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            lock (stateLock) { stop = true; if (fatal == null) fatal = new OperationCanceledException(); }
+                            return;
+                        }
+                        catch (Exception ex)
+                        {
+                            lock (stateLock) { stop = true; if (fatal == null) fatal = ex; }
+                            return;
+                        }
+                    }
+                });
+                threads[w].IsBackground = true;
+                threads[w].Start();
+            }
+            for (int w = 0; w < workers; w++)
+            {
+                while (threads[w].IsAlive)
+                {
+                    if (_cancelRequested)
+                    {
+                        lock (stateLock) { stop = true; if (fatal == null) fatal = new OperationCanceledException(); }
+                    }
+                    threads[w].Join(200);
+                }
+            }
+            if (_cancelRequested) throw new OperationCanceledException();
+            lock (stateLock)
+            {
+                if (fatal != null)
+                {
+                    if (fatal is OperationCanceledException) throw new OperationCanceledException();
+                    throw fatal;
+                }
+            }
+
+            for (int i = 0; i < chunkCount; i++)
+            {
+                long start = (long)i * chunkSize;
+                long end = Math.Min(total - 1, start + chunkSize - 1);
+                long want = end - start + 1;
+                string cp = ChunkFilePath(chunkDir, i);
+                if (!File.Exists(cp) || new FileInfo(cp).Length != want)
+                    throw new Exception("分块 " + (i + 1) + "/" + chunkCount + " 缺失或不完整");
+            }
+            string assembling = dest + ".assembling";
+            try
+            {
+                using (FileStream outFs = new FileStream(assembling, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] buf = new byte[1024 * 1024];
+                    for (int i = 0; i < chunkCount; i++)
+                    {
+                        if (_cancelRequested) throw new OperationCanceledException();
+                        using (FileStream inFs = new FileStream(ChunkFilePath(chunkDir, i), FileMode.Open, FileAccess.Read, FileShare.Read))
+                        {
+                            int n;
+                            while ((n = inFs.Read(buf, 0, buf.Length)) > 0) outFs.Write(buf, 0, n);
+                        }
+                    }
+                }
+                long asmLen = new FileInfo(assembling).Length;
+                if (asmLen != total) throw new Exception("分块拼合后大小不符（" + asmLen + " != " + total + "）");
+                if (File.Exists(dest))
+                {
+                    try { File.SetAttributes(dest, FileAttributes.Normal); } catch { }
+                    File.Delete(dest);
+                }
+                File.Move(assembling, dest);
+            }
+            finally
+            {
+                TryDeleteFile(assembling);
+            }
+            try { Directory.Delete(chunkDir, true); } catch { }
+            ReportSegmentedProgress(idx, total, total, workers, true, lastUi, uiLock);
+            Log("多线程下载完成：" + (total / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB（" + workers + " 线程分段）");
+        }
+
+        private void FetchRangeChunk(string url, string chunkPath, long start, long end, long want)
+        {
+            Exception last = null;
+            string tmp = chunkPath + "." + Thread.CurrentThread.ManagedThreadId + ".tmp";
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (_cancelRequested) throw new OperationCanceledException();
+                ChunkRequestContext ctx = new ChunkRequestContext();
+                System.Threading.Timer watchdog = null;
+                try
+                {
+                    // 单个分块最长 25 秒；遇到 CDN 并发限速或半开连接立即中断并换新连接重试
+                    watchdog = new System.Threading.Timer(delegate(object st) { ctx.Abort(); }, null, 25000, Timeout.Infinite);
+                    using (HttpWebResponse resp = OpenRangeResponse(url, start, end, 12000, 12000, ctx))
+                    {
+                        int code = (int)resp.StatusCode;
+                        string ct = resp.ContentType ?? "";
+                        if (ct.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0)
+                            throw new Exception("下载源返回网页而非安装包");
+                        if (code == 200) throw new RangeNotSupportedException("下载源忽略 Range 请求");
+                        if (code != 206) throw new Exception("HTTP " + code);
+                        string cr = resp.Headers["Content-Range"] ?? "";
+                        Match m = Regex.Match(cr, @"bytes\s+(\d+)-(\d+)/(\d+|\*)");
+                        if (!m.Success) throw new Exception("缺少 Content-Range：" + cr);
+                        long rs = 0, re = 0;
+                        long.TryParse(m.Groups[1].Value, out rs);
+                        long.TryParse(m.Groups[2].Value, out re);
+                        if (rs != start || re != end) throw new Exception("Content-Range 与请求分块不符：" + cr);
+                        TryDeleteFile(tmp);
+                        using (Stream rsStream = resp.GetResponseStream())
+                        using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buf = new byte[65536];
+                            long got = 0;
+                            int n;
+                            while ((n = rsStream.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (_cancelRequested) throw new OperationCanceledException();
+                                fs.Write(buf, 0, n);
+                                got += n;
+                                if (got > want) throw new Exception("分块响应超过请求大小");
+                            }
+                            if (got != want) throw new IOException("分块不完整：" + got + " / " + want + " 字节");
+                        }
+                    }
+                    try
+                    {
+                        if (File.Exists(chunkPath))
+                        {
+                            try { File.SetAttributes(chunkPath, FileAttributes.Normal); } catch { }
+                            File.Delete(chunkPath);
+                        }
+                    }
+                    catch { }
+                    File.Move(tmp, chunkPath);
+                    return;
+                }
+                catch (OperationCanceledException) { TryDeleteFile(tmp); throw; }
+                catch (RangeNotSupportedException) { TryDeleteFile(tmp); throw; }
+                catch (Exception ex)
+                {
+                    TryDeleteFile(tmp);
+                    last = ex;
+                    if (ctx.Aborted) last = new Exception("分块请求超时");
+                    WebException we = ex as WebException;
+                    if (we != null)
+                    {
+                        HttpWebResponse wr = we.Response as HttpWebResponse;
+                        int st = wr != null ? (int)wr.StatusCode : 0;
+                        if (st == 404 || st == 403 || st == 410) throw new Exception("HTTP " + st);
+                    }
+                    if (attempt == 2) break;
+                    Thread.Sleep(500 + attempt * 400);
+                }
+                finally
+                {
+                    try { if (watchdog != null) watchdog.Dispose(); } catch { }
+                    ctx.Request = null;
+                }
+            }
+            if (last != null) throw new Exception(last.Message, last);
+            throw new Exception("分块下载失败");
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                    File.Delete(path);
+                }
+            }
+            catch { }
+        }
+
+        private void DownloadSingle(int idx, string url, string dest)
         {
             Exception last = null;
             for (int attempt = 0; attempt < 3; attempt++)
@@ -1444,9 +1954,9 @@ namespace VoiceTraceSetup
             Log("---- setup_windows.ps1 -Phase " + phase + (modelGroup != null ? " -ModelGroups " + modelGroup : "") + " ----");
             string phaseLabel = phase == "python" ? "检查 Python 3.12" :
                                 phase == "venv" ? "创建虚拟环境" :
-                                phase == "deps" ? "安装 Python 依赖" :
+                                phase == "deps" ? "安装 Python 依赖（uv 并行，失败回退 pip）" :
                                 phase == "ffmpeg" ? "准备 FFmpeg" :
-                                phase == "models" ? "下载模型：" + modelGroup : phase;
+                                phase == "models" ? "多线程并行下载模型：" + modelGroup : phase;
             UpdateStep(idx, phaseLabel + "…", -1);
 
             ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", args);
@@ -1459,6 +1969,7 @@ namespace VoiceTraceSetup
             psi.StandardErrorEncoding = new UTF8Encoding(false);
             psi.EnvironmentVariables["PYTHONUTF8"] = "1";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            if (phase == "models") psi.EnvironmentVariables["VOICETRACE_AGG_PROGRESS"] = "1";
             try
             {
                 string tmpDir = Path.Combine(_targetDir, @"data\.tmp");
@@ -1517,10 +2028,45 @@ namespace VoiceTraceSetup
         {
             if (line == null) return;
             string t = line.TrimEnd();
-            if (t.Length > 0) Log(t);
+            if (t.Length > 0 && !t.StartsWith("VT_PROGRESS ", StringComparison.Ordinal)) Log(t);
             if (t.Length == 0) return;
             if (phase == "models")
             {
+                Match pg = Regex.Match(t, @"VT_PROGRESS\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)");
+                if (pg.Success)
+                {
+                    long done = 0, total = 0;
+                    int filesDone = 0, filesTotal = 0;
+                    long.TryParse(pg.Groups[1].Value, out done);
+                    long.TryParse(pg.Groups[2].Value, out total);
+                    int.TryParse(pg.Groups[3].Value, out filesDone);
+                    int.TryParse(pg.Groups[4].Value, out filesTotal);
+                    double frac = total > 0 ? Math.Min(0.97, (double)done / total) : -1;
+                    lock (_sync)
+                    {
+                        _modelsHasAggregate = true;
+                        if (frac >= 0 && frac > _modelsProgressFraction) _modelsProgressFraction = frac;
+                        if (frac >= 0) frac = _modelsProgressFraction;
+                    }
+                    string detail;
+                    if (total > 0)
+                    {
+                        int pct = frac >= 0 ? (int)Math.Min(99, Math.Round(frac * 100)) : 0;
+                        detail = "多线程并行下载模型：" + (done / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " / "
+                            + (total / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB（" + pct + "%）· 已就绪 "
+                            + filesDone + "/" + filesTotal + " 个文件";
+                    }
+                    else detail = "多线程并行下载模型：已就绪 " + filesDone + "/" + filesTotal + " 个文件";
+                    UpdateStep(idx, detail, frac);
+                    return;
+                }
+                bool hasAggregate;
+                lock (_sync) { hasAggregate = _modelsHasAggregate; }
+                if (hasAggregate)
+                {
+                    if (t.IndexOf("全部模型文件就绪", StringComparison.Ordinal) >= 0) SetDetail(idx, "模型校验通过");
+                    return;
+                }
                 Match m = Regex.Match(t, @"(\d+)/(\d+)\s*MB\s*\((\d+)%\)");
                 if (m.Success)
                 {

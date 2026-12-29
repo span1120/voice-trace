@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$AllowNoGpu,
     [switch]$NoBrowser,
     [switch]$NoLaunch,

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipDeps,
     [switch]$SkipModels,
     [switch]$CheckOnly,
@@ -38,7 +38,7 @@ $doModels = $doAll -or ($Phase -eq 'models')
 $doShortcut = $doAll -or ($Phase -eq 'shortcut')
 
 $configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.36.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.37.0' }
 
 function Write-Step([string]$msg) { Write-Host "`n[声鉴] $msg" -ForegroundColor Cyan }
 function Write-Warn([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Yellow }
@@ -120,6 +120,48 @@ function Invoke-Pip([string[]]$pipArgs) {
         & $venvPy -m pip @pipArgs @common -i $idx
         if ($LASTEXITCODE -eq 0) { return $true }
         Write-Warn "当前 pip 源失败，自动切换下一个源重试（已下载的缓存不会丢失）..."
+    }
+    return $false
+}
+
+function Invoke-UvDeps([string]$probeCode) {
+    # v1.37：优先用 uv 并行下载/安装依赖（多连接并发），任何一步失败都回退到 pip
+    if (-not (Test-Path -LiteralPath $venvPy)) { return $false }
+    $uvExe = $null
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd) { $uvExe = $cmd.Source }
+    if (-not $uvExe) {
+        $cand = Join-Path $root '.venv\Scripts\uv.exe'
+        if (Test-Path -LiteralPath $cand) { $uvExe = $cand }
+    }
+    if (-not $uvExe) {
+        Write-Step "准备并行依赖加速器 uv（约 20 MB，仅用于加速依赖下载）"
+        $okUvPkg = Invoke-Pip @('install', '--prefer-binary', 'uv')
+        if ($okUvPkg) {
+            $cand = Join-Path $root '.venv\Scripts\uv.exe'
+            if (Test-Path -LiteralPath $cand) { $uvExe = $cand }
+        }
+    }
+    if (-not $uvExe) {
+        Write-Warn "未获取到 uv，继续使用 pip 安装依赖"
+        return $false
+    }
+    $uvCache = Join-Path $root 'data\.uv-cache'
+    try { New-Item -ItemType Directory -Path $uvCache -Force | Out-Null } catch { }
+    $env:UV_CONCURRENT_DOWNLOADS = '16'
+    $env:UV_HTTP_TIMEOUT = '120'
+    $env:UV_NO_PROGRESS = '1'
+    if (Test-Path -LiteralPath $uvCache) { $env:UV_CACHE_DIR = $uvCache }
+    foreach ($idx in (Get-IndexUrls)) {
+        Write-Host "[声鉴] uv 并行下载源：$idx"
+        & $uvExe pip install --python $venvPy --index-url $idx -r requirements.txt
+        if ($LASTEXITCODE -eq 0) {
+            & $venvPy -c $probeCode 2>$null
+            if ($LASTEXITCODE -eq 0) { return $true }
+            Write-Warn "uv 安装后导入自检未通过，切换回 pip 修复..."
+            return $false
+        }
+        Write-Warn "当前 uv 源失败，自动切换下一个源重试（已下载的缓存不会丢失）..."
     }
     return $false
 }
@@ -272,10 +314,17 @@ if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy)) { throw "缺少 
 if (-not $SkipDeps -and -not $CheckOnly -and (-not $depsReady -or $ForceDeps)) {
     if (-not (Test-Path -LiteralPath $venvPy)) { throw "缺少 .venv，无法安装依赖" }
     $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
-    Write-Step "安装 Python 依赖（首次约 3–8 分钟，取决于网速；大文件会自动重试）"
-    Invoke-Pip @('install', '--upgrade', 'pip') | Out-Null
-    if (-not (Invoke-Pip @('install', '--prefer-binary', '-r', 'requirements.txt'))) {
-        throw "pip install -r requirements.txt 失败（已尝试所有 PyPI 镜像）"
+    $usedUv = $false
+    Write-Step "并行安装 Python 依赖（优先 uv 多连接并发，失败自动回退 pip）"
+    try { $usedUv = Invoke-UvDeps $depProbe } catch { Write-Warn "uv 加速异常：$($_.Exception.Message)，回退 pip"; $usedUv = $false }
+    if (-not $usedUv) {
+        Write-Step "安装 Python 依赖（首次约 3–8 分钟，取决于网速；大文件会自动重试）"
+        Invoke-Pip @('install', '--upgrade', 'pip') | Out-Null
+        if (-not (Invoke-Pip @('install', '--prefer-binary', '-r', 'requirements.txt'))) {
+            throw "pip install -r requirements.txt 失败（已尝试所有 PyPI 镜像）"
+        }
+    } else {
+        Write-Host "[声鉴] Python 依赖（uv 并行下载/安装）已完成并通过导入自检" -ForegroundColor Green
     }
     if (-not (Test-Path -LiteralPath (Join-Path $root 'tools\mp_libs\mediapipe'))) {
         Write-Step "安装 MediaPipe 1.5.0 到 tools\mp_libs（声画一致性模块使用）"

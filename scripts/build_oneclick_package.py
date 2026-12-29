@@ -124,6 +124,14 @@ def main() -> int:
                 zi = zipfile.ZipInfo(arc, date_time=(2026, 12, 28, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_DEFLATED
                 zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            elif arc.lower().endswith(".ps1"):
+                # Windows PowerShell 5.1 会把无 BOM 的 UTF-8 脚本按 ANSI 解码，中文引号会吞掉闭合符号。
+                data = p.read_bytes()
+                if not data.startswith(b"\xef\xbb\xbf"):
+                    data = b"\xef\xbb\xbf" + data
+                zi = zipfile.ZipInfo(arc, date_time=(2026, 12, 28, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
             else:
                 zf.write(p, arc)
     os.replace(tmp, out)

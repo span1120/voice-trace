@@ -1,7 +1,10 @@
 """fast_download v1.32 的本地回归测试（不访问外网）。"""
 from __future__ import annotations
 
+import contextlib
 import http.server
+import io
+import os
 import re
 import sys
 import tempfile
@@ -12,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import fast_download as fd  # noqa: E402
+import setup_models as sm  # noqa: E402
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
@@ -141,6 +145,95 @@ class FastDownloadTests(unittest.TestCase):
                 self.assertEqual(dest.read_bytes(), payload)
                 self.assertFalse(part.exists())
         finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_aggregate_progress_events(self):
+        payload = b"P" * 12000
+        srv, _, url = _start_server(payload)
+        buf = io.StringIO()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                with mock.patch.object(fd, "ROOT", root), \
+                     mock.patch.object(fd, "MANIFEST_PATH", root / "models" / ".download_manifest.json"), \
+                     mock.patch.object(fd, "MIRRORS", [url]), \
+                     mock.patch.object(fd, "SMALL_LIMIT", 64), \
+                     mock.patch.object(fd, "CHUNK", 2048), \
+                     mock.patch.object(fd, "WORKERS", 3), \
+                     mock.patch.object(fd, "MAX_RETRIES", 4):
+                    fd.reset_progress(enabled=True)
+                    with contextlib.redirect_stdout(buf):
+                        fd.fetch("demo/prog", "models/prog", "p.bin")
+                    out = buf.getvalue()
+                    lines = [ln for ln in out.splitlines() if ln.startswith("VT_PROGRESS ")]
+                    self.assertTrue(lines, out)
+                    parts = lines[-1].split()
+                    self.assertEqual(parts[1], str(len(payload)))
+                    self.assertEqual(parts[2], str(len(payload)))
+                    self.assertEqual(parts[3], "1")
+                    self.assertEqual(parts[4], "1")
+        finally:
+            fd.reset_progress(enabled=False)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_hf_models_parallel_download_and_aggregate(self):
+        payloads = {
+            "/demo/a/resolve/main/big.bin": bytes(range(256)) * 60,
+            "/demo/b/resolve/main/big2.bin": bytes(reversed(range(256))) * 60,
+        }
+
+        class _MultiHandler(_RangeHandler):
+            def do_GET(self):  # noqa: N802
+                self.payload = payloads.get(self.path, b"")
+                super().do_GET()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        buf = io.StringIO()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                groups = {
+                    "core": [
+                        ("demo/a", "models/a", ["big.bin"]),
+                        ("demo/b", "models/b", ["big2.bin"]),
+                    ],
+                }
+                env = {
+                    "VOICETRACE_FILE_WORKERS": "2",
+                    "VOICETRACE_DL_TOTAL_CONNECTIONS": "4",
+                }
+                with mock.patch.dict(os.environ, env, clear=False), \
+                     mock.patch.object(fd, "ROOT", root), \
+                     mock.patch.object(sm, "ROOT", root), \
+                     mock.patch.object(fd, "MANIFEST_PATH", root / "models" / ".download_manifest.json"), \
+                     mock.patch.object(fd, "MIRRORS", [url]), \
+                     mock.patch.object(fd, "GROUPS", groups), \
+                     mock.patch.object(fd, "SMALL_LIMIT", 64), \
+                     mock.patch.object(fd, "CHUNK", 1024), \
+                     mock.patch.object(fd, "WORKERS", 2), \
+                     mock.patch.object(fd, "MAX_RETRIES", 4):
+                    fd.reset_progress(enabled=True)
+                    with contextlib.redirect_stdout(buf):
+                        missing = sm.hf_models(False, ["core"])
+                    out = buf.getvalue()
+                self.assertEqual(missing, [])
+                self.assertIn("并发下载模型：2 个文件同时进行", out)
+                self.assertEqual((root / "models" / "a" / "big.bin").read_bytes(),
+                                 payloads["/demo/a/resolve/main/big.bin"])
+                self.assertEqual((root / "models" / "b" / "big2.bin").read_bytes(),
+                                 payloads["/demo/b/resolve/main/big2.bin"])
+                agg = [ln for ln in out.splitlines() if ln.startswith("VT_PROGRESS ")]
+                self.assertTrue(agg)
+                last = agg[-1].split()
+                self.assertEqual(last[3], "2")
+                self.assertEqual(last[4], "2")
+        finally:
+            fd.reset_progress(enabled=False)
             srv.shutdown()
             srv.server_close()
 

@@ -2,6 +2,34 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.37.0] — 2026-12-29
+
+### 新增
+
+- **安装器多线程分段下载安装包（`scripts/setup_client.cs`）**：
+  - 启动时把 .NET Framework 默认每主机 2 个并发连接提高到 32，并并发探测 Gitee / GitHub 下载源可用性与是否支持 HTTP Range（保留原优先级，探测总等待约 4.5 秒）。
+  - 对支持 Range 且 ≥ 4 MB 的源启用 8 MB 分块、默认 6 线程并发下载（`VOICETRACE_DL_WORKERS` 1–16 可调）；分块独立落盘到 `.part.vtdl`，支持断点续传、301/302/307/308 重定向（每跳保留 Range 头）、单块 25 秒 watchdog 与最多 3 次重试，严格校验 206 / `Content-Range` / 字节数。
+  - 源不支持 Range（如当前 Gitee 附件返回 200）或分段失败时，自动回退单连接下载（保留 `.part` 续传）；远端 SHA-256、ZIP 合法性、版本校验与原子替换保持原逻辑。
+- **模型并行部署与聚合进度（`scripts/setup_client.cs`、`scripts/setup_models.py`、`scripts/fast_download.py`）**：
+  - 原 6 个串行模型步骤合并为单个 `models` 步骤「并行下载并校验全部检测模型」：安装步骤由 14 步（仅音频 13 步）精简为 11 步（仅音频 10 步）。
+  - Hugging Face 模型多文件线程池并行（默认 4 个文件同时下载，`VOICETRACE_FILE_WORKERS` 1–8），大权重优先启动；每文件内部分块线程按总连接预算 24 自动分配（默认 6，环境变量可覆盖），引导资源 SOFIA / MediaPipe 与模型下载并行执行。
+  - `fast_download.py` 新增 `VT_PROGRESS <done> <total> <files_done> <files_total>` 全局聚合进度；安装器解析后显示「多线程并行下载模型：X / Y MB（Z%）· 已就绪 a/b 个文件」，进度单调不回退；完成后仍逐组 `--check` 精确校验。
+  - `setup_models.py` 的 `-ModelGroups` 支持逗号拆分，修复 PowerShell 整串传参时只选中首组的问题。
+- **依赖优先用 uv 并行下载安装（`scripts/setup_windows.ps1`）**：
+  - 新增 `Invoke-UvDeps`：优先 PATH 或 `.venv\Scripts\uv.exe`，缺失时自动 `pip install uv`；设置 `UV_CONCURRENT_DOWNLOADS=16`、`UV_HTTP_TIMEOUT=120`，按多 PyPI 镜像执行 `uv pip install --python <venvPython> -r requirements.txt`，并继续用 `depProbe` 真实 import 自检。
+  - uv 不可用、失败或自检不通过时自动回退原 pip 多镜像流程；MediaPipe 仍用 pip 安装；已就绪时跳过 deps 阶段。
+
+### 修复
+
+- **Windows PowerShell 5.1 脚本编码**：`scripts/setup_windows.ps1`、`scripts/oneclick_windows.ps1`、`scripts/build_setup_client.ps1` 补齐 UTF-8 BOM（无 BOM 时 PowerShell 5.1 按 ANSI 解码，中文字符串会破坏语法）；`build_oneclick_package.py` 打包时强制为 `.ps1` 补 BOM； PowerShell 5.1 解析器验证 0 个语法错误。
+- 安装器下载源探测总等待由 7.5 秒缩短到约 4.5 秒，减少开始下载前的空等。
+
+### 测试与边界
+
+- `tests/test_fast_download.py` 7 项通过，新增聚合进度与多文件并行下载 2 项测试；全套 **217 项** 单测通过。
+- 本地 Range + 302 重定向服务器端到端验证分段下载成功；默认源 Gitee 不支持 Range 时自动回退单连接并成功下载约 75.7 MB；全部模型就绪时聚合进度输出 `VT_PROGRESS 6058368732 6058368732 39 39`；uv deps 路径实测通过。
+- 不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定。Gitee 附件当前不支持 Range，国内默认路径的安装包仍单连接下载，但模型多文件并行与依赖 uv 并行仍生效；GitHub 等支持 Range 的源会启用分段并发，实际速度受网络对并发连接的限制。完整方案与验证记录见 [`docs/UPGRADE_PLAN_v1.37.md`](docs/UPGRADE_PLAN_v1.37.md)。
+
 ## [1.36.0] — 2026-12-29
 
 ### 新增

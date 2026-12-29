@@ -1,4 +1,4 @@
-# Build VoiceTrace-Setup.exe (lightweight EXE installer + launcher, .NET Framework 4 WinForms)
+﻿# Build VoiceTrace-Setup.exe (lightweight EXE installer + launcher, .NET Framework 4 WinForms)
 # Usage: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_setup_client.ps1 [-SkipDetect]
 param(
     [switch]$SkipDetect

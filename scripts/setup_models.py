@@ -18,8 +18,10 @@ v1.32 改进：
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 import os
 import sys
+import threading
 import zipfile
 from pathlib import Path
 
@@ -54,8 +56,8 @@ MEDIAPIPE_SIZE = 3758596
 
 # 发行版附带的小体积资源包（约 72 MB，含 SOFIA 4 个文件 + MediaPipe 模型）
 BOOTSTRAP_ZIP_URLS = [
-    "https://gitee.com/span98/voice-trace/releases/download/v1.36.0/VoiceTrace-Bootstrap-Assets.zip",
-    "https://github.com/span1120/voice-trace/releases/download/v1.36.0/VoiceTrace-Bootstrap-Assets.zip",
+    "https://gitee.com/span98/voice-trace/releases/download/v1.37.0/VoiceTrace-Bootstrap-Assets.zip",
+    "https://github.com/span1120/voice-trace/releases/download/v1.37.0/VoiceTrace-Bootstrap-Assets.zip",
     "https://github.com/span1120/voice-trace/releases/latest/download/VoiceTrace-Bootstrap-Assets.zip",
 ]
 
@@ -199,9 +201,36 @@ def mediapipe(check_only: bool = False) -> list[str]:
     return bootstrap_assets(check_only, ["mediapipe"])
 
 
+def _file_workers() -> int:
+    try:
+        return max(1, min(8, int(os.environ.get("VOICETRACE_FILE_WORKERS", "4") or "4")))
+    except Exception:
+        return 4
+
+
+def _per_file_workers(file_workers: int) -> int:
+    """多个文件并行时控制单文件分块线程数，避免总连接数失控。"""
+    raw = (os.environ.get("VOICETRACE_DL_WORKERS") or "").strip()
+    if raw:
+        try:
+            return max(1, min(16, int(raw)))
+        except Exception:
+            pass
+    try:
+        total = max(4, int(os.environ.get("VOICETRACE_DL_TOTAL_CONNECTIONS", "24") or "24"))
+    except Exception:
+        total = 24
+    return max(2, min(10, total // max(1, file_workers)))
+
+
 def hf_models(check_only: bool, groups: list[str]) -> list[str]:
-    """通过 fast_download 下载 core/extra/vision/music 组模型。"""
+    """通过 fast_download 下载 core/extra/vision/music 组模型。
+
+    v1.37：多个权重文件并行下载（默认 4 个文件同时进行），每个文件内部继续
+    8 MB 分块并发；单文件分块线程数按总连接预算自动收敛（默认约 24 连接）。
+    """
     missing: list[str] = []
+    tasks: list[tuple[str, str, str, str]] = []
     for group in groups:
         if group not in fd.GROUPS:
             continue
@@ -217,11 +246,39 @@ def hf_models(check_only: bool, groups: list[str]) -> list[str]:
                         if entry and int(entry.get("size", -1)) != dest.stat().st_size:
                             missing.append(key)
                     continue
-                try:
-                    fd.fetch(repo, rel_dir, fn)
-                except Exception as e:  # noqa: BLE001
-                    print(f"FAIL {repo}/{fn}: {type(e).__name__}: {e}", flush=True)
-                    missing.append(key)
+                tasks.append((repo, rel_dir, fn, key))
+    if check_only or not tasks:
+        return missing
+
+    # 大权重优先启动，避免小配置文件占满工作线程后让大文件排队
+    def _rank(task: tuple[str, str, str, str]) -> int:
+        fn = task[2].lower()
+        if fn in ("model.safetensors", "pytorch_model.bin"):
+            return 0
+        if fn.endswith((".safetensors", ".bin", ".pt", ".pth")):
+            return 1
+        return 2
+
+    tasks.sort(key=_rank)
+    fw = min(_file_workers(), len(tasks))
+    pw = _per_file_workers(fw)
+    fd.log(f"并发下载模型：{fw} 个文件同时进行，每文件最多 {pw} 个分块线程（共约 {fw * pw} 连接）")
+
+    def _one(task: tuple[str, str, str, str]) -> tuple[str, Exception | None]:
+        repo, rel_dir, fn, key = task
+        try:
+            fd.fetch(repo, rel_dir, fn, workers=pw)
+            return key, None
+        except Exception as e:  # noqa: BLE001
+            fd.log(f"FAIL {repo}/{fn}: {type(e).__name__}: {e}")
+            return key, e
+
+    with cf.ThreadPoolExecutor(max_workers=fw) as ex:
+        futs = [ex.submit(_one, t) for t in tasks]
+        for fut in cf.as_completed(futs):
+            key, err = fut.result()
+            if err is not None:
+                missing.append(key)
     return missing
 
 
@@ -256,14 +313,41 @@ SELECTED: list[str] = ALL_GROUPS
 
 def main() -> int:
     global SELECTED
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    args: list[str] = []
+    for a in sys.argv[1:]:
+        if a.startswith("--"):
+            continue
+        # 兼容 PowerShell -ModelGroups core,extra,vision 以单字符串传入
+        args.extend([p.strip() for p in a.split(",") if p.strip()])
     check_only = "--check" in sys.argv[1:]
     SELECTED = args or ALL_GROUPS
+    fd.reset_progress(enabled=True)
 
     missing: list[str] = []
-    missing += hf_models(check_only, [g for g in SELECTED if g in ("core", "extra", "vision", "music")])
+    hf_groups = [g for g in SELECTED if g in ("core", "extra", "vision", "music")]
     non_hf_groups = [g for g in ("sofia", "mediapipe") if g in SELECTED]
-    if non_hf_groups:
+
+    # v1.37：引导资源包（SOFIA / MediaPipe）与 Hugging Face 权重并行获取
+    boot_thread: threading.Thread | None = None
+    boot_missing: list[str] = []
+    boot_error: list[BaseException] = []
+    if non_hf_groups and not check_only:
+        def _boot_worker() -> None:
+            try:
+                boot_missing.extend(bootstrap_assets(False, non_hf_groups))
+            except BaseException as e:  # noqa: BLE001
+                boot_error.append(e)
+
+        boot_thread = threading.Thread(target=_boot_worker, name="bootstrap-assets", daemon=True)
+        boot_thread.start()
+
+    missing += hf_models(check_only, hf_groups)
+    if boot_thread is not None:
+        boot_thread.join()
+        for e in boot_error:
+            print(f"WARN 引导资源任务异常：{type(e).__name__}: {e}", flush=True)
+        missing += boot_missing
+    elif non_hf_groups:
         missing += bootstrap_assets(check_only, non_hf_groups)
 
     # 无论下载还是检查，最后都按真实本地文件再核对一次
