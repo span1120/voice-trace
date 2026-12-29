@@ -1,4 +1,4 @@
-# 独立算力套件与算力节点 API（v1.37.0）
+# 独立算力套件与算力节点 API（v1.38.0）
 
 > 适用对象：不想安装主软件界面、只想下载模型或把显卡算力借给别人的用户；以及想在自己程序里调用 VoiceTrace 检测能力的开发者。
 >
@@ -25,17 +25,17 @@
 
 ### 2.1 独立算力套件 zip（推荐给普通用户）
 
-到开源发行版页面下载 **`VoiceTrace-v1.37.0-compute-kit.zip`**（与 `.sha256` 同目录）：
+到开源发行版页面下载 **`VoiceTrace-v1.38.0-compute-kit.zip`**（与 `.sha256` 同目录）：
 
-- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.37.0>
-- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.37.0>
+- Gitee（国内）：<https://gitee.com/span98/voice-trace/releases/tag/v1.38.0>
+- GitHub：<https://github.com/span1120/voice-trace/releases/tag/v1.38.0>
 
 压缩包**只包含算力所需文件**：`voice_trace_compute.py`、`core/`、模型下载脚本、`requirements.txt`、`LICENSE`、`MODELS.md`、`THIRD_PARTY_NOTICES.md`、本文件与 `compute_kit/` 里的 `.bat` 脚本和 `README_算力节点.md`；**不含**主界面 `static/`、`app.py`、模型权重（`models/` 需自己下载或从已有安装目录复制）。
 
 校验（PowerShell）：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.37.0-compute-kit.zip
+Get-FileHash -Algorithm SHA256 .\VoiceTrace-v1.38.0-compute-kit.zip
 # 与随附 .sha256 文件里的哈希对比
 ```
 
@@ -61,7 +61,7 @@ python voice_trace_compute.py info
 
 ## 3. Windows 算力套件：双击即用
 
-解压 `VoiceTrace-v1.37.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
+解压 `VoiceTrace-v1.38.0-compute-kit.zip` 到一个**不含空格、无中文路径冲突**的普通目录（例如 `D:\VoiceTrace-Compute`），里面有：
 
 | 文件 | 用途 |
 | --- | --- |

@@ -2,6 +2,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.38.0] — 2026-12-29
+
+### 新增
+
+- **安装器步骤级自动容错与自愈（`scripts/setup_client.cs`、`scripts/setup_doctor.cs`、`scripts/setup_client_ui.cs`）**：
+  - 安装引擎增加自动重试循环：`download / extract / copy / python / venv / deps / ffmpeg / models / finish` 失败时自动清理、修复并重试（按步骤 1–2 次，`models` 最多 3 轮），界面与日志显示自动恢复过程。
+  - 下载：每个源最多两轮探测重试；完整大小缓存先校验复用；网络失败保留 `.part` / `.vtdl` 续传；损坏缓存/分片自动清理；同目录损坏安装包自动跳过；新增 Windows 自带 `curl.exe` 兜底下载；解压损坏自动重新准备安装包。
+  - 覆盖：旧版启动器占用时自动结束目标目录旧进程，写入启动器最多重试 3 次。
+  - 环境：`FindPython312Exe` 严格校验 64 位 Python 3.12 + `venv`/`ensurepip`，新增注册表路径探测；`VerifyVenvPython` 校验虚拟环境路径、位数与 Python 版本；VC++ 运行库下载每源重试两轮。
+  - 磁盘：新增 `GetFreeBytes` / `CleanupForDiskSpace` / `EnsureDiskSpace`，引擎预检全新安装 22/18 GB、已有安装/修复约 3 GB，不足先清理 `data\.tmp`、`data\.uv-cache`、`data\.pip-cache` 与旧版本安装包缓存。
+  - 收尾：桌面快捷方式三级回退（用户桌面 → 公共桌面 → 开始菜单）且不阻断安装；自动启动失败不再判安装失败。
+  - 诊断：新增 `RecoveryAdvice.ForMessage`，将错误归类为磁盘、权限、文件占用、系统、路径过长、VC++、安装包、网络、模型、Python/venv、FFmpeg、快捷方式等可执行建议，写入界面、通知与安装报告 `error.advice`。
+  - `RunPhase` 错误附带脚本最后一行输出，便于定位与给出建议。
+- **安装脚本自愈（`scripts/setup_windows.ps1`）**：
+  - 新增 `Test-Python312Exe` / `Test-Python312Kind`，优先固定 64 位路径与注册表已知路径；Python 静默安装后仍不可用自动执行一次 `/repair`。
+  - 新增 `Test-VenvHealthy` / `Remove-BrokenVenv`：检测并自动删除重建损坏/路径不一致/位数不符的 `.venv`，创建失败自动清理再试 1 次；`.venv` 损坏且缺少 Python 时自动先安装 Python。
+  - deps 阶段自动 `ensurepip --upgrade` 修复缺少 pip 的虚拟环境；FFmpeg 阶段新增 `Test-FfmpegExe` 实际运行校验，损坏文件自动删除并复用依赖内置版本或重新下载。
+
+### 测试与边界
+
+- 实测通过：坏 `.venv` 自动重建；旧启动器占用自动停止并覆盖；损坏 FFmpeg 自动重装；不可用下载源自动两轮重试 + curl 兜底 + 诊断建议；deps 阶段冒烟。PowerShell 5.1 解析器 0 个语法错误。
+- 不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定；系统过旧、组策略禁用 PowerShell、杀毒软件强隔离、用户拒绝 UAC 等系统级问题只能提示无法自动修复；`VOICETRACE_SKIP_SPACE_CHECK=1` 仅用于自动化测试跳过磁盘预检。完整方案与验证记录见 [`docs/UPGRADE_PLAN_v1.38.md`](docs/UPGRADE_PLAN_v1.38.md)。
+
 ## [1.37.0] — 2026-12-29
 
 ### 新增

@@ -196,22 +196,31 @@ namespace VoiceTraceSetup
                     "https://aka.ms/vs/16/release/vc_redist.x64.exe"
                 };
                 string last = "";
-                foreach (string url in urls)
+                // v1.38：每个源最多尝试 2 轮（短暂断网/限速时自动恢复），仍失败才继续后续步骤
+                for (int round = 0; round < 2 && !downloaded; round++)
                 {
-                    try
+                    if (round > 0)
                     {
-                        if (log != null) log("下载 VC++ 运行库：" + url);
-                        DownloadToFile(url, exe, 180000);
-                        if (new FileInfo(exe).Length < 15000000) throw new Exception("文件过小");
-                        if (!VerifyAuthenticode(exe, log)) throw new Exception("数字签名校验未通过");
-                        downloaded = true;
-                        break;
+                        if (log != null) log("VC++ 运行库下载源第一轮未成功，2 秒后自动重试…");
+                        System.Threading.Thread.Sleep(2000);
                     }
-                    catch (Exception ex)
+                    foreach (string url in urls)
                     {
-                        last = ex.Message;
-                        if (log != null) log("VC++ 运行库下载失败：" + ex.Message);
-                        try { if (File.Exists(exe)) File.Delete(exe); } catch { }
+                        try
+                        {
+                            if (log != null) log("下载 VC++ 运行库" + (round > 0 ? "（重试）" : "") + "：" + url);
+                            DownloadToFile(url, exe, 180000);
+                            if (new FileInfo(exe).Length < 15000000) throw new Exception("文件过小");
+                            if (!VerifyAuthenticode(exe, log)) throw new Exception("数字签名校验未通过");
+                            downloaded = true;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            last = ex.Message;
+                            if (log != null) log("VC++ 运行库下载失败：" + ex.Message);
+                            try { if (File.Exists(exe)) File.Delete(exe); } catch { }
+                        }
                     }
                 }
                 if (!downloaded)
@@ -528,13 +537,133 @@ namespace VoiceTraceSetup
             return r;
         }
 
+        // ---------------- v1.38 磁盘空间与安全清理 ----------------
+
+        public static long GetFreeBytes(string targetDir)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(targetDir));
+                if (String.IsNullOrEmpty(root)) return -1;
+                DriveInfo di = new DriveInfo(root);
+                if (!di.IsReady) return -1;
+                return di.AvailableFreeSpace;
+            }
+            catch { return -1; }
+        }
+
+        private static long DeletePathForSpace(string path, Action<string> log)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    long len = new FileInfo(path).Length;
+                    try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                    File.Delete(path);
+                    return len;
+                }
+                if (Directory.Exists(path))
+                {
+                    long bytes = 0;
+                    try
+                    {
+                        foreach (string f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+                        {
+                            try { bytes += new FileInfo(f).Length; } catch { }
+                        }
+                    }
+                    catch { }
+                    try { Directory.Delete(path, true); } catch { }
+                    return bytes;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        /// <summary>只清理可安全重建/重下的缓存与临时文件，不碰已下载模型、.venv、源码和当前版本安装包。</summary>
+        public static long CleanupForDiskSpace(string targetDir, Action<string> log)
+        {
+            long removed = 0;
+            try
+            {
+                string data = Path.Combine(targetDir, "data");
+                // 临时目录（安装器/uv/pip 的临时文件，可重建）
+                try
+                {
+                    string tmp = Path.Combine(data, ".tmp");
+                    if (Directory.Exists(tmp))
+                    {
+                        foreach (string f in Directory.GetFiles(tmp)) removed += DeletePathForSpace(f, log);
+                        foreach (string d in Directory.GetDirectories(tmp)) removed += DeletePathForSpace(d, log);
+                    }
+                }
+                catch { }
+                removed += DeletePathForSpace(Path.Combine(data, ".uv-cache"), log);
+                removed += DeletePathForSpace(Path.Combine(data, ".pip-cache"), log);
+
+                // 旧版本安装包缓存与断点残留（当前版本保留，便于续传）
+                try
+                {
+                    string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
+                    if (Directory.Exists(cacheDir))
+                    {
+                        string curTag = "v" + Program.AppVersion;
+                        foreach (string f in Directory.GetFiles(cacheDir))
+                        {
+                            string name = Path.GetFileName(f);
+                            if (name.StartsWith("vc_redist", StringComparison.OrdinalIgnoreCase)) continue;
+                            bool stale = name.IndexOf("VoiceTrace-", StringComparison.OrdinalIgnoreCase) >= 0 && name.IndexOf(curTag, StringComparison.OrdinalIgnoreCase) < 0;
+                            if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".assembling", StringComparison.OrdinalIgnoreCase)) stale = true;
+                            if (stale) removed += DeletePathForSpace(f, log);
+                        }
+                        foreach (string d in Directory.GetDirectories(cacheDir))
+                        {
+                            string name = Path.GetFileName(d);
+                            if (name.StartsWith("VoiceTrace-", StringComparison.OrdinalIgnoreCase) && name.IndexOf(curTag, StringComparison.OrdinalIgnoreCase) < 0)
+                                removed += DeletePathForSpace(d, log);
+                        }
+                    }
+                }
+                catch { }
+            }
+            catch { }
+            if (removed > 0 && log != null)
+                log("已安全清理缓存/临时文件约 " + (removed / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB");
+            return removed;
+        }
+
+        public static void EnsureDiskSpace(string targetDir, double requiredGb, string stage, Action<string> log, Action<string> progress)
+        {
+            if (String.Equals(Environment.GetEnvironmentVariable("VOICETRACE_SKIP_SPACE_CHECK"), "1", StringComparison.Ordinal))
+            {
+                if (log != null) log("已按测试环境变量 VOICETRACE_SKIP_SPACE_CHECK=1 跳过磁盘空间预检");
+                return;
+            }
+            long required = (long)(requiredGb * 1024.0 * 1024.0 * 1024.0);
+            long free = GetFreeBytes(targetDir);
+            if (free < 0 || free >= required) return;
+            if (log != null) log(stage + "：磁盘可用空间 " + (free / 1073741824.0).ToString("0.0", CultureInfo.InvariantCulture) + " GB，低于建议的 " + requiredGb.ToString("0.#", CultureInfo.InvariantCulture) + " GB，正在自动清理可安全删除的缓存…");
+            if (progress != null) progress("磁盘空间偏低，正在自动清理缓存与临时文件…");
+            CleanupForDiskSpace(targetDir, log);
+            free = GetFreeBytes(targetDir);
+            if (free < 0 || free >= required) return;
+            string msg = "磁盘空间不足：" + stage + "需要至少约 " + requiredGb.ToString("0.#", CultureInfo.InvariantCulture) + " GB 可用空间，当前仅剩 "
+                + (free / 1073741824.0).ToString("0.0", CultureInfo.InvariantCulture) + " GB。请清理磁盘或更换到空间充足的目录后重新运行，已下载内容会自动保留并续传。";
+            if (log != null) log("!! " + msg);
+            throw new Exception(msg);
+        }
+
         // ---------------- 安装后自检辅助 ----------------
 
+        // v1.38：不仅检查 3.12，还必须确认是 64 位且自带 venv / ensurepip（32 位 Python 无法安装 PyTorch）
         private static bool IsPython312(string exe)
         {
             if (String.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
-            string outp = HardwareDetector.RunCapture(exe, "--version", 4000);
-            return outp != null && outp.IndexOf("Python 3.12", StringComparison.OrdinalIgnoreCase) >= 0;
+            string probe = "-c \"import sys, struct, venv, ensurepip; assert sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8; print('VT_PY312_OK')\"";
+            string outp = HardwareDetector.RunCapture(exe, probe, 8000);
+            return outp != null && outp.IndexOf("VT_PY312_OK", StringComparison.Ordinal) >= 0;
         }
 
         public static string FindPython312Exe()
@@ -544,13 +673,34 @@ namespace VoiceTraceSetup
             string[] known = new string[]
             {
                 Path.Combine(local, @"Programs\Python\Python312\python.exe"),
-                Path.Combine(pf, @"Python312\python.exe"),
-                Path.Combine(local, @"Programs\Python\Python312-32\python.exe")
+                Path.Combine(pf, @"Python312\python.exe")
             };
             foreach (string p in known) if (IsPython312(p)) return p;
+
+            // 注册表安装路径（有些 Python 安装没有加入 PATH）
+            foreach (RegistryHive hive in new RegistryHive[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+            {
+                foreach (RegistryView view in new RegistryView[] { RegistryView.Registry64, RegistryView.Registry32 })
+                {
+                    try
+                    {
+                        using (RegistryKey bs = RegistryKey.OpenBaseKey(hive, view))
+                        using (RegistryKey k = bs.OpenSubKey(@"SOFTWARE\Python\PythonCore\3.12\InstallPath"))
+                        {
+                            if (k == null) continue;
+                            string dir = Convert.ToString(k.GetValue("ExecutablePath") ?? k.GetValue("") ?? "");
+                            if (dir.Length == 0) continue;
+                            string p = Directory.Exists(dir) ? Path.Combine(dir, "python.exe") : dir;
+                            if (IsPython312(p)) return p;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
             try
             {
-                string outp = HardwareDetector.RunCapture("py.exe", "-3.12 -c \"import sys;print(sys.executable)\"", 4000);
+                string outp = HardwareDetector.RunCapture("py.exe", "-3.12 -c \"import sys;print(sys.executable)\"", 5000);
                 foreach (string line in (outp ?? "").Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     string p = line.Trim().Trim('"');
@@ -560,7 +710,7 @@ namespace VoiceTraceSetup
             catch { }
             try
             {
-                string outp = HardwareDetector.RunCapture("python.exe", "-c \"import sys;print(sys.executable)\"", 4000);
+                string outp = HardwareDetector.RunCapture("python.exe", "-c \"import sys;print(sys.executable)\"", 5000);
                 foreach (string line in (outp ?? "").Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     string p = line.Trim().Trim('"');
@@ -575,14 +725,37 @@ namespace VoiceTraceSetup
         {
             detail = "";
             if (!File.Exists(venvPy)) { detail = "未找到 " + venvPy; return false; }
-            string outp = HardwareDetector.RunCapture(venvPy, "--version", 5000);
-            string ver = (outp ?? "").Trim();
-            if (ver.IndexOf("Python 3.12", StringComparison.OrdinalIgnoreCase) < 0)
+            string probe = "-c \"import sys, struct; assert sys.version_info[:2] == (3, 12); assert struct.calcsize('P') == 8; print('VT_VENV_OK:' + sys.prefix)\"";
+            string outp = HardwareDetector.RunCapture(venvPy, probe, 10000);
+            if (outp == null) outp = "";
+            string prefix = "";
+            foreach (string line in outp.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                detail = "虚拟环境 Python 版本异常：" + ver;
+                int pos = line.IndexOf("VT_VENV_OK:", StringComparison.Ordinal);
+                if (pos >= 0)
+                {
+                    prefix = line.Substring(pos + "VT_VENV_OK:".Length).Trim();
+                    break;
+                }
+            }
+            if (prefix.Length == 0)
+            {
+                detail = "虚拟环境损坏、Python 版本/位数异常或已随旧目录移动：" + TrimLog(outp, 200);
                 return false;
             }
-            detail = "Python 3.12 虚拟环境可用";
+            string expectedDir = Path.GetDirectoryName(Path.GetDirectoryName(venvPy));
+            try
+            {
+                string got = Path.GetFullPath(prefix).TrimEnd(Path.DirectorySeparatorChar);
+                string exp = Path.GetFullPath(expectedDir).TrimEnd(Path.DirectorySeparatorChar);
+                if (!String.Equals(got, exp, StringComparison.OrdinalIgnoreCase))
+                {
+                    detail = "虚拟环境指向的路径不一致：" + got + " ≠ " + exp;
+                    return false;
+                }
+            }
+            catch { }
+            detail = "Python 3.12（64 位）虚拟环境可用";
             return true;
         }
 
@@ -641,6 +814,47 @@ namespace VoiceTraceSetup
             s = s.Replace("\r", " ").Replace("\n", " ").Trim();
             if (s.Length <= max) return s;
             return "…" + s.Substring(s.Length - max);
+        }
+    }
+
+    /// <summary>v1.38：把安装器最终错误翻译为普通用户可执行的下一步建议。</summary>
+    internal static class RecoveryAdvice
+    {
+        private static bool Has(string text, string word)
+        {
+            return !String.IsNullOrEmpty(text) && text.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static string ForMessage(string message)
+        {
+            string m = message ?? "";
+            if (Has(m, "磁盘空间不足") || Has(m, "not enough space") || Has(m, "No space left") || Has(m, "ENOSPC") || Has(m, "空间不足"))
+                return "请清理安装盘空间（或把安装目录换到空间充足的盘，如 D:\\VoiceTrace）后点击「重试」；已下载内容不会重复下载。";
+            if (Has(m, "拒绝访问") || Has(m, "Access denied") || Has(m, "UnauthorizedAccess") || Has(m, "没有权限") || Has(m, "权限"))
+                return "请关闭占用程序后重试；若仍失败，改装有写入权限的目录（如 D:\\VoiceTrace），或右键安装器选择「以管理员身份运行」。";
+            if (Has(m, "正在使用") || Has(m, "being used") || Has(m, "另一个程序") || Has(m, "被占用") || Has(m, "无法写入"))
+                return "请确认已关闭声鉴启动窗口，然后点击「重试」；安装器会自动停止旧版进程并覆盖文件。";
+            if (Has(m, "需要 64 位") || Has(m, "需要 Windows 10") || Has(m, "PowerShell") || Has(m, "系统目录") || Has(m, "不能直接安装到磁盘根目录"))
+                return "当前系统或目录不满足要求，请按提示升级系统、修复 Windows PowerShell，或更换为 D:\\VoiceTrace 这类普通目录后重试。";
+            if (Has(m, "路径过长") || Has(m, "文件名或扩展名太长") || Has(m, "PathTooLong") || Has(m, "MAX_PATH"))
+                return "安装目录路径过长；请把软件安装到较短的路径（例如 D:\\VoiceTrace）后重新运行，避免深层子目录超过 Windows 路径长度限制。";
+            if (Has(m, "DLL") || Has(m, "vc_redist") || Has(m, "VCRUNTIME") || Has(m, "MSVCP") || Has(m, "运行库"))
+                return "请先手动安装 Microsoft Visual C++ 2015–2022 x64 运行库（https://aka.ms/vs/17/release/vc_redist.x64.exe），重启电脑后点击「重试」。";
+            if (Has(m, "SHA-256") || Has(m, "不是有效的 ZIP") || Has(m, "结构不完整") || Has(m, "安装包") || Has(m, "解压") || Has(m, "压缩包"))
+                return "安装包可能下载不完整或被杀毒软件拦截；点击「重试」会自动清理并重新下载。若反复出现，请检查杀毒软件隔离区。";
+            if (Has(m, "下载失败") || Has(m, "所有下载源") || Has(m, "所有镜像") || Has(m, "超时") || Has(m, "Timed out") || Has(m, "SSL") || Has(m, "TLS") || Has(m, "连接") || Has(m, "HTTP "))
+                return "网络或下载源暂时不可用；请检查网络、关闭失效的代理/VPN 后点击「重试」，已下载分块会自动续传。";
+            if (Has(m, "模型") || Has(m, "缺少文件") || Has(m, "缺失"))
+                return "点击「重试」会自动补齐缺失文件并续传未完成的模型下载；请保证安装盘空间和网络正常。";
+            if (Has(m, "未找到 Python") || Has(m, "Python 3.12 安装") || Has(m, "自动安装 Python"))
+                return "请检查网络、磁盘空间和杀毒软件后点击「重试」；若仍失败，手动安装 64 位 Python 3.12（勾选 Add python.exe to PATH）后重试。";
+            if (Has(m, "依赖") || Has(m, "虚拟环境") || Has(m, ".venv") || Has(m, "Python"))
+                return "点击「重试」会自动重建损坏的虚拟环境或重新安装依赖；若多次失败请点「日志」查看最后几行，检查网络与杀毒软件拦截。";
+            if (Has(m, "FFmpeg") || Has(m, "ffmpeg"))
+                return "点击「重试」会自动删除损坏的 FFmpeg 并重新准备；若仍失败请检查杀毒软件是否拦截了 ffmpeg.exe。";
+            if (Has(m, "快捷方式"))
+                return "快捷方式创建失败不影响软件本身；可点击「立即启动」，或以后直接双击安装目录中的 声鉴VoiceTrace.exe。";
+            return "安装器已自动处理并重试过；请点「日志」查看最后几行定位原因，修正后点击「重试」，已完成的内容不会重复下载。";
         }
     }
 }

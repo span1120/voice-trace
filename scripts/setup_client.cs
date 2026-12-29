@@ -636,6 +636,7 @@ namespace VoiceTraceSetup
         public bool Cancelled;
         public bool Launched;
         public string ErrorMessage = "";
+        public string ErrorAdvice = "";
         public string TargetDir { get { return _targetDir; } }
         public string Profile { get { return _profile; } }
 
@@ -798,6 +799,7 @@ namespace VoiceTraceSetup
         public void Run()
         {
             ErrorMessage = "";
+            ErrorAdvice = "";
             Succeeded = false;
             Cancelled = false;
             Launched = false;
@@ -825,9 +827,41 @@ namespace VoiceTraceSetup
                         st.Detail = "准备中…";
                     }
                     Log("==> [" + (i + 1) + "/" + count + "] " + st.Title);
+                    Exception lastEx = null;
+                    int maxAttempts = MaxAttemptsFor(st.Id);
+                    for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                    {
+                        try
+                        {
+                            ExecuteStep(i, st);
+                            lastEx = null;
+                            break;
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex)
+                        {
+                            lastEx = ex;
+                            if (attempt >= maxAttempts || !CanAutoRecover(st.Id, ex)) break;
+                            Log("!! 第 " + attempt + " 次执行失败：" + st.Title + " — " + ex.Message);
+                            Log("↻ 自动恢复（" + attempt + "/" + (maxAttempts - 1) + "）：" + Shorten(ex.Message, 90) + "；自动修复处理后重试…");
+                            UpdateStep(i, "自动恢复（" + attempt + "/" + (maxAttempts - 1) + "）：" + Shorten(ex.Message, 40) + " · 正在修复后重试", -1);
+                            try { PrepareAutoRecovery(i, st, ex, attempt); }
+                            catch (OperationCanceledException) { throw; }
+                            catch (Exception rex) { Log("自动恢复预处理提示：" + rex.Message); }
+                            if (_cancelRequested) throw new OperationCanceledException();
+                            Thread.Sleep(900 * attempt);
+                            lock (_sync)
+                            {
+                                _steps[i].Status = StepStatus.Running;
+                                _steps[i].Fraction = 0;
+                                _steps[i].HasExplicitFraction = false;
+                                _steps[i].Detail = "自动恢复完成，正在重试…";
+                            }
+                        }
+                    }
                     try
                     {
-                        ExecuteStep(i, st);
+                        if (lastEx != null) throw lastEx;
                         if (_cancelRequested) throw new OperationCanceledException();
                         string doneDetail = null;
                         lock (_sync)
@@ -850,8 +884,10 @@ namespace VoiceTraceSetup
                     catch (Exception ex)
                     {
                         ErrorMessage = st.Title + "：" + ex.Message;
+                        ErrorAdvice = RecoveryAdvice.ForMessage(ex.Message);
                         lock (_sync) { _steps[i].Status = StepStatus.Error; _steps[i].Detail = ex.Message; }
                         Log("!! 失败：" + st.Title + " — " + ex.Message);
+                        Log("诊断建议：" + ErrorAdvice);
                         SkipRemaining(i + 1, "未执行（前一步失败）");
                         break;
                     }
@@ -867,6 +903,7 @@ namespace VoiceTraceSetup
             catch (Exception ex)
             {
                 ErrorMessage = ex.Message;
+                ErrorAdvice = RecoveryAdvice.ForMessage(ex.Message);
                 Succeeded = false;
                 Log("!! 安装引擎异常：" + ex.Message);
             }
@@ -874,6 +911,211 @@ namespace VoiceTraceSetup
             {
                 IsFinished = true;
                 try { if (OnFinished != null) OnFinished(Succeeded, Cancelled, ErrorMessage); } catch { }
+            }
+        }
+
+        // ---------------- v1.38 自动恢复策略 ----------------
+
+        private int MaxAttemptsFor(string stepId)
+        {
+            switch (stepId)
+            {
+                case "preflight": return 1;
+                case "download": return 2;
+                case "extract": return 2;
+                case "copy": return 3;
+                case "python": return 2;
+                case "venv": return 2;
+                case "deps": return 2;      // 每次失败后准备恢复（清缓存/补 VC++）再重跑
+                case "ffmpeg": return 2;
+                case "models": return 3;    // 网络抖动时自动进行 2 轮续传重试
+                case "finish": return 2;
+                default: return 1;
+            }
+        }
+
+        private static bool HasText(string text, params string[] words)
+        {
+            if (String.IsNullOrEmpty(text)) return false;
+            foreach (string w in words)
+            {
+                if (!String.IsNullOrEmpty(w) && text.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        private bool CanAutoRecover(string stepId, Exception ex)
+        {
+            if (stepId == "preflight" || stepId == "launch") return false;
+            string m = ex != null ? (ex.Message ?? "") : "";
+            if (HasText(m, "需要 64 位 Windows", "需要 Windows 10", "不能直接安装到磁盘根目录", "安装目录不可写或无法创建", "路径过长", "文件名或扩展名太长"))
+                return false;
+            return true;
+        }
+
+        private static void TryDeleteDirectory(string dir, Action<string> log)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                try
+                {
+                    foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                    }
+                }
+                catch { }
+                Directory.Delete(dir, true);
+                if (log != null) log("已清理目录：" + dir);
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("清理目录提示（" + dir + "）：" + ex.Message);
+            }
+        }
+
+        private static bool IsPackageCorruption(Exception ex)
+        {
+            string m = ex != null ? (ex.Message ?? "") : "";
+            return HasText(m, "SHA-256", "校验", "版本", "不是有效的 ZIP", "结构不完整", "文件数异常", "文件过小", "安装包", "Central Directory", "corrupt", "InvalidData");
+        }
+
+        private void PrepareAutoRecovery(int idx, InstallStep st, Exception ex, int failedAttempt)
+        {
+            string id = st.Id;
+            string msg = ex != null ? (ex.Message ?? "") : "";
+            if (HasText(msg, "磁盘空间不足", "空间不足", "No space", "not enough space", "ENOSPC", "There is not enough space"))
+            {
+                Log("检测到磁盘空间不足，自动清理可安全删除的缓存、临时文件与旧版本缓存…");
+                EnvironmentDoctor.CleanupForDiskSpace(_targetDir, Log);
+            }
+            if (HasText(msg, "正在使用", "being used", "另一个程序", "被占用", "无法写入", "拒绝访问", "Access denied", "UnauthorizedAccess", "无法访问"))
+            {
+                int killed = EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                if (killed > 0) Log("已自动关闭占用安装目录的旧进程（" + killed + " 个）");
+                Thread.Sleep(600);
+            }
+            switch (id)
+            {
+                case "download":
+                    if (IsPackageCorruption(ex))
+                    {
+                        string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
+                        string cache = Path.Combine(cacheDir, "VoiceTrace-OneClick-Setup-v" + Program.AppVersion + ".zip");
+                        TryDeleteFile(cache);
+                        TryDeleteFile(cache + ".part");
+                        TryDeleteDirectory(cache + ".part.vtdl", Log);
+                        Log("已清理损坏/校验失败的安装包缓存，重试时将重新下载");
+                    }
+                    else
+                    {
+                        Log("网络类失败：保留已下载分片（.part / .vtdl），重试时自动续传");
+                    }
+                    _zipPath = "";
+                    break;
+                case "extract":
+                    EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                    if (HasText(msg, "CRC", "Central Directory", "corrupt", "InvalidData", "损坏", "不是有效", "解压", "invalid", "End of Central Directory"))
+                    {
+                        string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
+                        string fullZip = "";
+                        try { fullZip = String.IsNullOrEmpty(_zipPath) ? "" : Path.GetFullPath(_zipPath); } catch { }
+                        if (fullZip.Length > 0 && fullZip.StartsWith(cacheDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            TryDeleteFile(fullZip);
+                            TryDeleteDirectory(fullZip + ".vtdl", Log);
+                        }
+                        _zipPath = "";
+                        Log("检测到安装包解压数据损坏，正在自动重新准备安装包…");
+                        UpdateStep(idx, "安装包损坏，正在自动重新下载/准备…", -1);
+                        DoDownload(idx);
+                        ValidatePackageZip(_zipPath);
+                    }
+                    break;
+                case "copy":
+                    EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                    Thread.Sleep(500);
+                    break;
+                case "python":
+                    try
+                    {
+                        string tmp = Path.Combine(_targetDir, @"data\.tmp");
+                        if (Directory.Exists(tmp)) foreach (string f in Directory.GetFiles(tmp, "python-3.12*.exe")) TryDeleteFile(f);
+                    }
+                    catch { }
+                    break;
+                case "venv":
+                    EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                    if (EnvironmentDoctor.FindPython312Exe().Length == 0)
+                    {
+                        Log("虚拟环境恢复：未找到可用的 Python 3.12（64 位），先自动补齐 Python 再重建 .venv");
+                        UpdateStep(idx, "未找到 Python 3.12，正在自动补齐…", -1);
+                        try { RunPhase(idx, "python", null); }
+                        catch (Exception pex) { Log("自动补齐 Python 仍失败：" + pex.Message); }
+                    }
+                    TryDeleteDirectory(Path.Combine(_targetDir, ".venv"), Log);
+                    Log("已自动移除损坏/不完整的 .venv，重试时将重新创建");
+                    break;
+                case "deps":
+                    try
+                    {
+                        string tmp = Path.Combine(_targetDir, @"data\.tmp");
+                        if (Directory.Exists(tmp))
+                        {
+                            foreach (string f in Directory.GetFiles(tmp)) TryDeleteFile(f);
+                        }
+                    }
+                    catch { }
+                    string vcMissing;
+                    if (!EnvironmentDoctor.GetVcRuntimeFilesOk(out vcMissing))
+                    {
+                        Log("依赖恢复：检测到 VC++ 运行库仍缺少 " + vcMissing + "，正在再次尝试自动补齐…");
+                        string vcDetail;
+                        EnvironmentDoctor.EnsureVcRuntime(Log, delegate(string m) { UpdateStep(idx, m, -1); }, out vcDetail);
+                    }
+                    // 空间偏低时清理 uv/pip 缓存与临时文件，空间充足时保留缓存避免重下
+                    try
+                    {
+                        long free = EnvironmentDoctor.GetFreeBytes(_targetDir);
+                        if (free >= 0 && free < 2L * 1024 * 1024 * 1024)
+                        {
+                            Log("依赖恢复：磁盘可用空间偏低，自动清理 pip/uv 缓存与临时文件…");
+                            EnvironmentDoctor.CleanupForDiskSpace(_targetDir, Log);
+                        }
+                    }
+                    catch { }
+                    break;
+                case "ffmpeg":
+                    TryDeleteFile(Path.Combine(_targetDir, @"tools\ffmpeg\bin\ffmpeg.exe"));
+                    try
+                    {
+                        string tmp = Path.Combine(_targetDir, @"data\.tmp");
+                        if (Directory.Exists(tmp))
+                        {
+                            foreach (string f in Directory.GetFiles(tmp, "voicetrace-ffmpeg*")) TryDeleteFile(f);
+                            foreach (string d in Directory.GetDirectories(tmp, "voicetrace-ffmpeg*")) TryDeleteDirectory(d, Log);
+                        }
+                    }
+                    catch { }
+                    Log("FFmpeg 恢复：已移除可能损坏的 ffmpeg.exe，重试时自动重新准备");
+                    break;
+                case "models":
+                    try
+                    {
+                        string modelsDir = Path.Combine(_targetDir, "models");
+                        if (Directory.Exists(modelsDir))
+                        {
+                            foreach (string f in Directory.GetFiles(modelsDir, "*.tmp", SearchOption.AllDirectories)) TryDeleteFile(f);
+                            foreach (string f in Directory.GetFiles(modelsDir, "*.assembling", SearchOption.AllDirectories)) TryDeleteFile(f);
+                        }
+                    }
+                    catch { }
+                    Log("模型下载恢复：保留已完成文件与分块（.vtdl）用于断点续传，清理临时文件后重试");
+                    break;
+                case "finish":
+                    EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                    break;
             }
         }
 
@@ -948,6 +1190,10 @@ namespace VoiceTraceSetup
             {
                 throw new Exception(rep.FatalMessage);
             }
+            bool existing = (File.Exists(Path.Combine(_targetDir, "app.py")) && File.Exists(Path.Combine(_targetDir, "VERSION")))
+                || File.Exists(Path.Combine(_targetDir, @".venv\Scripts\python.exe"));
+            double needGb = existing ? 3.0 : (_profile == "full" ? 22.0 : 18.0);
+            EnvironmentDoctor.EnsureDiskSpace(_targetDir, needGb, existing ? "安装/修复前检查" : "安装前检查", Log, progress);
             SetDetail(idx, rep.Summary);
             Log("========== 环境体检完成 ==========");
         }
@@ -962,12 +1208,17 @@ namespace VoiceTraceSetup
             bool ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote);
             if (!ok)
             {
-                Log("依赖导入自检未通过，自动重新执行一次依赖安装/修复…");
-                UpdateStep(idx, "依赖自检未通过，正在自动修复重装…", -1);
-                RunPhase(idx, "deps", null);
-                ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote);
+                Log("依赖导入自检未通过：" + detail);
+                string vcMissing;
+                if (!EnvironmentDoctor.GetVcRuntimeFilesOk(out vcMissing))
+                {
+                    Log("检测到 VC++ 运行库仍缺少 " + vcMissing + "，自动补齐后再重试依赖安装…");
+                    string vcDetail;
+                    EnvironmentDoctor.EnsureVcRuntime(Log, delegate(string m) { UpdateStep(idx, m, -1); }, out vcDetail);
+                }
+                // 抛出给安装引擎的自动恢复循环：清理缓存后重跑 deps 阶段
+                throw new Exception("Python 依赖自检失败：" + detail);
             }
-            if (!ok) throw new Exception("Python 依赖自检失败：" + detail);
             Log("依赖导入自检通过：" + detail);
             if (cuda)
             {
@@ -1113,12 +1364,20 @@ namespace VoiceTraceSetup
             string adjacent = Path.Combine(_installerDir, "VoiceTrace-OneClick-Setup.zip");
             if (File.Exists(adjacent))
             {
-                _zipPath = adjacent;
-                VerifyLocalShaIfPresent(_zipPath);
-                ValidatePackageZip(_zipPath);
-                SetDetail(idx, "使用同目录安装包：" + Path.GetFileName(adjacent));
-                Log("发现同目录安装包，直接使用：" + adjacent);
-                return;
+                try
+                {
+                    VerifyLocalShaIfPresent(adjacent);
+                    ValidatePackageZip(adjacent);
+                    _zipPath = adjacent;
+                    SetDetail(idx, "使用同目录安装包：" + Path.GetFileName(adjacent));
+                    Log("发现同目录安装包，直接使用：" + adjacent);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // v1.38：同目录压缩包损坏时不再直接失败，自动忽略并继续使用缓存/网络下载
+                    Log("同目录安装包无效（" + ex.Message + "），已自动跳过并尝试其它来源");
+                }
             }
 
             string cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VoiceTraceSetup", "cache");
@@ -1342,40 +1601,183 @@ namespace VoiceTraceSetup
             string lastErr = "没有可用下载源";
             try { Directory.CreateDirectory(cacheDir); } catch { }
             List<DownloadProbe> probes = ProbeUrls(urls);
-            foreach (DownloadProbe probe in probes)
+
+            // v1.38：上次已经下满整个文件但未来得及移入缓存时，先校验直接复用，避免残缺状态卡住
+            try
             {
-                string url = probe.Url;
-                if (_cancelRequested) throw new OperationCanceledException();
-                try
+                long expected = -1;
+                foreach (DownloadProbe p0 in probes)
                 {
-                    Log("尝试下载源：" + url);
-                    UpdateStep(idx, "连接下载源：" + HostOf(url), -1);
-                    DownloadOnceFast(idx, url, part, probe);
-                    TryVerifyRemoteSha(url, part);
-                    ValidatePackageZip(part);
-                    if (File.Exists(cache)) File.Delete(cache);
-                    File.Move(part, cache);
-                    _zipPath = cache;
-                    long len = new FileInfo(cache).Length;
-                    SetDetail(idx, "下载完成并校验通过（" + (len / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）");
-                    Log("安装包下载完成：" + cache + "（" + len + " 字节）");
-                    return;
+                    if (p0 != null && p0.Ok && p0.TotalSize > 0 && expected < 0) expected = p0.TotalSize;
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
+                if (File.Exists(part))
                 {
-                    lastErr = ex.Message;
-                    Log("下载源失败：" + HostOf(url) + " — " + ex.Message);
-                    if (ex.Message.IndexOf("校验", StringComparison.Ordinal) >= 0 ||
-                        ex.Message.IndexOf("版本", StringComparison.Ordinal) >= 0 ||
-                        ex.Message.IndexOf("安装包", StringComparison.Ordinal) >= 0)
+                    long plen = new FileInfo(part).Length;
+                    if (expected > 0 && plen > expected)
                     {
+                        Log("缓存安装包大小异常（" + plen + " > " + expected + "），清理后重新下载");
                         TryDeleteFile(part);
-                        try { string cd = part + ".vtdl"; if (Directory.Exists(cd)) Directory.Delete(cd, true); } catch { }
+                        TryDeleteDirectory(part + ".vtdl", Log);
+                    }
+                    else if (expected > 0 && plen == expected)
+                    {
+                        try
+                        {
+                            string firstUrl = probes.Count > 0 ? probes[0].Url : urls[0];
+                            TryVerifyRemoteSha(firstUrl, part);
+                            ValidatePackageZip(part);
+                            if (File.Exists(cache)) File.Delete(cache);
+                            File.Move(part, cache);
+                            _zipPath = cache;
+                            SetDetail(idx, "复用已完整下载的安装包缓存（校验通过）");
+                            Log("安装包缓存完整且校验通过，直接复用：" + cache);
+                            return;
+                        }
+                        catch (Exception ex)
+                        {
+                            Log("完整大小的安装包缓存校验未通过，自动清理后重新下载：" + ex.Message);
+                            TryDeleteFile(part);
+                            TryDeleteDirectory(part + ".vtdl", Log);
+                        }
                     }
                 }
             }
-            throw new Exception("下载失败（已尝试所有镜像）：" + lastErr);
+            catch { }
+
+            // v1.38：每个源最多跑两轮（第二轮重新探测），网络短暂抖动时自动恢复
+            for (int round = 0; round < 2; round++)
+            {
+                if (round > 0)
+                {
+                    Log("第一轮下载源均未成功，2 秒后自动重新探测并重试…");
+                    UpdateStep(idx, "下载源暂时不可用，正在自动重新探测并重试…", -1);
+                    Thread.Sleep(2000);
+                    probes = ProbeUrls(urls);
+                }
+                foreach (DownloadProbe probe in probes)
+                {
+                    string url = probe.Url;
+                    if (_cancelRequested) throw new OperationCanceledException();
+                    try
+                    {
+                        Log("尝试下载源" + (round > 0 ? "（第 2 轮）" : "") + "：" + url);
+                        UpdateStep(idx, "连接下载源：" + HostOf(url), -1);
+                        DownloadOnceFast(idx, url, part, probe);
+                        TryVerifyRemoteSha(url, part);
+                        ValidatePackageZip(part);
+                        if (File.Exists(cache)) File.Delete(cache);
+                        File.Move(part, cache);
+                        _zipPath = cache;
+                        long len = new FileInfo(cache).Length;
+                        SetDetail(idx, "下载完成并校验通过（" + (len / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）");
+                        Log("安装包下载完成：" + cache + "（" + len + " 字节）");
+                        return;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex.Message;
+                        Log("下载源失败：" + HostOf(url) + " — " + ex.Message);
+                        if (IsPackageCorruption(ex))
+                        {
+                            TryDeleteFile(part);
+                            TryDeleteDirectory(part + ".vtdl", Log);
+                        }
+                    }
+                }
+            }
+
+            // v1.38 兜底：.NET 下载全部失败时，尝试 Windows 10/11 自带的 curl.exe（可绕开 .NET 代理/TLS 兼容问题）
+            string curlExe = FindCurlExe();
+            if (curlExe.Length > 0)
+            {
+                Log("常规下载方式均失败，启用系统 curl 兜底重试…");
+                foreach (string url in urls)
+                {
+                    if (_cancelRequested) throw new OperationCanceledException();
+                    try
+                    {
+                        DownloadWithCurl(idx, curlExe, url, part);
+                        TryVerifyRemoteSha(url, part);
+                        ValidatePackageZip(part);
+                        if (File.Exists(cache)) File.Delete(cache);
+                        File.Move(part, cache);
+                        _zipPath = cache;
+                        long len = new FileInfo(cache).Length;
+                        SetDetail(idx, "curl 兜底下载完成并校验通过（" + (len / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）");
+                        Log("安装包下载完成（curl 兜底）：" + cache + "（" + len + " 字节）");
+                        return;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex.Message;
+                        Log("curl 兜底源失败：" + HostOf(url) + " — " + ex.Message);
+                        if (IsPackageCorruption(ex))
+                        {
+                            TryDeleteFile(part);
+                            TryDeleteDirectory(part + ".vtdl", Log);
+                        }
+                    }
+                }
+            }
+            throw new Exception("下载失败（已自动尝试所有镜像、多轮重试与 curl 兜底）：" + lastErr);
+        }
+
+        private static string FindCurlExe()
+        {
+            try
+            {
+                string p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+                if (File.Exists(p)) return p;
+                p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"System32\curl.exe");
+                if (File.Exists(p)) return p;
+            }
+            catch { }
+            return "";
+        }
+
+        private void DownloadWithCurl(int idx, string curlExe, string url, string dest)
+        {
+            TryDeleteFile(dest);
+            UpdateStep(idx, "改用系统 curl 重新下载：" + HostOf(url), -1);
+            Log("使用系统 curl 兜底下载：" + url);
+            string args = "-L --fail --silent --show-error --connect-timeout 20 --retry 3 --retry-delay 2 --max-time 1800 -o \"" + dest + "\" \"" + url + "\"";
+            ProcessStartInfo psi = new ProcessStartInfo(curlExe, args);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            StringBuilder err = new StringBuilder();
+            using (Process p = new Process())
+            {
+                p.StartInfo = psi;
+                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null && err.Length < 1200) { try { err.AppendLine(e.Data); } catch { } }
+                };
+                if (!p.Start()) throw new Exception("无法启动 curl.exe");
+                p.BeginErrorReadLine();
+                p.BeginOutputReadLine();
+                DateTime start = DateTime.Now;
+                while (!p.WaitForExit(200))
+                {
+                    if (_cancelRequested)
+                    {
+                        try { if (!p.HasExited) p.Kill(); } catch { }
+                        throw new OperationCanceledException();
+                    }
+                    if ((DateTime.Now - start).TotalMilliseconds > 1800000)
+                    {
+                        try { if (!p.HasExited) p.Kill(); } catch { }
+                        throw new Exception("curl 下载超时");
+                    }
+                }
+                p.WaitForExit();
+                if (p.ExitCode != 0)
+                    throw new Exception("curl 下载失败（退出码 " + p.ExitCode + "）：" + Shorten(err.ToString(), 160));
+            }
+            if (!File.Exists(dest)) throw new Exception("curl 未生成下载文件");
         }
 
         private void DownloadOnceFast(int idx, string url, string dest, DownloadProbe probe)
@@ -1922,24 +2324,38 @@ namespace VoiceTraceSetup
                 return;
             }
             string tmp = dest + ".new";
-            try
+            Exception last = null;
+            // v1.38：旧版启动器可能仍占用目标文件，自动停止旧进程并重试覆盖（最多 3 次）
+            for (int attempt = 1; attempt <= 3; attempt++)
             {
-                if (File.Exists(tmp)) File.Delete(tmp);
-                File.Copy(src, tmp, true);
-                if (File.Exists(dest))
+                try
                 {
-                    try { File.SetAttributes(dest, FileAttributes.Normal); } catch { }
-                    File.Delete(dest);
+                    if (File.Exists(tmp)) { try { File.SetAttributes(tmp, FileAttributes.Normal); } catch { } File.Delete(tmp); }
+                    File.Copy(src, tmp, true);
+                    if (File.Exists(dest))
+                    {
+                        try { File.SetAttributes(dest, FileAttributes.Normal); } catch { }
+                        File.Delete(dest);
+                    }
+                    File.Move(tmp, dest);
+                    Log("已写入客户端启动器：" + dest + (attempt > 1 ? "（第 " + attempt + " 次尝试成功）" : ""));
+                    SetDetail(idx, "客户端已写入 声鉴VoiceTrace.exe");
+                    return;
                 }
-                File.Move(tmp, dest);
+                catch (Exception ex)
+                {
+                    last = ex;
+                    Log("写入客户端启动器失败（第 " + attempt + "/3 次）：" + ex.Message);
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    if (attempt < 3)
+                    {
+                        EnvironmentDoctor.StopTargetProcesses(_targetDir, Log);
+                        UpdateStep(idx, "旧版启动器占用文件，正在自动关闭并重试…", -1);
+                        Thread.Sleep(700 + attempt * 300);
+                    }
+                }
             }
-            catch (Exception ex)
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                throw new Exception("无法写入 " + Path.GetFileName(dest) + "（如已有声鉴正在运行，请先关闭它的启动窗口）：" + ex.Message);
-            }
-            Log("已写入客户端启动器：" + dest);
-            SetDetail(idx, "客户端已写入 声鉴VoiceTrace.exe");
+            throw new Exception("无法写入 " + Path.GetFileName(dest) + "（已自动关闭旧进程并重试 3 次）：" + (last != null ? last.Message : "未知错误"));
         }
 
         // ---------------- PowerShell 分阶段安装 ----------------
@@ -1986,15 +2402,25 @@ namespace VoiceTraceSetup
 
             Process p = new Process();
             p.StartInfo = psi;
+            object lineLock = new object();
+            string lastLine = "";
             p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
             {
-                if (e.Data != null) HandlePhaseLine(idx, phase, modelGroup, e.Data);
+                if (e.Data != null)
+                {
+                    if (!e.Data.StartsWith("VT_PROGRESS ", StringComparison.Ordinal) && e.Data.Trim().Length > 0)
+                    {
+                        lock (lineLock) { lastLine = e.Data; }
+                    }
+                    HandlePhaseLine(idx, phase, modelGroup, e.Data);
+                }
             };
             p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
             {
                 if (e.Data == null) return;
                 string line = e.Data.Trim();
                 if (line.Length == 0) return;
+                lock (lineLock) { lastLine = line; }
                 Log("[stderr] " + line);
                 if (phase != "models" && line.Length > 4 && line.Length < 100) SetDetail(idx, Shorten(line, 60));
             };
@@ -2015,7 +2441,12 @@ namespace VoiceTraceSetup
                 p.WaitForExit();
                 if (_cancelRequested) throw new OperationCanceledException();
                 int code = p.ExitCode;
-                if (code != 0) throw new Exception("阶段 " + label + " 失败（退出码 " + code + "），请点击「日志」查看详细原因");
+                if (code != 0)
+                {
+                    string tail;
+                    lock (lineLock) { tail = lastLine; }
+                    throw new Exception("阶段 " + label + " 失败（退出码 " + code + "）" + (tail.Length > 0 ? "：" + Shorten(tail, 180) : "，请点击「日志」查看详细原因"));
+                }
             }
             finally
             {
@@ -2182,15 +2613,41 @@ namespace VoiceTraceSetup
             }
             else
             {
-                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                string lnk = Path.Combine(desktop, "声鉴 VoiceTrace.lnk");
+                // v1.38：桌面受控文件夹/权限拦截时，自动回退到公共桌面或开始菜单；快捷方式失败不阻断安装
+                List<string> shortcutDirs = new List<string>();
+                try { shortcutDirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)); } catch { }
+                try { shortcutDirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)); } catch { }
+                try { shortcutDirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.Programs)); } catch { }
                 string exe = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
                 string icon = Path.Combine(_targetDir, @"static\assets\favicon.ico");
                 if (!File.Exists(icon)) icon = Path.Combine(_targetDir, "声鉴VoiceTrace.exe") + ",0";
-                CreateShortcut(lnk, exe, _targetDir, icon);
-                if (!File.Exists(lnk)) throw new Exception("桌面快捷方式创建失败：" + lnk);
-                shortcutDetail = "已创建桌面快捷方式「声鉴 VoiceTrace」";
-                Log(shortcutDetail + "：" + lnk);
+                string created = "";
+                Exception lastShortcutEx = null;
+                foreach (string dir in shortcutDirs)
+                {
+                    if (String.IsNullOrEmpty(dir)) continue;
+                    try
+                    {
+                        string lnk = Path.Combine(dir, "声鉴 VoiceTrace.lnk");
+                        CreateShortcut(lnk, exe, _targetDir, icon);
+                        if (File.Exists(lnk)) { created = lnk; break; }
+                    }
+                    catch (Exception ex)
+                    {
+                        lastShortcutEx = ex;
+                        Log("快捷方式创建位置不可用（" + dir + "）：" + ex.Message + "，自动尝试下一个位置…");
+                    }
+                }
+                if (created.Length > 0)
+                {
+                    shortcutDetail = "已创建快捷方式「声鉴 VoiceTrace」";
+                    Log(shortcutDetail + "：" + created);
+                }
+                else
+                {
+                    shortcutDetail = "快捷方式未创建（不影响启动，可双击安装目录中的 声鉴VoiceTrace.exe）";
+                    Log("警告：" + shortcutDetail + (lastShortcutEx != null ? "：" + lastShortcutEx.Message : ""));
+                }
             }
 
             try
@@ -2231,13 +2688,23 @@ namespace VoiceTraceSetup
         {
             string exe = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
             if (!File.Exists(exe)) throw new Exception("未找到启动器：" + exe);
-            ProcessStartInfo psi = new ProcessStartInfo(exe);
-            psi.WorkingDirectory = _targetDir;
-            psi.UseShellExecute = true;
-            Process.Start(psi);
-            Launched = true;
-            SetDetail(idx, "已启动 声鉴VoiceTrace.exe");
-            Log("已启动客户端：" + exe);
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe);
+                psi.WorkingDirectory = _targetDir;
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+                Launched = true;
+                SetDetail(idx, "已启动 声鉴VoiceTrace.exe");
+                Log("已启动客户端：" + exe);
+            }
+            catch (Exception ex)
+            {
+                // v1.38：安装已全部通过，自动启动失败不再把安装结果判为失败，允许点击「立即启动」重试
+                Launched = false;
+                Log("提示：自动启动失败（安装本身已完成）：" + ex.Message + "；可点击「立即启动」或稍后双击桌面图标。");
+                SetDetail(idx, "安装已完成，但自动启动未成功：" + Shorten(ex.Message, 80) + "；请点击「立即启动」或双击桌面图标。");
+            }
         }
 
         // ---------------- 小工具 ----------------

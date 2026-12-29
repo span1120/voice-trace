@@ -1244,9 +1244,10 @@ namespace VoiceTraceSetup
             else
             {
                 ExitCode = 2;
+                string advice = _engine != null ? (_engine.ErrorAdvice ?? "") : "";
                 _lblBottom.ForeColor = UiTheme.Coral;
-                _lblBottom.Text = "安装失败：" + (err ?? "未知错误");
-                _lblClipSub.Text = "安装未完成，可查看日志后点击「重试」";
+                _lblBottom.Text = "安装未完成（已自动修复重试）：" + (err ?? "未知错误") + (advice.Length > 0 ? " 建议：" + advice : "");
+                _lblClipSub.Text = "已自动重试/修复仍未成功 · 查看日志后点击「重试」可续装";
                 _btnCancel.Text = "退出";
                 _btnPrimary.Text = "重试";
                 _btnPrimary.Enabled = true;
@@ -1259,7 +1260,8 @@ namespace VoiceTraceSetup
             }
             else if (!cancelled)
             {
-                Notify("声鉴 VoiceTrace 安装失败", "安装未完成：" + (err ?? "未知错误") + " 请查看安装日志，问题解决后点击「重试」即可继续，无需重新下载已完成内容。", ToolTipIcon.Error, true);
+                string advice = _engine != null ? (_engine.ErrorAdvice ?? "") : "";
+                Notify("声鉴 VoiceTrace 安装未完成", "已自动修复重试仍未成功：" + (err ?? "未知错误") + (advice.Length > 0 ? " 建议：" + advice : "") + " 可在查看日志后点击「重试」继续，已完成内容不会重复下载。", ToolTipIcon.Error, true);
             }
             if (_opt.AutoExit)
             {
@@ -1360,6 +1362,7 @@ namespace VoiceTraceSetup
                 sb.AppendLine("profile=" + (_engine != null ? _engine.Profile : GetSelectedProfile()));
                 sb.AppendLine("launched=" + (_launched ? "true" : "false"));
                 sb.AppendLine("error=" + ((err ?? "").Replace("\r", " ").Replace("\n", " ")));
+                if (_engine != null) sb.AppendLine("error.advice=" + ((_engine.ErrorAdvice ?? "").Replace("\r", " ").Replace("\n", " ")));
                 if (_engine != null)
                 {
                     List<InstallStep> steps = _engine.GetStepsSnapshot();

@@ -38,7 +38,7 @@ $doModels = $doAll -or ($Phase -eq 'models')
 $doShortcut = $doAll -or ($Phase -eq 'shortcut')
 
 $configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.37.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.38.0' }
 
 function Write-Step([string]$msg) { Write-Host "`n[声鉴] $msg" -ForegroundColor Cyan }
 function Write-Warn([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Yellow }
@@ -95,22 +95,91 @@ function Invoke-CurlDownload([string[]]$urls, [string]$outFile, [long]$minBytes,
     return $false
 }
 
+function Test-Python312Exe([string]$exe) {
+    if (-not $exe) { return $false }
+    if (-not (Test-Path -LiteralPath $exe)) { return $false }
+    & $exe -c "import sys, struct, venv, ensurepip; assert sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8" 2>$null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-Python312Kind([string]$kind) {
+    if (-not $kind) { return $false }
+    if ($kind.StartsWith('path:')) { return (Test-Python312Exe $kind.Substring(5)) }
+    try {
+        if ($kind -eq 'py') {
+            $exeOut = & py -3.12 -c "import sys;print(sys.executable)" 2>$null | Select-Object -Last 1
+        } else {
+            $exeOut = & python -c "import sys;print(sys.executable)" 2>$null | Select-Object -Last 1
+        }
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $exe = ([string]$exeOut).Trim().Trim('"')
+        return (Test-Python312Exe $exe)
+    } catch { return $false }
+}
+
 function Get-Python312Kind {
-    if (Get-Command py -ErrorAction SilentlyContinue) {
-        & py -3.12 -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
-        if ($LASTEXITCODE -eq 0) { return 'py' }
-    }
-    if (Get-Command python -ErrorAction SilentlyContinue) {
-        & python -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
-        if ($LASTEXITCODE -eq 0) { return 'python' }
-    }
+    # v1.38：先查固定 64 位安装位置，再查 py/python；必须是 64 位且带 venv/ensurepip
     foreach ($cand in @((Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'), (Join-Path $env:ProgramFiles 'Python312\python.exe'))) {
-        if ($cand -and (Test-Path -LiteralPath $cand)) {
-            & $cand -c "import sys; assert sys.version_info[:2] == (3, 12)" 2>$null
-            if ($LASTEXITCODE -eq 0) { return "path:$cand" }
+        if (Test-Python312Exe $cand) { return "path:$cand" }
+    }
+    if (Test-Python312Kind 'py') { return 'py' }
+    foreach ($cmd in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
+        if ($cmd -and $cmd.Source -and (Test-Python312Exe $cmd.Source)) {
+            return "path:$($cmd.Source)"
         }
     }
     return $null
+}
+
+function Test-VenvHealthy {
+    $vpy = Join-Path $root '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $vpy)) { return $false }
+    try {
+        $expect = [IO.Path]::GetFullPath((Join-Path $root '.venv')).TrimEnd('\')
+        $out = & $vpy -c "import sys, struct, os; assert sys.version_info[:2] == (3, 12); assert struct.calcsize('P') == 8; print(os.path.abspath(sys.prefix))" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $got = ([string]($out | Select-Object -Last 1)).Trim()
+        if (-not $got) { return $false }
+        $got = [IO.Path]::GetFullPath($got).TrimEnd('\')
+        return ($got -ieq $expect)
+    } catch { return $false }
+}
+
+function Remove-BrokenVenv {
+    $venvDir = Join-Path $root '.venv'
+    if (-not (Test-Path -LiteralPath $venvDir)) { return $true }
+    try {
+        $prefix = [IO.Path]::GetFullPath($venvDir).TrimEnd('\') + '\'
+        Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
+            $exe = [string]$_.ExecutablePath
+            if ($exe -and $exe.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
+    } catch { }
+    Start-Sleep -Milliseconds 300
+    for ($i = 0; $i -lt 3; $i++) {
+        try {
+            if (-not (Test-Path -LiteralPath $venvDir)) { return $true }
+            Get-ChildItem -LiteralPath $venvDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not $_.PSIsContainer) { try { $_.Attributes = 'Normal' } catch { } }
+            }
+            Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $venvDir)) { return $true }
+        } catch {
+            Write-Warn "清理旧虚拟环境第 $($i + 1) 次未成功：$($_.Exception.Message)"
+            Start-Sleep -Milliseconds 600
+        }
+    }
+    return (-not (Test-Path -LiteralPath $venvDir))
+}
+
+function Test-FfmpegExe([string]$exe) {
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return $false }
+    try {
+        & $exe -version 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
 }
 
 function Invoke-Pip([string[]]$pipArgs) {
@@ -225,8 +294,8 @@ function New-DesktopShortcut {
 if ($doPython) {
 Write-Step "检查 Python 3.12"
 $bootKind = Get-Python312Kind
-if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy) -and -not $bootKind) {
-    Write-Step "未找到 Python 3.12，自动安装（从国内镜像下载约 25 MB）"
+if (-not $CheckOnly -and -not $bootKind -and (-not (Test-Path -LiteralPath $venvPy) -or -not (Test-VenvHealthy))) {
+    Write-Step "未找到可用的 Python 3.12（64 位），自动安装（从国内镜像下载约 25 MB）"
     $pyInstaller = Join-Path $env:TEMP 'python-3.12.10-amd64.exe'
     $pyUrls = @(
         'https://mirrors.huaweicloud.com/python/3.12.10/python-3.12.10-amd64.exe',
@@ -252,10 +321,20 @@ if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy) -and -not $bootKi
     }
     if ($downloaded) {
         Write-Host "[声鉴] 正在静默安装 Python 3.12.10（约 1–2 分钟）..."
-        try {
-            Start-Process -FilePath $pyInstaller -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0' -Wait | Out-Null
-        } catch {
-            Write-Warn "Python 安装程序执行异常：$($_.Exception.Message)"
+        $pyAttempts = @(
+            @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0'),
+            @('/repair', '/quiet', 'InstallAllUsers=0')
+        )
+        foreach ($pyArgs in $pyAttempts) {
+            try {
+                Start-Process -FilePath $pyInstaller -ArgumentList $pyArgs -Wait | Out-Null
+            } catch {
+                Write-Warn "Python 安装程序执行异常：$($_.Exception.Message)"
+            }
+            $bootKind = Get-Python312Kind
+            if ($bootKind) { break }
+            Write-Warn "Python 3.12 静默安装后仍不可用，自动尝试修复安装..."
+            Start-Sleep -Seconds 1
         }
         Remove-Item -LiteralPath $pyInstaller -Force -ErrorAction SilentlyContinue
         $bootKind = Get-Python312Kind
@@ -284,16 +363,31 @@ if ($CheckOnly) {
 }
 
 if ($doVenv) {
-    if (-not $CheckOnly -and -not (Test-Path -LiteralPath $venvPy)) {
-        $bootKind = Get-Python312Kind
-        if (-not $bootKind) { throw "未找到 Python 3.12，无法创建 .venv。请先完成 python 阶段。" }
-        Write-Step "创建虚拟环境 .venv"
-        if ($bootKind -eq 'py') { & py -3.12 -m venv .venv }
-        elseif ($bootKind -eq 'python') { & python -m venv .venv }
-        else { $bootExe = $bootKind.Substring(5); & $bootExe -m venv .venv }
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPy)) { throw "创建 .venv 失败" }
-    } elseif (Test-Path -LiteralPath $venvPy) {
+    if (Test-VenvHealthy) {
         Write-Host "[声鉴] 虚拟环境 .venv 已就绪" -ForegroundColor Green
+    } elseif ($CheckOnly) {
+        Write-Warn "虚拟环境 .venv 缺失、损坏或来自其它目录"
+        $ok = $false
+    } else {
+        if (Test-Path -LiteralPath $venvPy) {
+            Write-Warn "检测到已有 .venv 损坏、来自其它目录或 Python 版本/位数不符，自动删除并重建..."
+        }
+        if (-not (Remove-BrokenVenv)) { throw "无法清理损坏的旧 .venv；请关闭占用程序后重试" }
+        $bootKind = Get-Python312Kind
+        if (-not $bootKind) { throw "未找到 Python 3.12（64 位），无法创建 .venv。请先完成 python 阶段。" }
+        $venvOk = $false
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            Write-Step "创建虚拟环境 .venv（第 $attempt 次）"
+            if ($bootKind -eq 'py') { & py -3.12 -m venv .venv }
+            elseif ($bootKind -eq 'python') { & python -m venv .venv }
+            else { $bootExe = $bootKind.Substring(5); & $bootExe -m venv .venv }
+            if ($LASTEXITCODE -eq 0 -and (Test-VenvHealthy)) { $venvOk = $true; break }
+            Write-Warn "创建虚拟环境失败（退出码 $LASTEXITCODE），自动清理半成品后重试..."
+            Remove-BrokenVenv | Out-Null
+            Start-Sleep -Seconds 1
+        }
+        if (-not $venvOk) { throw "创建 .venv 失败（已自动清理并重试 2 次）。请检查杀毒软件是否拦截 python.exe，或点击重试。" }
+        Write-Host "[声鉴] 虚拟环境 .venv 已创建并通过 64 位 Python 3.12 校验" -ForegroundColor Green
     }
 }
 
@@ -303,6 +397,14 @@ $depsReady = $false
 if (Test-Path -LiteralPath $venvPy) {
     & $venvPy -c $depProbe 2>$null
     if ($LASTEXITCODE -eq 0) { $depsReady = $true }
+}
+if ((Test-Path -LiteralPath $venvPy) -and -not $CheckOnly) {
+    & $venvPy -m pip --version 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "虚拟环境缺少可用的 pip，自动执行 ensurepip 修复..."
+        & $venvPy -m ensurepip --upgrade 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "虚拟环境缺少 pip 且 ensurepip 修复失败；点击重试会自动重建 .venv" }
+    }
 }
 
 if ($CheckOnly -and -not $depsReady) {
@@ -342,7 +444,15 @@ if (-not $SkipDeps -and -not $CheckOnly -and (-not $depsReady -or $ForceDeps)) {
 if ($doFfmpeg) {
 Write-Step "检查 FFmpeg"
 $ffmpegExe = Join-Path $root 'tools\ffmpeg\bin\ffmpeg.exe'
-$ffmpegReady = (Test-Path -LiteralPath $ffmpegExe)
+$ffmpegReady = $false
+if (Test-Path -LiteralPath $ffmpegExe) {
+    if (Test-FfmpegExe $ffmpegExe) {
+        $ffmpegReady = $true
+    } else {
+        Write-Warn "检测到损坏的 FFmpeg（无法运行），自动删除并重新准备..."
+        Remove-Item -LiteralPath $ffmpegExe -Force -ErrorAction SilentlyContinue
+    }
+}
 if (-not $ffmpegReady -and -not $CheckOnly) {
     # 优先复用 pip 依赖 imageio-ffmpeg 自带的静态 ffmpeg，彻底去掉 gyan.dev 单点下载
     $ffCandidates = @()
@@ -353,8 +463,9 @@ if (-not $ffmpegReady -and -not $CheckOnly) {
     if ($ffCandidates.Count -gt 0) {
         New-Item -ItemType Directory -Path (Split-Path -Parent $ffmpegExe) -Force | Out-Null
         Copy-Item -LiteralPath $ffCandidates[0].FullName -Destination $ffmpegExe -Force
-        $ffmpegReady = Test-Path -LiteralPath $ffmpegExe
+        $ffmpegReady = Test-FfmpegExe $ffmpegExe
         if ($ffmpegReady) { Write-Ok "已复用依赖内置 FFmpeg：$($ffCandidates[0].Name)" }
+        else { Write-Warn "依赖内置的 FFmpeg 也无法运行，已删除并改用网络下载"; Remove-Item -LiteralPath $ffmpegExe -Force -ErrorAction SilentlyContinue }
     }
 }
 if (-not $ffmpegReady -and -not $CheckOnly) {
@@ -374,7 +485,11 @@ if (-not $ffmpegReady -and -not $CheckOnly) {
             if ($found) {
                 New-Item -ItemType Directory -Path (Split-Path -Parent $ffmpegExe) -Force | Out-Null
                 Copy-Item -LiteralPath $found.FullName -Destination $ffmpegExe -Force
-                $ffmpegReady = Test-Path -LiteralPath $ffmpegExe
+                $ffmpegReady = Test-FfmpegExe $ffmpegExe
+                if (-not $ffmpegReady) {
+                    Write-Warn "下载的 FFmpeg 无法运行，自动删除"
+                    Remove-Item -LiteralPath $ffmpegExe -Force -ErrorAction SilentlyContinue
+                }
             }
         } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -383,12 +498,12 @@ if (-not $ffmpegReady -and -not $CheckOnly) {
     }
 }
 if ($ffmpegReady) {
-    Write-Host "[声鉴] FFmpeg 已就绪" -ForegroundColor Green
+    Write-Host "[声鉴] FFmpeg 已就绪并通过运行校验" -ForegroundColor Green
 } elseif ($CheckOnly) {
-    Write-Warn "未找到 FFmpeg（tools\ffmpeg\bin\ffmpeg.exe 或 PATH）"
+    Write-Warn "未找到可用的 FFmpeg（tools\ffmpeg\bin\ffmpeg.exe 或 PATH）"
     $ok = $false
 } else {
-    throw "FFmpeg 安装失败；请手动下载 ffmpeg.exe 放到 tools\ffmpeg\bin\ffmpeg.exe，或安装到系统 PATH"
+    throw "FFmpeg 安装失败（已自动尝试依赖内置版本与多个镜像）；点击重试会自动重新准备，或手动放置 ffmpeg.exe 到 tools\ffmpeg\bin\ffmpeg.exe"
 }
 }  # end doFfmpeg
 
