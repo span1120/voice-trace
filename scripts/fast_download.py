@@ -25,6 +25,14 @@ from pathlib import Path
 
 import requests
 
+# Windows 非中文代码页（如 CI 的 cp1252）下，日志里的中文可能触发 UnicodeEncodeError；
+# 将现有 stdout/stderr 配置为遇到不可编码字符时替换，而不是中断下载或测试。
+try:
+    sys.stdout.reconfigure(errors="replace")
+    sys.stderr.reconfigure(errors="replace")
+except Exception:
+    pass
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = ROOT / "models" / ".download_manifest.json"
 USER_AGENT = "VoiceTrace-setup/1.32"
