@@ -2,6 +2,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.36.0] — 2026-12-29
+
+### 新增
+
+- **实时听诊支持实体麦克风 / 虚拟声卡 / 跳线通道（`static/index.html`、`static/app.js`、`static/styles.css`）**：
+  - 实时听诊弹窗新增「音频输入设备 / 虚拟通道」下拉、`刷新设备`、设备提示与 RMS 电平条；复用录音鉴定的设备枚举/去重逻辑（`refreshAudioDeviceSelect` / `refreshMicDevices` / `requestAudioInputStream`），过滤 `audioinput`，持久化上次选择（`vt_mic_device_v1`），监听 `devicechange` 自动刷新。
+  - 自动识别并标注「立体声混音 / Stereo Mix / VB-CABLE / VoiceMeeter / OBS / loopback / virtual / 跳线 / 虚拟 / 内录 / 混音」等虚拟输入通道，并提示优先选择对应通道；「保真原声模式」默认开启（关闭 `echoCancellation / noiseSuppression / autoGainControl`），适合采集电脑内部播放、直播或 AI 翻唱软件输出；虚拟设备约束失效时回退默认输入。
+  - `ScriptProcessor` 回调在向 `/ws/mic` 发送 16 kHz 重采样帧的同时，把采集到的原始 PCM 块保存在本地，累计采样数并更新电平条。
+- **实时检测与录音鉴定都支持保存录音 WAV**：
+  - 实时听诊点击「停止并生成完整报告」时，用 `encodeWav16()` 把本地原始 PCM 编码为 16-bit PCM 单声道 WAV（采集采样率），在弹窗内立即提供「保存录音 WAV」「剪辑 / 裁剪另存为」按钮；即使实时通道异常或本地 WAV 生成失败，已采集的录音仍可保存/剪辑，且不阻断报告生成。
+  - 实时结果页新增「本次实时录音文件」面板（`content.live == true` 时显示），提供「保存录音 WAV」「剪辑 / 裁剪另存为」；同会话优先使用本地 48 kHz 完整录音，刷新页面或从历史打开时回退到服务器保存的 16 kHz `source.wav`。
+  - 新增 `GET /api/jobs/{job_id}/recording.wav`（`app.py`）：仅实时任务可取回 `source.wav`；`download=1` 返回 `VoiceTrace-live-recording.wav` 附件，非实时 404、缺文件 404、非法 job_id 400。
+  - 录音鉴定生成的录音 `File` 标记 `_vtIsRecording = true`，首页载入卡片新增「保存录音 WAV」「剪辑 / 裁剪另存为」按钮；dropzone 点击忽略按钮，避免误触选文件。
+- **可视化录音剪辑 / 裁剪另存为编辑器（`#audioEditModal`、`static/app.js`）**：
+  - 打开后显示文件名、来源、时长、采样率、声道与大小；Canvas 峰值波形（1600 桶）、绿色选区、左右拖动手柄、播放指针、起止秒数滑块与 0.1 s 数字输入、选区时长标签；支持「试听选区」（播到终点自动暂停）与原生播放器。
+  - 支持「保存完整录音」（原样下载）、「裁剪另存为 WAV」（16-bit PCM，默认文件名 `<原名>_裁剪_<起点>s-<终点>s.wav`，可改名）、「裁剪并载入检测台」（生成裁剪 `File` 自动回首页载入，显示裁剪来源徽标与本地试听）；最短选区 0.1 秒，原始录音与已有报告不被修改。
+  - 读取 WAV 头采样率并用对应采样率的 `AudioContext` 解码，避免默认上下文把 16 kHz / 48 kHz 录音静默重采样到 44.1 kHz，裁剪输出保持原始采样率与声道数；关闭时释放 Object URL、暂停播放器并取消动画帧。
+  - 首页录音鉴定、实时弹窗、实时结果页三处入口复用同一编辑器与同一 WAV 编码函数。
+- **竞态与健壮性**：`startMic()` / `startRecorder()` 在 `await requestAudioInputStream()` 返回后检查弹窗是否关闭或会话是否被替换；若用户已关闭弹窗则立即停止媒体轨道，避免授权挂起结束后在隐藏状态继续采集。
+- **测试与文档**：新增 `tests/test_live_recording_api.py` 4 项（实时任务下载头、内联返回、非实时 404、缺文件/非法 job_id 400）；全套 **215 项** 单测通过；新增 `docs/UPGRADE_PLAN_v1.36.md`，同步 README / 技术报告 / 配置清单 / 快速上手 / 发行说明等版本与说明。
+
+### 边界与验证
+
+- 不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定；「清唱 ≠ 真唱」「战术性破绽 ≠ 真唱」等边界口径不变。
+- 实测：模拟 `/ws/mic` 发送 6.5 s 16 kHz 双正弦波得到实时任务 `content.live=true`，`GET /api/jobs/{id}/recording.wav?download=1` 返回 200 / `audio/wav` / 208,044 字节 / 附件头；浏览器验证首页模拟 3 s 48 kHz 录音载入→出现保存/剪辑按钮→改起止点→裁剪并载入检测台；实时结果页打开剪辑器显示 6.5 s / 16000 Hz / 单声道，裁剪 WAV 保持 16000 Hz 单声道；模拟三个输入设备验证虚拟通道标注/提示与保真约束 `channelCount:1, echoCancellation:false, noiseSuppression:false, autoGainControl:false, deviceId:{exact:'cable1'}`；`node --check static/app.js`、`python -m compileall -q app.py core` 与全套 215 项单测通过。
+- 边界：实时 `/ws/mic` 仍需本机算力；服务器 `source.wav` 为 16 kHz 单声道，同会话本地 WAV 为采集采样率（通常 48 kHz）；虚拟通道名称依赖声卡驱动与 Windows 声音设置；编辑器中直接关闭实时弹窗会丢弃未完成的实时采集（需先停止并生成报告）。
+
 ## [1.35.0] — 2026-12-28
 
 ### 新增

@@ -2013,6 +2013,24 @@ def job_audio(job_id: str):
     return FileResponse(str(out), media_type="application/octet-stream")
 
 
+@app.get("/api/jobs/{job_id}/recording.wav")
+def job_recording_wav(job_id: str, download: int = Query(0)):
+    """v1.36：实时麦克风任务的完整录音 WAV（用于保存 / 剪辑另存为）。"""
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    result = _load_job_result_any(job_id)
+    if not result:
+        raise HTTPException(404, "结果尚未生成")
+    if not bool((result.get("content") or {}).get("live")):
+        raise HTTPException(404, "该任务没有实时录音文件")
+    wav = JOBS_DIR / job_id / "source.wav"
+    if not wav.exists():
+        raise HTTPException(404, "实时录音文件不存在或已删除")
+    if download:
+        return FileResponse(str(wav), media_type="audio/wav", filename="VoiceTrace-live-recording.wav")
+    return FileResponse(str(wav), media_type="audio/wav")
+
+
 @app.get("/api/jobs/{job_id}/evidence-clip")
 def job_evidence_clip(
     job_id: str,

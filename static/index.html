@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
 <link rel="icon" type="image/x-icon" href="/static/assets/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/voicetrace-icon-180.png">
-<link rel="stylesheet" href="/static/styles.css?v=1.35.0">
+<link rel="stylesheet" href="/static/styles.css?v=1.36.0">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主内容</a>
@@ -87,8 +87,22 @@
     <button class="icon-btn modal-close" id="micClose" type="button" aria-label="关闭">✕</button>
     <div class="mic-head">
       <div class="eyebrow"><span class="live-dot"></span> LIVE · 实时流式推理</div>
-      <h2 id="micTitle">麦克风实时听诊</h2>
-      <p>每 2 秒滑动一次 4 秒窗口，AASIST4 + Spectra-AASIST3 双旗舰模型并行打分。停止后自动生成完整多维取证报告。</p>
+      <h2 id="micTitle">麦克风 / 虚拟声卡实时听诊</h2>
+      <p>支持电脑已启用的实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线。每 2 秒滑动一次 4 秒窗口，AASIST4 + Spectra-AASIST3 双旗舰模型并行打分。停止后自动生成完整多维取证报告，本次录音可保存 WAV 或剪辑另存为。</p>
+    </div>
+    <div class="mic-device-row">
+      <div class="rec-device-row">
+        <label class="rec-label" for="micDevice">音频输入设备 / 虚拟通道（支持跳线实时检测）</label>
+        <div class="rec-device-controls">
+          <select class="rec-select" id="micDevice" aria-label="选择实时检测的音频输入设备"></select>
+          <button class="btn btn-ghost" id="micRefreshDevices" type="button" title="重新扫描电脑上启用的录音设备">刷新设备</button>
+        </div>
+        <p class="rec-device-hint" id="micDeviceHint">正在读取设备列表… 支持实体麦克风、USB 麦、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟声卡与跳线通道。</p>
+      </div>
+      <div class="rec-options-row mic-options-row">
+        <label class="rec-check"><input type="checkbox" id="micRawMode" checked><span>保真原声模式：关闭浏览器降噪、回声消除与自动增益（虚拟声卡 / 跳线建议开启，避免改变频谱与气息）</span></label>
+      </div>
+      <div class="rec-level mic-level" aria-hidden="true"><i id="micLevelBar"></i></div>
     </div>
     <div class="mic-grid">
       <div class="mic-gauge-wrap">
@@ -115,7 +129,12 @@
           <button class="btn btn-danger btn-lg hidden" id="micStopBtn" type="button">停止并生成完整报告</button>
           <button class="btn btn-ghost hidden" id="micAgainBtn" type="button">再测一次</button>
         </div>
-        <p class="mic-status" id="micStatus">点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。</p>
+        <p class="mic-status" id="micStatus">点击「开始实时检测」后请允许浏览器使用所选的麦克风或虚拟通道。音频只在本机处理，不上传云端。</p>
+        <div class="mic-file-actions hidden" id="micFileActions">
+          <span class="mic-file-info" id="micFileInfo">本次本地录音</span>
+          <button class="btn btn-ghost btn-sm" id="micFileSaveBtn" type="button">保存录音 WAV</button>
+          <button class="btn btn-ghost btn-sm" id="micFileEditBtn" type="button">剪辑 / 裁剪另存为</button>
+        </div>
       </div>
     </div>
     <div class="mic-canvas-wrap">
@@ -163,6 +182,45 @@
         <div><b>虚拟通道提示：</b>录制直播/播放器/AI 翻唱软件时，在系统里把播放输出同时送到虚拟声卡（或启用「立体声混音」），再在上方选择对应输入设备。</div>
         <div><b>原声优先：</b>关闭浏览器音效处理可避免降噪、AGC 改变频谱与气息；如设备本身带硬件监听，请先关闭扬声器以免啸叫。</div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 录音剪辑 / 裁剪另存为弹层（v1.36） ===== -->
+<div class="modal-backdrop hidden" id="audioEditModal" role="dialog" aria-modal="true" aria-labelledby="aeTitle">
+  <div class="modal-card ae-card">
+    <button class="icon-btn modal-close" id="aeClose" type="button" aria-label="关闭">✕</button>
+    <div class="mic-head">
+      <div class="eyebrow">AUDIO EDITOR · 录音剪辑</div>
+      <h2 id="aeTitle">剪辑 / 裁剪录音并另存为</h2>
+      <p>拖动波形左右边界、滑块或输入秒数选择要保留的片段。可以试听选区、保存完整 WAV，或把裁剪后的片段另存为新的 WAV（原始录音不会被修改）。</p>
+    </div>
+    <div class="ae-body">
+      <div class="ae-file-meta" id="aeMeta">正在读取录音…</div>
+      <div class="ae-wave-wrap" id="aeWaveWrap" title="拖动左右边界选择片段">
+        <canvas id="aeWave"></canvas>
+        <div class="ae-select" id="aeSelect"><i class="ae-handle ae-handle-l"></i><i class="ae-handle ae-handle-r"></i></div>
+        <div class="ae-playhead hidden" id="aePlayhead"></div>
+      </div>
+      <div class="ae-time-row">
+        <span>起点 <b id="aeStartLabel">00:00.0</b></span>
+        <span>终点 <b id="aeEndLabel">00:00.0</b></span>
+        <span>选区时长 <b id="aeSelLabel">00:00.0</b></span>
+      </div>
+      <label class="ae-range-row"><span>起点</span><input type="range" id="aeStartRange" min="0" max="1000" step="1" value="0" aria-label="裁剪起点"><input type="number" class="ae-num" id="aeStartNum" min="0" step="0.1" value="0" aria-label="起点秒数"></label>
+      <label class="ae-range-row"><span>终点</span><input type="range" id="aeEndRange" min="0" max="1000" step="1" value="1000" aria-label="裁剪终点"><input type="number" class="ae-num" id="aeEndNum" min="0" step="0.1" value="0" aria-label="终点秒数"></label>
+      <audio id="aeAudio" class="ae-audio" controls preload="metadata"></audio>
+      <div class="ae-save-row">
+        <label class="ae-name-label" for="aeFileName">裁剪输出文件名</label>
+        <input class="ae-name-input" id="aeFileName" type="text" maxlength="140" autocomplete="off" placeholder="裁剪后的文件名.wav">
+      </div>
+      <div class="ae-actions">
+        <button class="btn btn-ghost" id="aePreviewBtn" type="button">试听选区</button>
+        <button class="btn btn-ghost" id="aeSaveFullBtn" type="button">保存完整录音</button>
+        <button class="btn btn-primary" id="aeSaveClipBtn" type="button">裁剪另存为 WAV</button>
+        <button class="btn btn-ghost" id="aeLoadClipBtn" type="button">裁剪并载入检测台</button>
+      </div>
+      <p class="mic-status" id="aeStatus">准备就绪。</p>
     </div>
   </div>
 </div>
@@ -223,6 +281,6 @@
 
 <div class="toast-stack" id="toasts"></div>
 <audio id="demoAudio" preload="none"></audio>
-<script src="/static/app.js?v=1.35.0" defer></script>
+<script src="/static/app.js?v=1.36.0" defer></script>
 </body>
 </html>

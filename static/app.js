@@ -98,8 +98,8 @@ const remoteNodeLabel = () => {
 const micPrivacyHint = () => isRemoteCompute()
   ? '当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」中切回本机算力。'
   : isPublicMode()
-  ? '点击「开始实时检测」后请允许浏览器使用麦克风。音频会发送到本站 GPU 服务器实时分析，不会保存原始录音。'
-  : '点击「开始实时检测」后请允许浏览器使用麦克风。音频只在本机处理，不上传云端。';
+  ? '点击「开始实时检测」后请允许浏览器使用所选的麦克风或虚拟通道。音频会发送到本站 GPU 服务器实时分析，任务目录中的临时录音按站点保留策略自动删除。'
+  : '点击「开始实时检测」后请允许浏览器使用所选的麦克风或虚拟通道。音频只在本机处理；本次录音会保存在本机任务目录，可在结果页保存 WAV 或剪辑另存为。';
 const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2', ast_music: 'AST-Music-60s' };
 const MODEL_DEFAULT_CARDS = {
   aasist4: { name: 'AASIST4', role_label: '主判别器 · 语音伪造检测', release: '2026-12', params: '581 M', backbone: 'W2V-BERT 2.0 + AASIST 图注意力', benchmark: '15 个公开测试集汇总 EER 4.05%', license: 'CC BY-NC 4.0' },
@@ -785,7 +785,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.35.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.36.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -884,7 +884,8 @@ function dropzoneFileHtml(f) {
   const isVideo = /\.(mp4|mkv|mov|webm|avi|m4v|ts|flv|3gp|wmv|mpe?g)$/i.test(f.name) || /^video\//.test(f.type);
   const recMeta = f._vtRecordInfo
     ? `<div class="drop-rec-badge">${icon('mic', 13)} 现场录音已载入${esc(f._vtRecordInfo)}</div>
-       ${f._vtPreviewUrl ? `<audio class="drop-audio-preview" controls preload="metadata" src="${esc(f._vtPreviewUrl)}"></audio>` : ''}`
+       ${f._vtPreviewUrl ? `<audio class="drop-audio-preview" controls preload="metadata" src="${esc(f._vtPreviewUrl)}"></audio>` : ''}
+       ${f._vtIsRecording ? `<div class="drop-rec-tools"><button class="btn btn-ghost btn-sm rec-tool-btn" id="dropRecSave" type="button" title="把这份录音保存为 WAV 文件">${icon('download', 14)} 保存录音 WAV</button><button class="btn btn-ghost btn-sm rec-tool-btn" id="dropRecEdit" type="button" title="打开波形编辑器，裁剪音频并另存为">${icon('wave', 14)} 剪辑 / 裁剪另存为</button></div>` : ''}`
     : '';
   return `
     ${recMeta}
@@ -908,7 +909,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.35.0')}</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.36.0')}</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
@@ -939,7 +940,7 @@ function renderHome() {
       <div class="start-row">
         <button class="btn btn-primary btn-lg" id="startBtn" type="button" ${state.file ? '' : 'disabled'}>${icon('bolt', 18)} 开始取证分析</button>
         <button class="btn btn-ghost btn-lg" id="recBtnInline" type="button" title="选择麦克风或虚拟通道录制，结束后自动载入检测台">${icon('mic', 18)} 录音鉴定</button>
-        <button class="btn btn-ghost btn-lg" id="micBtnInline" type="button" title="打开实时麦克风检测">${icon('mic', 18)} 实时麦克风</button>
+        <button class="btn btn-ghost btn-lg" id="micBtnInline" type="button" title="打开实时检测：可选实体麦克风、虚拟声卡或跳线通道">${icon('mic', 18)} 实时麦克风</button>
       </div>
       <div class="privacy-note">${icon('shield', 15)} ${isPublicMode()
         ? `文件会临时上传到本站 GPU 服务器完成检测，${Number(state.publicConfig?.retention_hours) || 24} 小时后自动删除，不会用于其他用途。`
@@ -952,9 +953,9 @@ function renderHome() {
       <div class="panel side-card mic-cta">
         <div class="eyebrow">LIVE MIC · 实时声纹听诊</div>
         <div class="mic-wave">${Array.from({ length: 28 }).map((_, i) => `<i style="height:${8 + ((i * 7) % 18)}px"></i>`).join('')}</div>
-        <div class="m-title">对着麦克风说话，2 秒出一次分</div>
-        <p>4 秒滑动窗口 + 双旗舰模型并行推理。适合现场连麦、直播、通话外放或面试录音的即时筛查，停止后自动生成完整报告。</p>
-        <button class="btn btn-mic btn-lg" id="micBtn" type="button">${icon('mic', 17)} 开始实时检测</button>
+        <div class="m-title">对着麦克风或跳线通道，2 秒出一次分</div>
+        <p>4 秒滑动窗口 + 双旗舰模型并行推理。支持实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；适合现场连麦、直播、通话外放或 AI 翻唱软件实时筛查，停止后自动生成完整报告，录音可保存或剪辑另存为。</p>
+        <button class="btn btn-mic btn-lg" id="micBtn" type="button" title="选择实体麦克风或虚拟声卡/跳线通道，实时检测并可保存/剪辑录音">${icon('mic', 17)} 开始实时检测</button>
         <button class="btn btn-ghost btn-lg rec-side-btn" id="recBtnSide" type="button">${icon('mic', 17)} 录音鉴定（可选虚拟声卡 / 跳线）</button>
       </div>
       <div class="panel side-card">
@@ -1005,7 +1006,7 @@ function renderHome() {
 function bindHome() {
   const dz = $('#dropzone'), input = $('#fileInput'), startBtn = $('#startBtn');
   const pick = () => input.click();
-  dz.addEventListener('click', (e) => { if (e.target.closest('#fileRemove')) return; if (e.target.closest('audio')) return; if (e.target.closest('#changeFile')) { pick(); return; } if (!state.file) pick(); else pick(); });
+  dz.addEventListener('click', (e) => { if (e.target.closest('button')) return; if (e.target.closest('audio')) return; if (e.target.closest('#changeFile')) { pick(); return; } pick(); });
   dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
   input.addEventListener('change', () => { if (input.files && input.files[0]) selectFile(input.files[0]); input.value = ''; });
   ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add('dragover'); }));
@@ -1019,6 +1020,7 @@ function bindHome() {
   }
   const removeBtn = $('#fileRemove');
   if (removeBtn) removeBtn.addEventListener('click', (e) => { e.stopPropagation(); state.file = null; refreshDropzone(); });
+  bindDropRecTools();
   $$('#modeSeg .seg-btn').forEach((b) => b.addEventListener('click', () => { state.mode = b.dataset.mode; $$('#modeSeg .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); }));
   startBtn.addEventListener('click', () => startFileAnalysis(state.file, state.mode));
   $('#micBtn').addEventListener('click', openMic);
@@ -1037,6 +1039,23 @@ function refreshDropzone() {
   const dz = $('#dropzone'); if (dz) dz.classList.toggle('has-file', !!state.file);
   const rm = $('#fileRemove');
   if (rm) rm.addEventListener('click', (e) => { e.stopPropagation(); state.file = null; refreshDropzone(); });
+  bindDropRecTools();
+}
+function bindDropRecTools() {
+  const saveBtn = $('#dropRecSave'), editBtn = $('#dropRecEdit');
+  if (saveBtn) saveBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const f = state.file;
+    if (!f || !f._vtIsRecording) return;
+    downloadBlobFile(f.name, f);
+    toast('已保存录音 WAV 文件', 'ok');
+  });
+  if (editBtn) editBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const f = state.file;
+    if (!f || !f._vtIsRecording) return;
+    openAudioEditor({ blob: f, filename: f.name, sourceLabel: (f._vtRecordInfo || '').replace(/^\s*·\s*/, '') || '录音鉴定录音' });
+  });
 }
 function selectFile(f) {
   if (f.size > maxUploadMb() * 1024 * 1024) { toast(`文件超过 ${maxUploadMb()} MB 上限，请先裁剪片段`, 'err'); return; }
@@ -3247,6 +3266,15 @@ function renderResult(r) {
   navItems.push(['sec-spectrum', '频谱与元数据']);
   if (!noVoice && rowsHtml) navItems.push(['sec-windows', '逐窗表']);
   const reportNav = reportNavHtml(navItems);
+  const liveRecHtml = (content.live && r.job_id) ? `
+  <div class="live-rec-file-panel reveal" id="liveRecFilePanel">
+    <div class="lrf-ico">${icon('mic', 17)}</div>
+    <div class="lrf-main"><b>本次实时录音文件</b><span>录音已保存在本机任务目录：可以保存完整 WAV，或打开波形编辑器裁剪片段并另存为；裁剪不会修改原录音与本次报告。</span></div>
+    <div class="lrf-actions">
+      <button class="btn btn-ghost btn-sm" id="liveRecSaveBtn" type="button">${icon('download', 14)} 保存录音 WAV</button>
+      <button class="btn btn-primary btn-sm" id="liveRecEditBtn" type="button">${icon('wave', 14)} 剪辑 / 裁剪另存为</button>
+    </div>
+  </div>` : '';
 
   $('#app').innerHTML = `
   <div class="result-top">
@@ -3260,6 +3288,7 @@ function renderResult(r) {
   </div>
 
   ${reportNav}
+  ${liveRecHtml}
   ${childBanner}
 
   <section class="verdict-hero ${tone} reveal" id="verdictHero">
@@ -3671,6 +3700,10 @@ function initResultInteractions(r, ctx) {
       setTimeout(() => reason.classList.remove('is-flash'), 1700);
     }
   }));
+  // v1.36：实时检测结果页的本次录音保存 / 剪辑另存为
+  const liveSaveBtn = $('#liveRecSaveBtn'), liveEditBtn = $('#liveRecEditBtn');
+  if (liveSaveBtn) liveSaveBtn.addEventListener('click', () => saveLiveRecordingFile(r.job_id));
+  if (liveEditBtn) liveEditBtn.addEventListener('click', () => openLiveRecordingEditor(r.job_id));
   // 导出 / 打印 / 复制
   const btnExport = $('#btnExportJson');
   if (btnExport) btnExport.addEventListener('click', () => {
@@ -6057,6 +6090,7 @@ function openMic() {
   }
   const modal = $('#micModal'); modal.classList.remove('hidden');
   resetMicUI();
+  refreshMicDevices(false);
   fetch('/api/warmup', { method: 'POST' }).catch(() => {});
 }
 function closeMicSession(keepStatus = false) {
@@ -6073,7 +6107,7 @@ function closeMicSession(keepStatus = false) {
 }
 function resetMicUI() {
   closeMicSession();
-  state.mic = { ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false, startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, raf: 0 };
+  state.mic = { ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false, startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, raf: 0, chunks: [], total: 0, sampleRate: 48000, deviceLabel: '', rawMode: true, localRecording: null };
   $('#micPct').textContent = '--';
   $('#micVerdict').textContent = '等待开始';
   $('#micVerdict').style.color = ''; $('#micPct').style.color = '';
@@ -6082,6 +6116,8 @@ function resetMicUI() {
   $('#micStartBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); $('#micAgainBtn').classList.add('hidden');
   $('#micStartBtn').disabled = false; $('#micStopBtn').disabled = false;
   const st = $('#micStatus'); st.className = 'mic-status'; st.textContent = micPrivacyHint();
+  const micActions = $('#micFileActions'); if (micActions) micActions.classList.add('hidden');
+  const micLevel = $('#micLevelBar'); if (micLevel) micLevel.style.transform = 'scaleX(0.02)';
   $('#micModels').innerHTML = ['aasist4', 'spectra'].map((k) => `<div class="mm-row" data-mm="${k}"><span class="nm">${MODEL_SHORT[k]}</span><div class="track"><div class="fill"></div></div><span class="val">—</span></div>`).join('');
   $('#micCanvasEmpty').classList.remove('hidden');
   drawMicChart();
@@ -6108,18 +6144,29 @@ function resampleTo16k(inp, inRate) {
 async function startMic() {
   const m = state.mic; if (!m || m.active) return;
   maybeRequestNotifyPermission();
-  $('#micStartBtn').disabled = true; micSetStatus('正在加载模型并请求麦克风权限…');
+  $('#micStartBtn').disabled = true;
+  micSetStatus('正在加载模型并请求音频输入设备权限（可选实体麦克风 / 虚拟声卡 / 跳线）…');
   try { await fetch('/api/warmup', { method: 'POST' }); } catch (e) {}
+  const sel = $('#micDevice');
+  const deviceId = sel ? sel.value : 'default';
+  const raw = $('#micRawMode') ? $('#micRawMode').checked : true;
   let stream;
   try {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('当前浏览器不支持麦克风采集（请用 Edge / Chrome 打开 localhost）');
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    stream = await requestAudioInputStream(deviceId, raw);
   } catch (e) {
+    if (state.mic !== m) return;
     $('#micStartBtn').disabled = false;
-    const msg = e.name === 'NotAllowedError' ? '麦克风权限被拒绝。请在浏览器地址栏左侧允许麦克风后重试。' : e.name === 'NotFoundError' ? '没有检测到可用麦克风设备。' : `无法打开麦克风：${e.message || e}`;
-    micSetStatus(msg, true); return;
+    micSetStatus(audioInputErrorMessage(e, '实时检测'), true);
+    return;
   }
-  m.stream = stream;
+  if (state.mic !== m || $('#micModal').classList.contains('hidden')) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    return;
+  }
+  m.stream = stream; m.rawMode = raw;
+  const track = stream.getAudioTracks()[0];
+  m.deviceLabel = (track && track.label) || (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/\s*·.*$/, '') : '音频输入设备');
+  refreshMicDevices(false).catch(() => {});
   micSetStatus(isPublicMode() ? '正在连接实时推理通道…' : '正在连接本机实时推理通道…');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   let ws;
@@ -6135,33 +6182,63 @@ function beginCapture() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   m.ctx = new Ctx({ sampleRate: 48000 });
   m.inRate = m.ctx.sampleRate || 48000;
+  m.sampleRate = m.inRate;
   m.src = m.ctx.createMediaStreamSource(m.stream);
   const proc = m.ctx.createScriptProcessor(4096, 1, 1);
   m.proc = proc;
   proc.onaudioprocess = (e) => {
-    const mm = state.mic; if (!mm || !mm.sending || !mm.ws || mm.ws.readyState !== 1) return;
+    const mm = state.mic; if (!mm || !mm.active) return;
     const inp = e.inputBuffer.getChannelData(0);
+    // v1.36：本地同步保存采集到的原始 PCM（用于保存 WAV / 剪辑另存为），实时推理仍发送 16 kHz 重采样数据
+    const copy = new Float32Array(inp.length); copy.set(inp);
+    mm.chunks.push(copy); mm.total += copy.length;
+    let sum = 0; const step = Math.max(1, Math.floor(copy.length / 512));
+    for (let i = 0; i < copy.length; i += step) { const v = copy[i]; sum += v * v; }
+    const rms = Math.sqrt(sum / Math.ceil(copy.length / step));
+    const level = clamp(Math.pow(rms * 7.5, 0.72), 0.02, 1);
+    const bar = $('#micLevelBar'); if (bar) bar.style.transform = `scaleX(${level.toFixed(3)})`;
+    if (!mm.sending || !mm.ws || mm.ws.readyState !== 1) return;
     const data = resampleTo16k(inp, mm.inRate);
     if (data.length) { try { mm.ws.send(data.buffer); } catch (err) {} }
   };
-  m.src.connect(proc); proc.connect(m.ctx.destination);
   m.active = true; m.sending = true; m.startedAt = Date.now();
+  m.src.connect(proc); proc.connect(m.ctx.destination);
   micSetButtons('active');
-  micSetStatus('已开始采集 · 请持续说话或演唱。约 4 秒后给出第一个窗口分数，此后每 2 秒更新一次。');
+  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 请持续说话或演唱。约 4 秒后给出第一个窗口分数，此后每 2 秒更新一次。`);
   const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
   m.timer = setInterval(tick, 300); tick();
+}
+function micRecordingStamp(d = new Date()) {
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+}
+function showMicLocalRecordingActions(rec) {
+  const box = $('#micFileActions'); if (!box) return;
+  box.classList.remove('hidden');
+  const info = $('#micFileInfo');
+  if (info) info.textContent = `本次本地录音 ${fmtAudioTime(rec.duration)} · ${rec.deviceLabel || '音频输入设备'}`;
 }
 function stopMic() {
   const m = state.mic; if (!m || !m.active || m.finalizing) return;
   m.sending = false; m.finalizing = true; m.active = false;
+  const chunks = m.chunks.slice(); const total = m.total; const sampleRate = m.sampleRate || 48000; const deviceLabel = m.deviceLabel || '音频输入设备';
   if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
   if (m.src) { try { m.src.disconnect(); } catch (e) {} }
   if (m.stream) m.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
   if (m.ctx) { try { m.ctx.close(); } catch (e) {} m.ctx = null; }
   if (m.timer) { clearInterval(m.timer); m.timer = null; }
   if (m.ws && m.ws.readyState === 1) { try { m.ws.send(JSON.stringify({ type: 'stop' })); } catch (e) {} }
+  if (total > 0) {
+    try {
+      const blob = encodeWav16(chunks, total, sampleRate);
+      const rec = { blob, filename: `声鉴实时录音_${micRecordingStamp()}.wav`, duration: total / sampleRate, sampleRate, deviceLabel, source: 'live', jobId: null };
+      m.localRecording = rec; state.lastRecording = rec; m.chunks = []; m.total = 0;
+      showMicLocalRecordingActions(rec);
+    } catch (e) { /* 即使本地 WAV 生成失败，仍继续生成完整报告 */ }
+  }
+  const level = $('#micLevelBar'); if (level) level.style.transform = 'scaleX(0.02)';
   $('#micStopBtn').disabled = true; $('#micStopBtn').textContent = '正在生成完整取证报告…';
-  micSetStatus('采集结束。正在对整段录音做滑窗复算、六维声学取证与频谱图绘制，通常需要几秒钟…');
+  micSetStatus('采集结束。已保留本次本地录音（可保存 WAV 或剪辑另存为）；正在对整段录音做滑窗复算、六维声学取证与频谱图绘制，通常需要几秒钟…');
 }
 function handleMicMessage(ev) {
   const m = state.mic; if (!m) return;
@@ -6183,20 +6260,22 @@ function handleMicMessage(ev) {
     drawMicChart(); return;
   }
   if (msg.type === 'mic_finalizing') { micSetStatus(msg.message || '正在生成完整取证报告…'); return; }
-  if (msg.type === 'mic_error') {
-    micSetStatus(msg.message || '实时检测出错', true);
+  if (msg.type === 'mic_error' || msg.type === 'error') {
+    const extra = m.localRecording ? ' 本次已采集的本地录音仍可用下方按钮保存或剪辑另存为。' : '';
+    micSetStatus((msg.message || '实时检测出错') + extra, true);
     pushNotification({ kind: 'error', title: '实时麦克风检测异常', body: msg.message || '实时检测过程中出现错误，请检查麦克风与本地服务状态后重试。' });
     if (m.finalizing) { $('#micStopBtn').disabled = true; $('#micAgainBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); m.finalizing = false; }
     return;
   }
   if (msg.type === 'mic_result') {
+    if (m.localRecording) { m.localRecording.jobId = msg.job_id; state.lastRecording = m.localRecording; }
     closeMicSession();
     state.result = msg.result; state.job = null;
     $('#micModal').classList.add('hidden');
-    toast('完整取证报告已生成', 'ok');
+    toast('完整取证报告已生成；本次录音可在结果页保存或剪辑另存为', 'ok');
     location.hash = `#/result/${msg.job_id}`;
     if (parseHash().name === 'result' && parseHash().id === msg.job_id) route();
-    pushNotification({ kind: 'done', title: '实时麦克风取证完成', body: '完整多维取证报告已生成，点击查看结果与证据链。', url: `#/result/${msg.job_id}` });
+    pushNotification({ kind: 'done', title: '实时麦克风取证完成', body: '完整多维取证报告已生成，点击查看结果与证据链；本段录音可保存或剪辑另存为。', url: `#/result/${msg.job_id}` });
     return;
   }
 }
@@ -6238,6 +6317,27 @@ function bindMicModal() {
   $('#micStopBtn').addEventListener('click', stopMic);
   $('#micAgainBtn').addEventListener('click', () => { resetMicUI(); startMic(); });
   window.addEventListener('resize', () => { if (!$('#micModal').classList.contains('hidden')) drawMicChart(); });
+  const refreshBtn = $('#micRefreshDevices');
+  if (refreshBtn) refreshBtn.addEventListener('click', () => refreshMicDevices(true));
+  const micSel = $('#micDevice');
+  if (micSel) micSel.addEventListener('change', (e) => { try { localStorage.setItem(MIC_DEVICE_STORE, e.target.value); } catch (err) {} });
+  const saveBtn = $('#micFileSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', () => {
+    const rec = state.mic && state.mic.localRecording;
+    if (!rec) { toast('还没有可保存的实时录音', 'err'); return; }
+    downloadBlobFile(rec.filename, rec.blob);
+    toast('已保存录音 WAV 文件', 'ok');
+  });
+  const editBtn = $('#micFileEditBtn');
+  if (editBtn) editBtn.addEventListener('click', () => {
+    const rec = state.mic && state.mic.localRecording;
+    if (!rec) { toast('还没有可编辑的实时录音', 'err'); return; }
+    openAudioEditor({ blob: rec.blob, filename: rec.filename, sourceLabel: `实时检测录音 · ${rec.deviceLabel || '音频输入设备'}` });
+  });
+  const modal = $('#micModal');
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => { if (modal && !modal.classList.contains('hidden')) refreshMicDevices(false); });
+  }
 }
 
 /* ==========================================================================
@@ -6247,9 +6347,90 @@ function bindMicModal() {
 let recState = null;
 const REC_MAX_SECONDS = 15 * 60;
 const REC_DEVICE_STORE = 'vt_rec_device_v1';
+const MIC_DEVICE_STORE = 'vt_mic_device_v1';
 
 function recIsVirtualDeviceLabel(label = '') {
   return /(stereo\s*mix|立体声混音|what\s*u\s*hear|loopback|virtual|cable|voicemeeter|voice\s*meeter|obs|blackhole|soundflower|跳线|虚拟|内录|混音)/i.test(label);
+}
+async function refreshAudioDeviceSelect(sel, hint, storeKey, showToast = false, actionName = '检测') {
+  if (!sel) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    sel.innerHTML = '<option value="default">系统默认输入设备</option>';
+    if (hint) hint.textContent = '当前浏览器不支持枚举音频输入设备，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。';
+    return;
+  }
+  let devices = [];
+  try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) {}
+  const seen = new Set();
+  const inputs = [];
+  devices.forEach((d) => {
+    const key = d.deviceId || d.label || `in-${inputs.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    inputs.push(d);
+  });
+  const stored = (() => { try { return localStorage.getItem(storeKey) || ''; } catch (e) { return ''; } })();
+  const prev = sel.value || stored || 'default';
+  const opts = ['<option value="default">系统默认输入设备（跟随 Windows 默认麦克风）</option>'];
+  let unnamed = 0, virtualNames = [];
+  inputs.forEach((d, i) => {
+    if (d.deviceId === 'default' || d.deviceId === 'communications') return;
+    const rawLabel = (d.label || '').trim();
+    if (!rawLabel) unnamed++;
+    const label = rawLabel || `输入设备 ${i + 1}（授权后可显示名称）`;
+    const isVirt = recIsVirtualDeviceLabel(rawLabel);
+    if (isVirt) virtualNames.push(label);
+    opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}${isVirt ? '  · 虚拟通道/跳线' : ''}${!rawLabel ? ' · 未授权' : ''}</option>`);
+  });
+  sel.innerHTML = opts.join('');
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  else sel.value = 'default';
+  if (hint) {
+    if (!inputs.length) hint.textContent = '没有检测到可用输入设备。请先在系统「声音设置 → 更多声音设置 → 录制」中启用麦克风/立体声混音，或安装虚拟声卡（VB-CABLE / VoiceMeeter / OBS Virtual Audio 等）后点「刷新设备」。';
+    else if (unnamed > 0) hint.textContent = '设备名称暂未显示：首次使用时请点开始并在浏览器弹窗中允许麦克风权限；授权后设备名称会自动显示，可关闭后重新打开本窗口选择。';
+    else if (virtualNames.length) hint.textContent = `已发现虚拟通道/跳线：${virtualNames.slice(0, 3).join('、')}${virtualNames.length > 3 ? ' 等' : ''}。${actionName}电脑内部播放、直播或 AI 翻唱软件声音时，请选择对应虚拟输入设备，并保持「保真原声模式」开启。`;
+    else hint.textContent = `已读取 ${inputs.length} 个输入设备。如需${actionName}电脑内部播放、直播或虚拟声卡跳线，请先在 Windows「声音设置 → 更多声音设置 → 录制」启用「立体声混音」或虚拟声卡，再点「刷新设备」。`;
+  }
+  if (showToast) toast('已刷新音频输入设备', 'ok');
+}
+function refreshRecDevices(showToast = false) {
+  return refreshAudioDeviceSelect($('#recDevice'), $('#recDeviceHint'), REC_DEVICE_STORE, showToast, '录制');
+}
+function refreshMicDevices(showToast = false) {
+  return refreshAudioDeviceSelect($('#micDevice'), $('#micDeviceHint'), MIC_DEVICE_STORE, showToast, '实时检测');
+}
+async function requestAudioInputStream(deviceId, rawMode) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const err = new Error('当前浏览器不支持音频采集，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。');
+    err.name = 'NotSupportedError'; throw err;
+  }
+  const baseAudio = { channelCount: 1, echoCancellation: !rawMode, noiseSuppression: !rawMode, autoGainControl: !rawMode };
+  const tryGet = async (withExact) => {
+    const audio = Object.assign({}, baseAudio);
+    if (deviceId && deviceId !== 'default') audio.deviceId = withExact ? { exact: deviceId } : { ideal: deviceId };
+    return navigator.mediaDevices.getUserMedia({ audio, video: false });
+  };
+  try {
+    return await tryGet(true);
+  } catch (e1) {
+    if (deviceId && deviceId !== 'default' && (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError')) {
+      return await tryGet(false);
+    }
+    if (e1.name === 'TypeError' || e1.name === 'OverconstrainedError') {
+      const fallbackAudio = Object.assign({}, baseAudio);
+      if (deviceId && deviceId !== 'default') fallbackAudio.deviceId = { ideal: deviceId };
+      return navigator.mediaDevices.getUserMedia({ audio: fallbackAudio, video: false });
+    }
+    throw e1;
+  }
+}
+function audioInputErrorMessage(e, actionName = '实时检测') {
+  if (!e) return '无法打开音频输入设备';
+  if (e.name === 'NotSupportedError') return e.message;
+  if (e.name === 'NotAllowedError') return `${actionName}权限被拒绝。请点击浏览器地址栏左侧的权限图标，允许麦克风后重试。`;
+  if (e.name === 'NotFoundError') return `找不到所选音频输入设备，可能已被拔出或禁用。请点「刷新设备」重选。`;
+  if (e.name === 'NotReadableError' || e.name === 'AbortError') return `无法读取该音频设备：可能被其他程序独占或设备未启用。请关闭占用程序，或换一个输入设备/虚拟通道后重试。`;
+  return `无法打开音频输入设备：${e.message || e}`;
 }
 function recSetStatus(text, isErr = false) {
   const el = $('#recStatus'); if (!el) return;
@@ -6295,80 +6476,24 @@ function recUpdateTimer() {
   const el = $('#recTimer'); if (el) el.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   if (s >= REC_MAX_SECONDS) { stopRecorder(true); }
 }
-async function refreshRecDevices(showToast = false) {
-  const sel = $('#recDevice'), hint = $('#recDeviceHint');
-  if (!sel) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-    sel.innerHTML = '<option value="default">系统默认输入设备</option>';
-    if (hint) hint.textContent = '当前浏览器不支持枚举音频输入设备，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。';
-    return;
-  }
-  let devices = [];
-  try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) {}
-  const seen = new Set();
-  const inputs = [];
-  devices.forEach((d) => {
-    const key = d.deviceId || d.label || `in-${inputs.length}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    inputs.push(d);
-  });
-  const prev = sel.value || localStorage.getItem(REC_DEVICE_STORE) || 'default';
-  const opts = ['<option value="default">系统默认输入设备（跟随 Windows 默认麦克风）</option>'];
-  let unnamed = 0, virtualNames = [];
-  inputs.forEach((d, i) => {
-    if (d.deviceId === 'default' || d.deviceId === 'communications') return;
-    const rawLabel = (d.label || '').trim();
-    if (!rawLabel) unnamed++;
-    const label = rawLabel || `输入设备 ${i + 1}（授权后可显示名称）`;
-    const isVirt = recIsVirtualDeviceLabel(rawLabel);
-    if (isVirt) virtualNames.push(label);
-    opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}${isVirt ? '  · 虚拟通道/跳线' : ''}${!rawLabel ? ' · 未授权' : ''}</option>`);
-  });
-  sel.innerHTML = opts.join('');
-  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else { sel.value = 'default'; }
-  if (hint) {
-    if (!inputs.length) hint.textContent = '没有检测到可用输入设备。请先在系统「声音设置 → 更多声音设置 → 录制」中启用麦克风/立体声混音，或安装虚拟声卡（VB-CABLE / VoiceMeeter / OBS Virtual Camera 等）后点「刷新设备」。';
-    else if (unnamed > 0) hint.textContent = '设备名称暂未显示：首次使用时请点「开始录制音频」并在浏览器弹窗中允许麦克风权限；授权后设备名称会自动显示，可关闭后重新打开本窗口选择。';
-    else if (virtualNames.length) hint.textContent = `已发现虚拟通道/跳线：${virtualNames.slice(0, 3).join('、')}${virtualNames.length > 3 ? ' 等' : ''}。录制电脑内部播放或 AI 翻唱软件声音时，请选择对应虚拟输入设备，并保持「保真原声模式」开启。`;
-    else hint.textContent = `已读取 ${inputs.length} 个输入设备。如需录制电脑内部播放、直播或虚拟声卡跳线，请先在 Windows「声音设置 → 更多声音设置 → 录制」启用「立体声混音」或虚拟声卡，再点「刷新设备」。`;
-  }
-  if (showToast) toast('已刷新音频输入设备', 'ok');
-}
 async function startRecorder() {
   const r = recState; if (!r || r.active || r.finalizing) return;
   const startBtn = $('#recStartBtn'), sel = $('#recDevice');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    recSetStatus('当前浏览器不支持录音采集，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。', true); return;
-  }
   startBtn.disabled = true;
   recSetStatus('正在请求音频输入设备权限并打开通道…');
   const deviceId = sel ? sel.value : 'default';
   const raw = $('#recRawMode') ? $('#recRawMode').checked : true;
-  const baseAudio = { channelCount: 1, echoCancellation: !raw, noiseSuppression: !raw, autoGainControl: !raw };
-  const tryGet = async (withExact) => {
-    const audio = Object.assign({}, baseAudio);
-    if (deviceId && deviceId !== 'default') audio.deviceId = withExact ? { exact: deviceId } : { ideal: deviceId };
-    return navigator.mediaDevices.getUserMedia({ audio, video: false });
-  };
   let stream;
   try {
-    try { stream = await tryGet(true); }
-    catch (e1) {
-      if (deviceId && deviceId !== 'default' && (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError')) {
-        stream = await tryGet(false);
-      } else if (e1.name === 'TypeError' || e1.name === 'OverconstrainedError') {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: deviceId && deviceId !== 'default' ? { ideal: deviceId } : undefined, channelCount: 1 }, video: false });
-      } else { throw e1; }
-    }
+    stream = await requestAudioInputStream(deviceId, raw);
   } catch (e) {
+    if (recState !== r) return;
     startBtn.disabled = false;
-    const msg = e.name === 'NotAllowedError' ? '录音权限被拒绝。请点击浏览器地址栏左侧的权限图标，允许麦克风后重试。'
-      : e.name === 'NotFoundError' ? '找不到所选音频输入设备，可能已被拔出或禁用。请点「刷新设备」重选。'
-      : e.name === 'NotReadableError' || e.name === 'AbortError' ? '无法读取该音频设备：可能被其他程序独占或设备未启用。请关闭占用程序，或换一个输入设备/虚拟通道后重试。'
-      : `无法打开音频输入设备：${e.message || e}`;
-    recSetStatus(msg, true); return;
+    recSetStatus(audioInputErrorMessage(e, '录音'), true); return;
+  }
+  if (recState !== r || $('#recModal').classList.contains('hidden')) {
+    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    return;
   }
   // 授权后重新枚举一次，让设备名称与真实选择同步显示
   try {
@@ -6467,6 +6592,7 @@ function stopRecorder(auto = false) {
   const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}_${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
   const file = new File([blob], `声鉴录音_${stamp}.wav`, { type: 'audio/wav' });
   const durText = duration >= 60 ? `${Math.floor(duration / 60)} 分 ${Math.round(duration % 60)} 秒` : `${duration.toFixed(1)} 秒`;
+  file._vtIsRecording = true;
   file._vtRecordInfo = ` · ${durText} · ${deviceLabel}${auto ? ' · 已到 15 分钟上限自动结束' : ''}`;
   if (file._vtPreviewUrl) { try { URL.revokeObjectURL(file._vtPreviewUrl); } catch (e) {} }
   const previewUrl = URL.createObjectURL(blob);
@@ -6495,6 +6621,403 @@ function bindRecorderModal() {
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => { if (modal && !modal.classList.contains('hidden')) refreshRecDevices(false); });
   }
+}
+
+/* ==========================================================================
+   录音文件工具 + 音频剪辑编辑器（v1.36）
+   支持：保存完整 WAV、波形选区裁剪、试听选区、裁剪另存为 WAV、裁剪片段载入检测台
+   ========================================================================== */
+let audioEditor = null;
+const AE_MIN_SEL = 0.1;
+
+function fmtAudioTime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return `${String(m).padStart(2, '0')}:${r.toFixed(1).padStart(4, '0')}`;
+}
+function encodeWavFloat32(channels, sampleRate) {
+  const nCh = channels.length || 1;
+  const total = channels[0] ? channels[0].length : 0;
+  const blockAlign = nCh * 2;
+  const dataSize = total * blockAlign;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const dv = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); dv.setUint32(4, 36 + dataSize, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, nCh, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * blockAlign, true);
+  dv.setUint16(32, blockAlign, true); dv.setUint16(34, 16, true);
+  writeStr(36, 'data'); dv.setUint32(40, dataSize, true);
+  let off = 44;
+  for (let i = 0; i < total; i++) {
+    for (let c = 0; c < nCh; c++) {
+      let s = channels[c][i]; s = s < -1 ? -1 : s > 1 ? 1 : s;
+      dv.setInt16(off, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
+      off += 2;
+    }
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+function audioBufferToTrimmedWav(buffer, start, end) {
+  const sr = buffer.sampleRate;
+  const i0 = Math.max(0, Math.min(buffer.length - 1, Math.floor(start * sr)));
+  const i1 = Math.max(i0 + 1, Math.min(buffer.length, Math.ceil(end * sr)));
+  const len = i1 - i0;
+  const channels = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const src = buffer.getChannelData(c);
+    const dst = new Float32Array(len);
+    dst.set(src.subarray(i0, i1));
+    channels.push(dst);
+  }
+  return encodeWavFloat32(channels, sr);
+}
+function computeWaveformPeaks(buffer, buckets = 1600) {
+  const ch = buffer.numberOfChannels || 1;
+  const len = buffer.length || 0;
+  const peaks = new Float32Array(buckets);
+  if (!len) return peaks;
+  const chans = [];
+  for (let c = 0; c < Math.min(ch, 2); c++) chans.push(buffer.getChannelData(c));
+  const step = len / buckets;
+  for (let b = 0; b < buckets; b++) {
+    const s = Math.floor(b * step);
+    const e = Math.min(len, Math.max(s + 1, Math.floor((b + 1) * step)));
+    const stride = Math.max(1, Math.floor((e - s) / 96));
+    let mx = 0;
+    for (let i = s; i < e; i += stride) {
+      for (let c = 0; c < chans.length; c++) {
+        const v = Math.abs(chans[c][i]);
+        if (v > mx) mx = v;
+      }
+    }
+    peaks[b] = mx;
+  }
+  let max = 0;
+  for (let b = 0; b < buckets; b++) if (peaks[b] > max) max = peaks[b];
+  if (max > 1e-8) for (let b = 0; b < buckets; b++) peaks[b] = peaks[b] / max;
+  return peaks;
+}
+function cleanWavName(name, fallback = '声鉴录音.wav') {
+  let s = String(name || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+  if (!s) s = fallback;
+  if (!/\.wav$/i.test(s)) s += '.wav';
+  return s;
+}
+function makeTrimWavName(orig, start, end) {
+  const base = String(orig || '录音').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 72) || '录音';
+  const a = `${(Math.round(start * 10) / 10).toFixed(1)}s`;
+  const b = `${(Math.round(end * 10) / 10).toFixed(1)}s`;
+  return `${base}_裁剪_${a}-${b}.wav`;
+}
+function aeSetStatus(text, isErr = false) {
+  const el = $('#aeStatus'); if (!el) return;
+  el.textContent = text; el.className = 'mic-status' + (isErr ? ' err' : '');
+}
+async function openAudioEditor(opts) {
+  if (!opts || !opts.blob) { toast('没有可编辑的录音文件', 'err'); return; }
+  stopDemoAudio();
+  if (audioEditor) closeAudioEditor();
+  const modal = $('#audioEditModal'); if (!modal) return;
+  const ae = {
+    blob: opts.blob, filename: opts.filename || '录音.wav', sourceLabel: opts.sourceLabel || '',
+    buffer: null, url: '', peaks: null, duration: 0, start: 0, end: 0,
+    playingSelection: false, nameTouched: false, drag: null, raf: 0,
+  };
+  audioEditor = ae;
+  modal.classList.remove('hidden');
+  $('#aeMeta').textContent = `正在解码「${ae.filename}」并生成波形…`;
+  $('#aeSelect').style.display = 'none';
+  $('#aePlayhead').classList.add('hidden');
+  $('#aeAudio').removeAttribute('src');
+  $('#aeFileName').value = ae.filename.replace(/\.[^.]+$/, '') + '_裁剪.wav';
+  $('#aeStatus').className = 'mic-status';
+  aeSetStatus('正在读取录音并生成波形，请稍候…');
+  try {
+    const ab = await ae.blob.arrayBuffer();
+    // v1.36：WAV 按文件头原始采样率解码，避免 decodeAudioData 默认上下文把它静默重采样到 44.1 kHz
+    let targetSr = 0;
+    try {
+      if (ab.byteLength >= 44) {
+        const dv = new DataView(ab);
+        const tag = (off, n) => String.fromCharCode(...new Uint8Array(ab, off, n));
+        if (tag(0, 4) === 'RIFF' && tag(8, 4) === 'WAVE') {
+          const sr = dv.getUint32(24, true);
+          if (sr >= 8000 && sr <= 192000) targetSr = sr;
+        }
+      }
+    } catch (e) {}
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    let ctx;
+    try { ctx = targetSr ? new Ctx({ sampleRate: targetSr }) : new Ctx(); } catch (e) { ctx = new Ctx(); }
+    let buf;
+    try { buf = await ctx.decodeAudioData(ab); } finally { try { ctx.close(); } catch (e) {} }
+    if (audioEditor !== ae) return;
+    if (!buf || !buf.length || !isFinite(buf.duration) || buf.duration <= 0) throw new Error('音频为空或时长无效');
+    ae.buffer = buf; ae.duration = buf.duration; ae.start = 0; ae.end = buf.duration;
+    ae.peaks = computeWaveformPeaks(buf);
+    ae.url = URL.createObjectURL(ae.blob);
+    const audio = $('#aeAudio'); audio.src = ae.url; try { audio.load(); } catch (e) {}
+    const chTxt = buf.numberOfChannels === 1 ? '单声道' : `${buf.numberOfChannels} 声道`;
+    $('#aeMeta').innerHTML = `<span><b>${esc(ae.filename)}</b>${ae.sourceLabel ? ` · ${esc(ae.sourceLabel)}` : ''}</span><span>时长 ${fmtAudioTime(ae.duration)} · ${buf.sampleRate} Hz · ${chTxt} · ${fmtBytes(ae.blob.size)}</span>`;
+    $('#aeSelect').style.display = '';
+    $('#aeFileName').value = makeTrimWavName(ae.filename, ae.start, ae.end);
+    syncAudioEditorUI();
+    aeSetStatus('拖动波形左右边界、滑块或输入秒数选择片段；点击「试听选区」确认起止点。裁剪仅影响另存文件，不修改原录音与已有检测报告。');
+    requestAnimationFrame(() => { if (audioEditor === ae) drawAudioEditor(); });
+  } catch (e) {
+    ae.buffer = null;
+    $('#aeMeta').textContent = '录音读取失败';
+    aeSetStatus(`无法解码这段录音：${e.message || e}。请确认文件是浏览器可播放的 WAV / MP3 / M4A 等音频。`, true);
+  }
+}
+function closeAudioEditor() {
+  const ae = audioEditor;
+  const audio = $('#aeAudio');
+  if (audio) {
+    try { audio.pause(); } catch (e) {}
+    try { audio.removeAttribute('src'); audio.load(); } catch (e) {}
+  }
+  if (ae) {
+    if (ae.raf) { cancelAnimationFrame(ae.raf); ae.raf = 0; }
+    if (ae.url) { try { URL.revokeObjectURL(ae.url); } catch (e) {} }
+  }
+  audioEditor = null;
+  const modal = $('#audioEditModal'); if (modal) modal.classList.add('hidden');
+}
+function syncAudioEditorUI() {
+  const ae = audioEditor; if (!ae || !ae.duration) return;
+  const dur = ae.duration;
+  ae.start = clamp(ae.start, 0, Math.max(0, dur - AE_MIN_SEL));
+  ae.end = clamp(ae.end, ae.start + AE_MIN_SEL, dur);
+  const sr = $('#aeStartRange'), er = $('#aeEndRange');
+  if (sr) sr.value = String(Math.round(ae.start / dur * 1000));
+  if (er) er.value = String(Math.round(ae.end / dur * 1000));
+  const sn = $('#aeStartNum'), en = $('#aeEndNum');
+  if (sn) sn.value = String(Math.round(ae.start * 10) / 10);
+  if (en) en.value = String(Math.round(ae.end * 10) / 10);
+  $('#aeStartLabel').textContent = fmtAudioTime(ae.start);
+  $('#aeEndLabel').textContent = fmtAudioTime(ae.end);
+  $('#aeSelLabel').textContent = fmtAudioTime(ae.end - ae.start);
+  const sel = $('#aeSelect');
+  if (sel) {
+    sel.style.left = `${(ae.start / dur) * 100}%`;
+    sel.style.width = `${Math.max(0, (ae.end - ae.start) / dur * 100)}%`;
+  }
+  const nameEl = $('#aeFileName');
+  if (nameEl && !ae.nameTouched) nameEl.value = makeTrimWavName(ae.filename, ae.start, ae.end);
+  drawAudioEditor();
+  updateAudioEditorPlayhead();
+}
+function drawAudioEditor() {
+  const ae = audioEditor; const canvas = $('#aeWave'), wrap = $('#aeWaveWrap');
+  if (!ae || !ae.peaks || !canvas || !wrap) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  if (w < 10 || h < 10) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(6,11,18,.15)'; ctx.fillRect(0, 0, w, h);
+  // 横向参考线
+  ctx.strokeStyle = 'rgba(110,145,180,.14)'; ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach((f) => { ctx.beginPath(); ctx.moveTo(0, h * f); ctx.lineTo(w, h * f); ctx.stroke(); });
+  const peaks = ae.peaks, buckets = peaks.length, base = h / 2;
+  const x0 = (ae.start / ae.duration) * w, x1 = (ae.end / ae.duration) * w;
+  for (let x = 0; x < w; x++) {
+    const idx = Math.min(buckets - 1, Math.floor(x / w * buckets));
+    const amp = Math.pow(Math.max(0, Math.min(1, peaks[idx])), 0.72) * h * 0.44;
+    const inSel = x >= x0 && x <= x1;
+    ctx.fillStyle = inSel ? 'rgba(61,219,201,.95)' : 'rgba(110,145,180,.52)';
+    ctx.fillRect(x, base - amp, 1, Math.max(1, amp * 2));
+  }
+  ctx.strokeStyle = 'rgba(110,145,180,.22)'; ctx.beginPath(); ctx.moveTo(0, base); ctx.lineTo(w, base); ctx.stroke();
+}
+function updateAudioEditorPlayhead() {
+  const ae = audioEditor; const ph = $('#aePlayhead'); const audio = $('#aeAudio');
+  if (!ae || !ph || !audio || !ae.duration) return;
+  const t = clamp(audio.currentTime || 0, 0, ae.duration);
+  ph.style.left = `${(t / ae.duration) * 100}%`;
+  ph.classList.remove('hidden');
+}
+function aePreviewLabel() {
+  const btn = $('#aePreviewBtn'), audio = $('#aeAudio');
+  if (!btn) return;
+  const playing = !!(audioEditor && audioEditor.playingSelection && audio && !audio.paused);
+  btn.textContent = playing ? '暂停试听' : '试听选区';
+}
+function aePlaybackTick() {
+  const ae = audioEditor; const audio = $('#aeAudio');
+  if (!ae || !audio) return;
+  ae.raf = 0;
+  updateAudioEditorPlayhead();
+  if (ae.playingSelection && !audio.paused && audio.currentTime >= ae.end) {
+    try { audio.pause(); } catch (e) {}
+    try { audio.currentTime = ae.end; } catch (e) {}
+    ae.playingSelection = false;
+    aePreviewLabel();
+    updateAudioEditorPlayhead();
+    return;
+  }
+  if (!audio.paused) ae.raf = requestAnimationFrame(aePlaybackTick);
+}
+function aeTogglePreview() {
+  const ae = audioEditor; const audio = $('#aeAudio');
+  if (!ae || !ae.buffer || !audio) return;
+  if (!audio.paused && ae.playingSelection) {
+    try { audio.pause(); } catch (e) {}
+    ae.playingSelection = false; aePreviewLabel(); return;
+  }
+  if (ae.end - ae.start < 0.05) { toast('选区太短，请拉宽选区', 'err'); return; }
+  ae.playingSelection = true;
+  try { audio.currentTime = ae.start; } catch (e) {}
+  const p = audio.play();
+  if (p && p.catch) p.catch(() => { ae.playingSelection = false; aePreviewLabel(); toast('浏览器阻止了播放，请再点一次「试听选区」', 'err'); });
+  aePreviewLabel();
+}
+function aeCurrentOutputName() {
+  const ae = audioEditor; if (!ae) return '声鉴录音_裁剪.wav';
+  const fallback = makeTrimWavName(ae.filename, ae.start, ae.end);
+  return cleanWavName($('#aeFileName') ? $('#aeFileName').value : fallback, fallback);
+}
+function aeSaveFullRecording() {
+  const ae = audioEditor; if (!ae || !ae.blob) return;
+  downloadBlobFile(ae.filename, ae.blob);
+  aeSetStatus('完整录音已开始保存为 WAV 文件。');
+  toast('已保存完整录音 WAV', 'ok');
+}
+function aeSaveTrimmed(loadToBench = false) {
+  const ae = audioEditor;
+  if (!ae || !ae.buffer) { toast('录音尚未就绪', 'err'); return; }
+  if (ae.end - ae.start < AE_MIN_SEL) { toast('选区太短，至少保留 0.1 秒', 'err'); return; }
+  let blob;
+  try { blob = audioBufferToTrimmedWav(ae.buffer, ae.start, ae.end); }
+  catch (e) { aeSetStatus(`裁剪 WAV 生成失败：${e.message || e}`, true); return; }
+  const name = aeCurrentOutputName();
+  if (loadToBench) {
+    const file = new File([blob], name, { type: 'audio/wav' });
+    const dur = ae.end - ae.start;
+    file._vtIsRecording = true;
+    file._vtRecordInfo = ` · 由「${ae.filename}」裁剪 · ${fmtAudioTime(dur)}`;
+    file._vtPreviewUrl = URL.createObjectURL(blob);
+    closeAudioEditor();
+    state.mode = 'auto';
+    selectFile(file);
+    if (parseHash().name !== 'home') location.hash = '#/';
+    toast(`已把裁剪片段（${fmtAudioTime(dur)}）载入检测台，请选择内容类型后点击「开始取证分析」`, 'ok');
+    setTimeout(() => {
+      const studio = document.querySelector('.studio-card');
+      if (studio) studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 180);
+    return;
+  }
+  downloadBlobFile(name, blob);
+  aeSetStatus(`裁剪片段已另存为 WAV：${name}（${fmtAudioTime(ae.end - ae.start)}）。原始录音未改动。`);
+  toast('裁剪片段已另存为 WAV', 'ok');
+}
+let aeDragHandle = null;
+function aeTimeFromPointer(ev) {
+  const ae = audioEditor; const wrap = $('#aeWaveWrap');
+  if (!ae || !wrap || !ae.duration) return 0;
+  const rect = wrap.getBoundingClientRect();
+  return clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * ae.duration;
+}
+function aeApplyDrag(ev) {
+  const ae = audioEditor; if (!ae || !ae.duration || !aeDragHandle) return;
+  const t = aeTimeFromPointer(ev);
+  if (aeDragHandle === 'start') ae.start = clamp(t, 0, Math.max(0, ae.end - AE_MIN_SEL));
+  else ae.end = clamp(t, ae.start + AE_MIN_SEL, ae.duration);
+  syncAudioEditorUI();
+}
+async function fetchLiveRecordingSource(jobId) {
+  if (state.lastRecording && state.lastRecording.jobId === jobId && state.lastRecording.blob) {
+    return { blob: state.lastRecording.blob, filename: state.lastRecording.filename || `声鉴实时录音_${jobId}.wav`, sourceLabel: state.lastRecording.deviceLabel || '实时检测录音' };
+  }
+  const res = await fetch(`/api/jobs/${jobId}/recording.wav`);
+  if (!res.ok) {
+    let detail = '';
+    try { const d = await res.json(); detail = d.detail || ''; } catch (e) {}
+    throw new Error(detail || `读取实时录音文件失败（HTTP ${res.status}）`);
+  }
+  const blob = await res.blob();
+  return { blob, filename: `声鉴实时录音_${jobId}.wav`, sourceLabel: '实时检测录音' };
+}
+async function saveLiveRecordingFile(jobId) {
+  try {
+    const rec = await fetchLiveRecordingSource(jobId);
+    downloadBlobFile(rec.filename, rec.blob);
+    toast('已保存实时录音 WAV 文件', 'ok');
+  } catch (e) { toast(e.message || '保存实时录音失败', 'err'); }
+}
+async function openLiveRecordingEditor(jobId) {
+  try {
+    const rec = await fetchLiveRecordingSource(jobId);
+    await openAudioEditor({ blob: rec.blob, filename: rec.filename, sourceLabel: rec.sourceLabel });
+  } catch (e) { toast(e.message || '打开录音剪辑失败', 'err'); }
+}
+function bindAudioEditorModal() {
+  const modal = $('#audioEditModal'); if (!modal) return;
+  $('#aeClose').addEventListener('click', closeAudioEditor);
+  modal.addEventListener('mousedown', (e) => { if (e.target === modal) closeAudioEditor(); });
+  const startRange = $('#aeStartRange'), endRange = $('#aeEndRange');
+  if (startRange) startRange.addEventListener('input', (e) => {
+    const ae = audioEditor; if (!ae || !ae.duration) return;
+    ae.start = clamp(Number(e.target.value) / 1000 * ae.duration, 0, Math.max(0, ae.end - AE_MIN_SEL));
+    syncAudioEditorUI();
+  });
+  if (endRange) endRange.addEventListener('input', (e) => {
+    const ae = audioEditor; if (!ae || !ae.duration) return;
+    ae.end = clamp(Number(e.target.value) / 1000 * ae.duration, ae.start + AE_MIN_SEL, ae.duration);
+    syncAudioEditorUI();
+  });
+  const startNum = $('#aeStartNum'), endNum = $('#aeEndNum');
+  if (startNum) startNum.addEventListener('change', (e) => {
+    const ae = audioEditor; if (!ae || !ae.duration) return;
+    const v = Number(e.target.value);
+    ae.start = clamp(isFinite(v) ? v : ae.start, 0, Math.max(0, ae.end - AE_MIN_SEL));
+    syncAudioEditorUI();
+  });
+  if (endNum) endNum.addEventListener('change', (e) => {
+    const ae = audioEditor; if (!ae || !ae.duration) return;
+    const v = Number(e.target.value);
+    ae.end = clamp(isFinite(v) ? v : ae.end, ae.start + AE_MIN_SEL, ae.duration);
+    syncAudioEditorUI();
+  });
+  const nameInput = $('#aeFileName');
+  if (nameInput) nameInput.addEventListener('input', () => { if (audioEditor) audioEditor.nameTouched = true; });
+  const wrap = $('#aeWaveWrap');
+  if (wrap) {
+    wrap.addEventListener('pointerdown', (e) => {
+      const ae = audioEditor; if (!ae || !ae.buffer) return;
+      const rect = wrap.getBoundingClientRect(); const x = e.clientX - rect.left;
+      const xs = (ae.start / ae.duration) * rect.width;
+      const xe = (ae.end / ae.duration) * rect.width;
+      aeDragHandle = Math.abs(x - xs) <= Math.abs(x - xe) ? 'start' : 'end';
+      try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+      aeApplyDrag(e);
+    });
+    wrap.addEventListener('pointermove', (e) => { if (aeDragHandle) aeApplyDrag(e); });
+    const endDrag = (e) => { if (!aeDragHandle) return; aeDragHandle = null; try { wrap.releasePointerCapture(e.pointerId); } catch (err) {} };
+    wrap.addEventListener('pointerup', endDrag);
+    wrap.addEventListener('pointercancel', endDrag);
+  }
+  const audio = $('#aeAudio');
+  if (audio) {
+    audio.addEventListener('play', () => { const ae = audioEditor; if (ae && !ae.raf) ae.raf = requestAnimationFrame(aePlaybackTick); aePreviewLabel(); });
+    audio.addEventListener('pause', () => { const ae = audioEditor; if (ae && ae.raf) { cancelAnimationFrame(ae.raf); ae.raf = 0; } aePreviewLabel(); updateAudioEditorPlayhead(); });
+    audio.addEventListener('ended', () => { if (audioEditor) audioEditor.playingSelection = false; aePreviewLabel(); updateAudioEditorPlayhead(); });
+    audio.addEventListener('timeupdate', updateAudioEditorPlayhead);
+  }
+  $('#aePreviewBtn').addEventListener('click', aeTogglePreview);
+  $('#aeSaveFullBtn').addEventListener('click', aeSaveFullRecording);
+  $('#aeSaveClipBtn').addEventListener('click', () => aeSaveTrimmed(false));
+  $('#aeLoadClipBtn').addEventListener('click', () => aeSaveTrimmed(true));
+  window.addEventListener('resize', () => { if (audioEditor && !$('#audioEditModal').classList.contains('hidden')) drawAudioEditor(); });
 }
 
 /* ==========================================================================
@@ -7672,6 +8195,7 @@ function startApp() {
   initNotifications();
   bindMicModal();
   bindRecorderModal();
+  bindAudioEditorModal();
   initUpdater();
   $('#topMicBtn').addEventListener('click', openMic);
   $('#topRecBtn').addEventListener('click', openRecorder);

@@ -19,7 +19,7 @@ URLS = [
     "https://raw.githubusercontent.com/homura23/SOFIA/main/third_party/rawnet/epoch_49.pth",
     "https://cdn.jsdelivr.net/gh/homura23/SOFIA@main/third_party/rawnet/epoch_49.pth",
     "https://raw.gitmirror.com/homura23/SOFIA/main/third_party/rawnet/epoch_49.pth",
-    "https://gitee.com/span98/voice-trace/releases/download/v1.35.0/VoiceTrace-Bootstrap-Assets.zip",
+    "https://gitee.com/span98/voice-trace/releases/download/v1.36.0/VoiceTrace-Bootstrap-Assets.zip",
 ]
 BOOTSTRAP_ZIP = URLS[-1]
 RAW_URLS = URLS[:-1]

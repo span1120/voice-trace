@@ -1,7 +1,7 @@
 services:
   voicetrace:
     build: .
-    image: voicetrace:1.35.0
+    image: voicetrace:1.36.0
     ports:
       - "127.0.0.1:8765:8765"
     volumes:

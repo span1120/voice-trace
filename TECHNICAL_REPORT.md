@@ -1,4 +1,4 @@
-**版本**：1.35.0（2026-12-28；v1.35.0 新增「轻量单文件安装器/启动器 + 全链路环境体检自补齐 + 完成/异常/服务断开通知」，**不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值**：新增 `VoiceTrace-Setup.exe` 安装向导与启动器（`setup_client.cs` / `setup_doctor.cs` / `setup_client_ui.cs` / `client_launcher.cs`）、15 阶段可校验安装引擎、环境自检与 VC++/Python/依赖/FFmpeg/模型自动补齐、托盘通知、Web 通知中心与服务断开横幅，详见 §5.38。v1.34.0 录音后鉴定、虚拟麦克风通道与检测更新/自动更新见 §5.37；v1.33.0 真假切换分段与双版本独立复检见 §5.36；v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
+**版本**：1.36.0（2026-12-29；v1.36.0 新增「实时听诊跳线 / 虚拟声卡输入 + 实时检测与录音鉴定保存 WAV + 可视化波形剪辑裁剪另存为」，不修改任何模型权重、评分公式、AV 五分量、综合概率与同曲判定阈值：实时听诊支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS / 虚拟通道选择、设备刷新与记忆、保真原声模式、电平条与本地原始 PCM，停止后编码 WAV 并可保存/剪辑；录音鉴定载入后同样可保存/剪辑；统一波形剪辑器支持试听选区、保存完整 WAV、裁剪另存 WAV、裁剪并载入检测台，保持 WAV 原始采样率；新增实时录音接口 `GET /api/jobs/{job_id}/recording.wav` 与授权取消竞态保护，详见 §5.39。v1.35.0 轻量单文件安装器/启动器、全链路环境体检自补齐与完成/异常/服务断开通知见 §5.38；v1.34.0 录音后鉴定、虚拟麦克风通道与检测更新/自动更新见 §5.37；v1.33.0 真假切换分段与双版本独立复检见 §5.36；v1.32.0 Windows 一键整合安装包与多镜像下载器见 §5.35；v1.31.0 战术性破绽边界修正见 §5.34；v1.30.0 体验与界面全量优化 + 清唱边界修正见 §5.33）。
 
 > 一句话：用当前可获取的最强开源语音伪造检测模型做独立投票，再加整曲 AI 音乐生成检测作第三视角，用六维信号取证 + 修音轨迹取证 + 逐帧画面检测 + 声画跨模态一致性解释「为什么」，并让每一条证据都带着自己的科学前提与失效条件。
 
@@ -1661,6 +1661,52 @@ v1.32.0 **不改变任何模型权重、评分融合公式、AV 五分量、置�
 
 - **实测通过**：`VoiceTrace-Setup.exe --detect --report` 报告 `version=1.35.0`、Windows 11 25H2 Build 26200.7309 64 位、PowerShell 5.1.26100、VC++ 正常、CPU/GPU/磁盘与推荐 `D:\VoiceTrace` / `full` / 22GB / Python 3.12 复用；全新目录 `D:\VoiceTrace_Test135b` 运行 `--auto-install --max-phase venv --source dist\VoiceTrace-OneClick-Setup.zip` 退出码 0，preflight/download/extract/copy/python/venv 全部 done，日志显示网络源均 ✓、提示 8765 被占用；安装向导窗口标题「声鉴 VoiceTrace 安装客户端 v1.35.0」可正常关闭；启动器在便携版目录 `--no-browser --port=8771` 2 秒内就绪，正常关窗后 `service_still_up_after_close=False`；浏览器实测通知中心面板可见（DOM 层级与 `elementFromPoint` 命中）、完成样例鉴定后未读红点=1 且列表出现「鉴定完成：高度疑似 AI 合成 · AI 概率 99.3%…」、停止 8765 服务约 10 秒后出现「本地检测服务已断开」横幅且未读=2、重启服务后横幅隐藏并出现恢复通知；`node --check static/app.js` 通过。
 - **边界**：不修改任何模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定；完整安装（deps / FFmpeg / 全部模型 / finish）需按首次真实网络环境最终确认；VC++ 静默安装需要管理员权限；无 NVIDIA 显卡仍能安装但只建议 CPU（极慢）；不提供自动卸载程序；通知依赖系统托盘与浏览器权限，提示音在首次交互前可能被浏览器拦截；服务断开检测为约 10 秒轮询，不是即时断线探测。
+
+### 5.39 v1.36 实时听诊跳线 / 虚拟声卡、实时与录音鉴定保存 WAV 与波形剪辑另存为（不涉及检测算法）
+
+#### 5.39.1 实时听诊输入设备与保真采集（`static/index.html`、`static/app.js`、`static/styles.css`）
+
+- **输入设备与虚拟通道**：`#micModal` 新增 `.mic-device-row`（`#micDevice` 下拉、`#micRefreshDevices`、`#micDeviceHint`、`#micRawMode`、`#micLevelBar`）。前端抽取共享 `refreshAudioDeviceSelect(sel, hint, storeKey, showToast, actionName)` 与 `requestAudioInputStream(deviceId, rawMode)`：过滤 `audioinput`、按 `deviceId`/`label` 去重、持久化 `vt_mic_device_v1`、监听 `navigator.mediaDevices.devicechange` 自动刷新；`recIsVirtualDeviceLabel()` 识别 `stereo mix`、`立体声混音`、`what u hear`、`loopback`、`virtual`、`cable`、`voicemeeter`、`OBS`、`blackhole`、`soundflower`、`跳线`、`虚拟`、`内录`、`混音` 等标签并给出虚拟通道提示。
+- **音频约束**：`requestAudioInputStream(deviceId, rawMode)` 固定 `channelCount:1`；`rawMode=true` 时设置 `echoCancellation:false / noiseSuppression:false / autoGainControl:false`（保真原声模式，默认开启），`rawMode=false` 使用浏览器默认处理。`deviceId` 先尝试 `{exact: deviceId}`，在设备失效/约束失败时回退默认输入（非默认设备才回退）；权限拒绝、设备占用、设备不存在等错误由 `audioInputErrorMessage()` 转为可操作中文提示。实时听诊与录音鉴定共用该函数，避免重复设备枚举逻辑。
+- **实时推理与本地 PCM**：`beginCapture()` 用 `new AudioContext({ sampleRate: 48000 })`（回退默认采样率）采集，`resampleTo16k()` 后按现有 `/ws/mic` 协议发送 Float32 帧；同时把原始输入块复制到 `m.chunks`、累计 `m.total` 并计算 RMS 驱动 `#micLevelBar`。`m.sampleRate` 记录实际采集采样率。
+- **授权取消竞态**：`startMic()` 与 `startRecorder()` 在 `await getUserMedia` 返回后检查 `state.mic !== m` / `recState !== r` 或弹窗已隐藏；若用户已关闭弹窗则停止所有媒体轨道并返回，避免挂起授权结束后在不可见状态继续采集。
+
+#### 5.39.2 保存录音 WAV 与实时录音接口
+
+- **实时弹窗**：`stopMic()` 断开媒体轨道、关闭 AudioContext、发送 `{"type":"stop"}` 触发后端完整报告，并用 `encodeWav16(chunks, total, sampleRate)` 编码 16-bit PCM 单声道 WAV（文件名 `声鉴实时录音_<YYYYMMDD_HHMMSS>.wav`）。生成后设置 `m.localRecording` 与 `state.lastRecording`，显示 `#micFileActions`（「保存录音 WAV」→ `downloadBlobFile`；「剪辑 / 裁剪另存为」→ `openAudioEditor`）。本地 WAV 失败不阻断报告；`mic_error` 时若已有本地录音也提示仍可保存/剪辑。
+- **结果页**：`renderResult()` 在 `content.live && r.job_id` 时渲染「本次实时录音文件」面板（`#liveRecSaveBtn` / `#liveRecEditBtn`），位于报告目录后；`fetchLiveRecordingSource(jobId)` 优先匹配 `state.lastRecording.jobId === jobId` 的本地 48 kHz WAV，否则请求 `/api/jobs/{job_id}/recording.wav`。由于后台标签页 `requestAnimationFrame` 可能暂停，结果页交互绑定仍沿用现有 `initResultInteractions()` 的 rAF 时机（前台正常，测试时手动初始化验证）。
+- **后端接口**：`app.py::job_recording_wav` 位于 `/api/jobs/{job_id}/evidence-clip` 之前：
+
+```python
+@app.get("/api/jobs/{job_id}/recording.wav")
+def job_recording_wav(job_id: str, download: int = Query(0)):
+    if not re.fullmatch(r"[a-f0-9]{6,20}", job_id):
+        raise HTTPException(400, "invalid job id")
+    result = _load_job_result_any(job_id)
+    if not result:
+        raise HTTPException(404, "结果尚未生成")
+    if not bool((result.get("content") or {}).get("live")):
+        raise HTTPException(404, "该任务没有实时录音文件")
+    wav = JOBS_DIR / job_id / "source.wav"
+    if not wav.exists():
+        raise HTTPException(404, "实时录音文件不存在或已删除")
+    if download:
+        return FileResponse(str(wav), media_type="audio/wav", filename="VoiceTrace-live-recording.wav")
+    return FileResponse(str(wav), media_type="audio/wav")
+```
+
+  仅 `content.live == true` 的任务可下载；服务器 `source.wav` 为实时推理保存的 16 kHz 单声道音轨（208,044 字节 / 6.5 s 示例）。`download=1` 使用 Starlette `FileResponse(filename=...)` 生成附件头。
+- **录音鉴定入口**：`stopRecorder()` 生成 `File` 后附加 `_vtIsRecording = true`；`dropzoneFileHtml()` 对录音文件渲染 `.drop-rec-tools`（`#dropRecSave`、`#dropRecEdit`）；`bindDropRecTools()` 在 `bindHome()` 与 `refreshDropzone()` 中绑定；`dropzone` 点击处理遇到 `button` 直接返回，避免误触文件选择。
+
+#### 5.39.3 波形剪辑器（`#audioEditModal`）
+
+- **结构**：`static/index.html` 新增弹层（`#aeMeta`、`#aeWaveWrap` + `#aeWave` + `#aeSelect` 左右手柄 + `#aePlayhead`、`#aeStartLabel/#aeEndLabel/#aeSelLabel`、`#aeStartRange/#aeEndRange`、`#aeStartNum/#aeEndNum`、`#aeAudio`、`#aeFileName`、`#aePreviewBtn`、`#aeSaveFullBtn`、`#aeSaveClipBtn`、`#aeLoadClipBtn`、`#aeStatus`）；`static/styles.css` 增加 `.mic-device-row`、`.mic-options-row`、`.mic-level`、`.mic-file-actions`、`.drop-rec-tools`、`.live-rec-file-panel`、`.ae-*` 与 560px 响应式规则。
+- **解码与采样率保持**：`openAudioEditor()` 读取 Blob；若为 `RIFF ... WAVE` 且文件头偏移 24 的采样率在 8–192 kHz，则用 `new AudioContext({ sampleRate: targetSr })` 解码，否则用默认上下文；解码后关闭临时上下文，防止默认 44.1 kHz 上下文把 16 kHz / 48 kHz 录音静默重采样导致裁剪输出采样率漂移。随后用 `computeWaveformPeaks(buffer, 1600)` 计算归一化峰值并绘制 Canvas。
+- **编码**：`encodeWavFloat32(channels, sampleRate)` 写 44 字节 RIFF/WAVE PCM 头与 16-bit 小端样本（先裁剪到 [-1,1]，负半轴乘 0x8000、正半轴乘 0x7FFF）；`audioBufferToTrimmedWav(buffer, start, end)` 按 `floor(start*sr)` 到 `ceil(end*sr)` 截取各声道并保持 `buffer.sampleRate` 编码；`encodeWav16()` 继续用于现场采集 WAV。
+- **交互**：范围滑块与秒数输入 `change` 调用 `syncAudioEditorUI()` 限制 `0 ≤ start`、`end ≥ start + 0.1`、`end ≤ duration`；波形 `pointerdown/move/up` 以最近边界选择拖动起点/终点并使用 `setPointerCapture`；`aeTogglePreview()` 从 `start` 播放并在 rAF 中到 `end` 暂停；`#aeAudio` 原生播放器支持自由播放、`timeupdate` 更新播放头。默认输出名 `makeTrimWavName()` 生成 `<原名>_裁剪_<start>s-<end>s.wav`，用户修改后 `nameTouched` 不再自动覆盖；`cleanWavName()` 清理非法字符并确保 `.wav` 后缀。
+- **保存/载入**：`aeSaveFullRecording()` 原样下载原始 Blob；`aeSaveTrimmed(false)` 下载裁剪 Blob；`aeSaveTrimmed(true)` 生成带 `_vtIsRecording`、`_vtRecordInfo`、`_vtPreviewUrl` 的裁剪 `File`，调用 `selectFile(file)` 并切回 `#/` 首页，滚动到检测台卡片，原录音与已有报告不变。关闭时暂停并清空播放器、释放 Object URL、取消动画帧。
+- **测试**：`tests/test_live_recording_api.py` 4 项；全套 215 项单测通过。浏览器实测：模拟 WebSocket 6.5 s / 16 kHz 双正弦波得到实时任务 `d4f88da16e2b`，`recording.wav?download=1` 200 / `audio/wav` / 208,044 字节 / 附件头；首页模拟 3 s 48 kHz 录音载入→出现保存/剪辑按钮→`#aeStartNum=0.5`、`#aeEndNum=1.5`→选区 16.67%/33.33%、文件名 `自动化测试录音_裁剪_0.5s-1.5s.wav`→裁剪并载入检测台成功；实时结果页剪辑器 meta `6.5 s / 16000 Hz / 单声道 / 203.2 KB`，`audioBufferToTrimmedWav` 输出 RIFF 头采样率 16000 Hz、单声道；模拟 Realtek 麦克风 / VB-Audio Virtual Cable / 立体声混音三设备验证下拉标注、提示与保真约束（`channelCount:1, echoCancellation:false, noiseSuppression:false, autoGainControl:false, deviceId:{exact:'cable1'}`）。
+- **边界**：仅实时任务拥有 `/recording.wav`；服务器 `source.wav` 为 16 kHz 单声道，同会话前端本地 WAV 为采集采样率（通常 48 kHz）。实时 `/ws/mic` 仍需本机算力；虚拟通道可见性依赖驱动与浏览器权限；剪辑器支持浏览器可解码音频并统一输出 16-bit PCM WAV；不修改模型权重、评分公式、阈值、AV 五分量、综合概率与同曲判定。
 
 ---
 
