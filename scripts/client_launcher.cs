@@ -127,7 +127,7 @@ namespace VoiceTraceClient
                 }
             }
             catch { }
-            return "1.38.0";
+            return "1.39.0";
         }
 
         private void BuildUi()

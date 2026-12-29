@@ -785,7 +785,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.38.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.39.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -909,13 +909,13 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.38.0')}</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.39.0')}</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">
       <div class="stat"><b>4.05<small>% EER</small></b><span>AASIST4 · 15 个公开测试集汇总</span></div>
       <div class="stat"><b>9<small>模型 / 引擎</small></b><span>音频 5 + 画面 2 + 修音引擎 1 + 声画引擎 1</span></div>
-      <div class="stat"><b>1.0<small>s</small></b><span>离线滑窗步长（重叠 75%）· 实时麦克风 2 s · 录音鉴定</span></div>
+      <div class="stat"><b>0.25<small>s</small></b><span>实时声音可疑度刷新（0.5 s 起）· 4 s 后双旗舰接管 · 离线滑窗 1.0 s</span></div>
       <div class="stat"><b>100<small>%</small></b><span>${isPublicMode() ? '云端 GPU 推理 · 报告到期自动删除' : isRemoteCompute() ? '远程算力 API · 由你配置的节点计算' : '本机推理 · 音频与画面不上传云端'}</span></div>
     </div>
   </section>
@@ -953,8 +953,8 @@ function renderHome() {
       <div class="panel side-card mic-cta">
         <div class="eyebrow">LIVE MIC · 实时声纹听诊</div>
         <div class="mic-wave">${Array.from({ length: 28 }).map((_, i) => `<i style="height:${8 + ((i * 7) % 18)}px"></i>`).join('')}</div>
-        <div class="m-title">对着麦克风或跳线通道，2 秒出一次分</div>
-        <p>4 秒滑动窗口 + 双旗舰模型并行推理。支持实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；适合现场连麦、直播、通话外放或 AI 翻唱软件实时筛查，停止后自动生成完整报告，录音可保存或剪辑另存为。</p>
+        <div class="m-title">声音一接入，可疑度码表就动</div>
+        <p>速度优先：约 0.5 秒起、每 0.25 秒刷新一次轻量声学可疑度，越可疑指针越向右摆；4 秒后 AASIST4 + Spectra-AASIST3 双旗舰在后台复核并接管主表盘，不阻塞码表。支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；停止后仍生成完整报告，录音可保存或剪辑另存为。快速初筛不等同于双旗舰 AI 概率。</p>
         <button class="btn btn-mic btn-lg" id="micBtn" type="button" title="选择实体麦克风或虚拟声卡/跳线通道，实时检测并可保存/剪辑录音">${icon('mic', 17)} 开始实时检测</button>
         <button class="btn btn-ghost btn-lg rec-side-btn" id="recBtnSide" type="button">${icon('mic', 17)} 录音鉴定（可选虚拟声卡 / 跳线）</button>
       </div>
@@ -6081,7 +6081,25 @@ async function renderHistory(token) {
 /* ==========================================================================
    实时麦克风
    ========================================================================== */
-const MIC_CIRC = 578.0;
+const MIC_SPEEDO = { W: 480, H: 300, cx: 240, cy: 168, R: 134, start: Math.PI * 5 / 6, sweep: Math.PI * 4 / 3 };
+const MIC_CHART_HINT_FAST = '快速初筛 0.25 s/次；4 秒后主表盘切到双旗舰模型复核';
+function micColorFor(pct) {
+  const v = clamp(Number(pct) || 0, 0, 100);
+  if (v >= 80) return '#ff5f6d';
+  if (v >= 60) return '#ff9f5a';
+  if (v >= 40) return '#f4c45c';
+  if (v >= 20) return '#58d8d0';
+  return '#35e0c8';
+}
+function micVerdictFor(pct, active = true) {
+  if (!active) return '等待声音';
+  const v = clamp(Number(pct) || 0, 0, 100);
+  if (v >= 80) return '高度可疑';
+  if (v >= 60) return '可疑偏高';
+  if (v >= 40) return '需要留意';
+  if (v >= 20) return '可疑度偏低';
+  return '暂未见异常';
+}
 function openMic() {
   stopDemoAudio();
   if (isRemoteCompute()) {
@@ -6090,6 +6108,7 @@ function openMic() {
   }
   const modal = $('#micModal'); modal.classList.remove('hidden');
   resetMicUI();
+  startMicGaugeLoop();
   refreshMicDevices(false);
   fetch('/api/warmup', { method: 'POST' }).catch(() => {});
 }
@@ -6097,30 +6116,45 @@ function closeMicSession(keepStatus = false) {
   const m = state.mic;
   if (!m) return;
   m.sending = false; m.active = false;
+  if (m.gaugeRaf) { cancelAnimationFrame(m.gaugeRaf); m.gaugeRaf = 0; }
   if (m.timer) { clearInterval(m.timer); m.timer = null; }
   if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
   if (m.src) { try { m.src.disconnect(); } catch (e) {} }
   if (m.ctx) { try { m.ctx.close(); } catch (e) {} }
   if (m.stream) { m.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); }
   if (m.ws && m.ws.readyState <= 1) { try { m.ws.close(); } catch (e) {} }
+  const card = $('#micModal .mic-card'); if (card) card.classList.remove('is-alert');
   state.mic = null;
 }
 function resetMicUI() {
   closeMicSession();
-  state.mic = { ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false, startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, raf: 0, chunks: [], total: 0, sampleRate: 48000, deviceLabel: '', rawMode: true, localRecording: null };
-  $('#micPct').textContent = '--';
-  $('#micVerdict').textContent = '等待开始';
-  $('#micVerdict').style.color = ''; $('#micPct').style.color = '';
-  $('#micRing').style.strokeDashoffset = MIC_CIRC;
+  state.mic = {
+    ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false,
+    startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, chunks: [], total: 0, sampleRate: 48000,
+    deviceLabel: '', rawMode: true, localRecording: null,
+    fastTrace: [], fastCount: 0, fastPct: 0, rawPct: 0, fastActive: false, silentStreak: 0, gotFirstFast: false, gotFirstModel: false,
+    modelPct: null, modelLatency: null, modelAt: 0, primaryMode: 'fast', currentMode: '',
+    targetPct: 0, needlePct: 0, needleVel: 0, peakPct: 0, hasData: false, lastShownPct: -1, lastShownVerdict: '',
+    audioLevel: 0, gaugeRaf: 0, gaugeBgKey: '', gaugeBg: null, lastTs: 0, chartHint: MIC_CHART_HINT_FAST,
+  };
+  const pctEl = $('#micPct'); if (pctEl) { pctEl.textContent = '--'; pctEl.style.color = ''; pctEl.style.textShadow = ''; }
+  const verdictEl = $('#micVerdict'); if (verdictEl) { verdictEl.textContent = '等待开始'; verdictEl.style.color = ''; verdictEl.style.borderColor = ''; }
+  const peakEl = $('#micPeak'); if (peakEl) peakEl.textContent = '--';
+  const modeEl = $('#micMode'); if (modeEl) { modeEl.className = 'speedo-mode'; modeEl.innerHTML = '<i></i>速度优先 · 声学快速初筛'; }
+  const modelState = $('#micModelState'); if (modelState) { modelState.textContent = '等待 4 秒窗口'; modelState.className = ''; }
+  const card = $('#micModal .mic-card'); if (card) card.classList.remove('is-alert');
+  $('#micCanvasEmpty')?.classList.remove('hidden');
+  $('#micCanvasEmpty').textContent = '声音接入后，可疑度曲线会从这里向右滚动';
+  $('#micChartHint').textContent = MIC_CHART_HINT_FAST;
   $('#micTimer').textContent = '00:00'; $('#micWindows').textContent = '0'; $('#micLatency').textContent = '—';
   $('#micStartBtn').classList.remove('hidden'); $('#micStopBtn').classList.add('hidden'); $('#micAgainBtn').classList.add('hidden');
-  $('#micStartBtn').disabled = false; $('#micStopBtn').disabled = false;
+  $('#micStartBtn').disabled = false; $('#micStopBtn').disabled = false; $('#micStopBtn').textContent = '停止并生成完整报告';
   const st = $('#micStatus'); st.className = 'mic-status'; st.textContent = micPrivacyHint();
   const micActions = $('#micFileActions'); if (micActions) micActions.classList.add('hidden');
   const micLevel = $('#micLevelBar'); if (micLevel) micLevel.style.transform = 'scaleX(0.02)';
   $('#micModels').innerHTML = ['aasist4', 'spectra'].map((k) => `<div class="mm-row" data-mm="${k}"><span class="nm">${MODEL_SHORT[k]}</span><div class="track"><div class="fill"></div></div><span class="val">—</span></div>`).join('');
-  $('#micCanvasEmpty').classList.remove('hidden');
   drawMicChart();
+  drawMicSpeedoFrame(performance.now());
 }
 function micSetStatus(text, isErr = false) { const el = $('#micStatus'); el.textContent = text; el.className = 'mic-status' + (isErr ? ' err' : ''); }
 function micSetButtons(mode) {
@@ -6129,11 +6163,173 @@ function micSetButtons(mode) {
   stop.classList.toggle('hidden', mode !== 'active');
   again.classList.toggle('hidden', mode !== 'done' && mode !== 'error');
 }
-function updateMicGauge(pct, verdictText, color) {
-  const ring = $('#micRing'); ring.style.strokeDashoffset = MIC_CIRC * (1 - clamp(pct, 0, 100) / 100);
-  ring.style.stroke = color || (pct >= 65 ? '#ff6b6b' : pct <= 35 ? '#2ee6a8' : '#f0bd5e');
-  const p = $('#micPct'); p.textContent = Math.round(pct); p.style.color = color || (pct >= 65 ? '#ff8c8c' : pct <= 35 ? '#63ebc3' : '#f2d08f');
-  const v = $('#micVerdict'); v.textContent = verdictText; v.style.color = p.style.color; v.style.borderColor = (p.style.color || '#888') + '66';
+function micRefreshModeBadge(m) {
+  const badge = $('#micMode'); if (!badge || !m) return;
+  const mode = m.modelPct != null ? 'model' : 'fast';
+  if (m.currentMode !== mode) {
+    badge.innerHTML = mode === 'model' ? '<i></i>双旗舰复核 · 模型主导' : '<i></i>速度优先 · 声学快速初筛';
+    badge.classList.toggle('is-model', mode === 'model');
+    m.currentMode = mode;
+  }
+}
+function setMicGaugeTarget(pct) {
+  const m = state.mic; if (!m) return;
+  const v = clamp(Number(pct) || 0, 0, 100);
+  m.targetPct = v;
+  if (m.hasData && v > m.peakPct) {
+    m.peakPct = v;
+    const peakEl = $('#micPeak'); if (peakEl) peakEl.textContent = String(Math.round(v));
+  }
+}
+function startMicGaugeLoop() {
+  const m = state.mic; if (!m || m.gaugeRaf) return;
+  m.lastTs = 0;
+  const tick = (ts) => {
+    const mm = state.mic; if (!mm) return;
+    drawMicSpeedoFrame(ts);
+    mm.gaugeRaf = requestAnimationFrame(tick);
+  };
+  m.gaugeRaf = requestAnimationFrame(tick);
+}
+function micBuildSpeedoBackground(bg) {
+  const G = MIC_SPEEDO, cx = G.cx, cy = G.cy, R = G.R;
+  const ctx = bg.getContext('2d');
+  ctx.setTransform(bg.width / G.W, 0, 0, bg.height / G.H, 0, 0);
+  ctx.clearRect(0, 0, G.W, G.H);
+  const glow = ctx.createRadialGradient(cx, cy, 12, cx, cy, R + 42);
+  glow.addColorStop(0, 'rgba(46,94,136,.20)');
+  glow.addColorStop(.62, 'rgba(13,28,45,.07)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, G.W, G.H);
+  ctx.beginPath(); ctx.arc(cx, cy, R, G.start, G.start + G.sweep);
+  ctx.lineWidth = 22; ctx.strokeStyle = 'rgba(110,145,180,.10)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, R - 23, G.start, G.start + G.sweep);
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(130,170,205,.14)'; ctx.stroke();
+  const segs = [[0, 20, '#2fd7c4'], [20, 40, '#58d8d0'], [40, 60, '#f0c35a'], [60, 80, '#ff9a55'], [80, 100, '#ff5c6b']];
+  for (const [a, b, col] of segs) {
+    const a0 = G.start + G.sweep * (a / 100) + (a > 0 ? 0.014 : 0);
+    const a1 = G.start + G.sweep * (b / 100) - (b < 100 ? 0.014 : 0);
+    ctx.beginPath(); ctx.arc(cx, cy, R, a0, a1);
+    ctx.lineWidth = 9; ctx.lineCap = 'butt'; ctx.strokeStyle = col; ctx.globalAlpha = .32; ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  for (let i = 0; i <= 100; i += 2) {
+    const a = G.start + G.sweep * i / 100;
+    const major = i % 10 === 0;
+    const r1 = R - 13, r2 = major ? R - 28 : R - 21;
+    ctx.strokeStyle = micColorFor(i); ctx.globalAlpha = major ? .92 : .44; ctx.lineWidth = major ? 2.2 : 1.05;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '700 13px "Bahnschrift", Consolas, monospace';
+  [0, 20, 40, 60, 80, 100].forEach((i) => {
+    const a = G.start + G.sweep * i / 100, r = R - 48;
+    ctx.fillStyle = micColorFor(i); ctx.globalAlpha = .86;
+    ctx.fillText(String(i), cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  });
+  ctx.globalAlpha = 1;
+  ctx.font = '700 9px "Bahnschrift", Consolas, monospace';
+  ctx.fillStyle = 'rgba(130,160,190,.55)';
+  ctx.fillText('VOICETRACE · LIVE SUSPICION', cx, 17);
+  ctx.beginPath(); ctx.arc(cx, cy, 24, 0, Math.PI * 2); ctx.fillStyle = 'rgba(5,10,17,.92)'; ctx.fill();
+  ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(130,170,205,.2)'; ctx.stroke();
+}
+function drawMicSpeedoFrame(ts) {
+  const m = state.mic; if (!m) return;
+  const canvas = $('#micSpeedo'); if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const pw = Math.round(rect.width * dpr), ph = Math.round(rect.height * dpr);
+  if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; m.gaugeBgKey = ''; }
+  const key = `${pw}x${ph}`;
+  if (m.gaugeBgKey !== key) {
+    const bg = document.createElement('canvas'); bg.width = pw; bg.height = ph;
+    micBuildSpeedoBackground(bg); m.gaugeBg = bg; m.gaugeBgKey = key;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, pw, ph);
+  if (m.gaugeBg) ctx.drawImage(m.gaugeBg, 0, 0);
+  ctx.setTransform(pw / MIC_SPEEDO.W, 0, 0, ph / MIC_SPEEDO.H, 0, 0);
+  const dt = m.lastTs ? Math.min(0.05, Math.max(0.001, (ts - m.lastTs) / 1000)) : 0.016;
+  m.lastTs = ts;
+  for (let s = 0; s < 2; s++) {
+    const acc = (m.targetPct - m.needlePct) * 92 - m.needleVel * 13.5;
+    m.needleVel += acc * dt / 2; m.needlePct += m.needleVel * dt / 2;
+  }
+  m.needlePct = clamp(m.needlePct, -2.5, 102.5);
+  const disp = clamp(m.needlePct, 0, 100);
+  const active = m.hasData && (m.primaryMode === 'model' || (m.fastActive && m.silentStreak < 8));
+  const color = micColorFor(disp);
+  const G = MIC_SPEEDO, cx = G.cx, cy = G.cy, R = G.R;
+  const tremble = disp >= 68 ? (Math.sin(ts * 0.022) * 0.34 + Math.sin(ts * 0.047) * 0.15) * ((disp - 68) / 32) : 0;
+  const angle = G.start + G.sweep * (disp + tremble) / 100;
+  if (m.hasData && disp > 0.25) {
+    const grad = ctx.createLinearGradient(cx - R, 0, cx + R, 0);
+    grad.addColorStop(0, '#35e0c8'); grad.addColorStop(.35, '#8fd88a'); grad.addColorStop(.62, '#f4c45c'); grad.addColorStop(.82, '#ff9a55'); grad.addColorStop(1, '#ff5c6b');
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, G.start, angle);
+    ctx.strokeStyle = grad; ctx.lineWidth = 10; ctx.lineCap = 'butt';
+    ctx.shadowBlur = 14 + disp * 0.08; ctx.shadowColor = color; ctx.globalAlpha = active ? .96 : .5; ctx.stroke(); ctx.restore();
+    const tx = cx + Math.cos(angle) * R, ty = cy + Math.sin(angle) * R;
+    const rg = ctx.createRadialGradient(tx, ty, 0, tx, ty, 25);
+    rg.addColorStop(0, color + 'cc'); rg.addColorStop(.36, color + '55'); rg.addColorStop(1, color + '00');
+    ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(tx, ty, 25, 0, Math.PI * 2); ctx.fill();
+  }
+  const lvl = clamp(m.audioLevel || 0, 0, 1);
+  if (active) {
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R + 13, G.start, angle);
+    ctx.strokeStyle = color; ctx.globalAlpha = .09 + lvl * .23; ctx.lineWidth = 1.4 + lvl * 2.2; ctx.stroke(); ctx.restore();
+  }
+  if (active && disp >= 78) {
+    const pulse = (Math.sin(ts * 0.008) + 1) / 2;
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, G.start, G.start + G.sweep);
+    ctx.strokeStyle = `rgba(255,95,109,${0.05 + 0.13 * pulse})`; ctx.lineWidth = 19; ctx.stroke(); ctx.restore();
+  }
+  if (active && disp >= 58) {
+    const intensity = clamp((disp - 55) / 35, 0, 1), n = Math.round(6 + intensity * 16);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < n; i++) {
+      const phase = ((ts * 0.00045 * (0.6 + intensity * 0.9) + i * 0.618) % 1);
+      const a = angle + (i - (n - 1) / 2) * 0.05 + Math.sin(i * 2.7 + phase * 6.28) * 0.03;
+      const rad = R + 10 + phase * 22;
+      ctx.globalAlpha = (1 - phase) * 0.55 * intensity; ctx.fillStyle = micColorFor(58 + (i % 5) * 10);
+      ctx.beginPath(); ctx.arc(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, 1.1 + phase * 1.8, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle);
+  ctx.shadowColor = color; ctx.shadowBlur = 10 + disp * 0.12;
+  const ng = ctx.createLinearGradient(-26, 0, R - 10, 0);
+  ng.addColorStop(0, 'rgba(110,140,170,.6)'); ng.addColorStop(.55, '#e8f2ff'); ng.addColorStop(1, color);
+  ctx.fillStyle = ng;
+  ctx.beginPath(); ctx.moveTo(-28, -3.6); ctx.lineTo(R - 30, -2.0); ctx.lineTo(R - 18, 0); ctx.lineTo(R - 30, 2.0); ctx.lineTo(-28, 3.6); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,255,255,.38)'; ctx.lineWidth = .8;
+  ctx.beginPath(); ctx.moveTo(-20, 0); ctx.lineTo(R - 24, 0); ctx.stroke(); ctx.restore();
+  ctx.save();
+  const hg = ctx.createRadialGradient(cx - 5, cy - 6, 1, cx, cy, 22);
+  hg.addColorStop(0, '#3a536c'); hg.addColorStop(.55, '#16283b'); hg.addColorStop(1, '#06101a');
+  ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(cx, cy, 20, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(170,205,235,.45)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, 7.5, 0, Math.PI * 2); ctx.fillStyle = active ? color : '#57708c';
+  ctx.shadowColor = color; ctx.shadowBlur = active ? 10 : 0; ctx.fill(); ctx.restore();
+  const pctEl = $('#micPct'), verdictEl = $('#micVerdict');
+  if (m.hasData) {
+    const rounded = Math.round(disp);
+    const verdictActive = m.primaryMode === 'model' || m.fastActive;
+    const verdict = micVerdictFor(disp, verdictActive);
+    if (pctEl && m.lastShownPct !== rounded) {
+      pctEl.textContent = String(rounded); pctEl.style.color = color; pctEl.style.textShadow = `0 0 24px ${color}55`; m.lastShownPct = rounded;
+    }
+    if (verdictEl && m.lastShownVerdict !== verdict) {
+      verdictEl.textContent = verdict; verdictEl.style.color = color; verdictEl.style.borderColor = color + '66'; m.lastShownVerdict = verdict;
+    }
+    const badge = $('#micMode'); if (badge) badge.classList.toggle('is-alert', disp >= 80);
+    const card = $('#micModal .mic-card'); if (card) card.classList.toggle('is-alert', disp >= 80);
+  } else if (m.lastShownPct !== -1) {
+    if (pctEl) { pctEl.textContent = '--'; pctEl.style.color = ''; pctEl.style.textShadow = ''; }
+    if (verdictEl) { verdictEl.textContent = '等待开始'; verdictEl.style.color = ''; verdictEl.style.borderColor = ''; }
+    const card = $('#micModal .mic-card'); if (card) card.classList.remove('is-alert');
+    m.lastShownPct = -1; m.lastShownVerdict = '';
+  }
 }
 function resampleTo16k(inp, inRate) {
   if (Math.abs(inRate - 16000) < 50) return inp.slice();
@@ -6184,18 +6380,18 @@ function beginCapture() {
   m.inRate = m.ctx.sampleRate || 48000;
   m.sampleRate = m.inRate;
   m.src = m.ctx.createMediaStreamSource(m.stream);
-  const proc = m.ctx.createScriptProcessor(4096, 1, 1);
+  const proc = m.ctx.createScriptProcessor(2048, 1, 1);
   m.proc = proc;
   proc.onaudioprocess = (e) => {
     const mm = state.mic; if (!mm || !mm.active) return;
     const inp = e.inputBuffer.getChannelData(0);
-    // v1.36：本地同步保存采集到的原始 PCM（用于保存 WAV / 剪辑另存为），实时推理仍发送 16 kHz 重采样数据
     const copy = new Float32Array(inp.length); copy.set(inp);
     mm.chunks.push(copy); mm.total += copy.length;
     let sum = 0; const step = Math.max(1, Math.floor(copy.length / 512));
     for (let i = 0; i < copy.length; i += step) { const v = copy[i]; sum += v * v; }
     const rms = Math.sqrt(sum / Math.ceil(copy.length / step));
     const level = clamp(Math.pow(rms * 7.5, 0.72), 0.02, 1);
+    mm.audioLevel = mm.audioLevel ? mm.audioLevel * 0.72 + level * 0.28 : level;
     const bar = $('#micLevelBar'); if (bar) bar.style.transform = `scaleX(${level.toFixed(3)})`;
     if (!mm.sending || !mm.ws || mm.ws.readyState !== 1) return;
     const data = resampleTo16k(inp, mm.inRate);
@@ -6204,7 +6400,8 @@ function beginCapture() {
   m.active = true; m.sending = true; m.startedAt = Date.now();
   m.src.connect(proc); proc.connect(m.ctx.destination);
   micSetButtons('active');
-  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 请持续说话或演唱。约 4 秒后给出第一个窗口分数，此后每 2 秒更新一次。`);
+  startMicGaugeLoop();
+  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 声音接入即计算：约 0.5 秒起每 0.25 秒刷新一次快速可疑度；4 秒后双旗舰模型复核接管主表盘。`);
   const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
   m.timer = setInterval(tick, 300); tick();
 }
@@ -6243,24 +6440,78 @@ function stopMic() {
 function handleMicMessage(ev) {
   const m = state.mic; if (!m) return;
   let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
-  if (msg.type === 'mic_ready') { if (!m.active) micSetStatus('通道已就绪，正在启动采集…'); return; }
+  if (msg.type === 'mic_ready') {
+    if (!m.active) micSetStatus('通道已就绪，正在启动采集…');
+    return;
+  }
+  if (msg.type === 'mic_fast') {
+    m.hasData = true;
+    m.fastCount += 1;
+    m.fastActive = !!msg.active;
+    m.fastPct = Number(msg.pct) || 0;
+    m.rawPct = Number(msg.raw_pct) || 0;
+    const t = Number(msg.t) || 0;
+    m.fastTrace.push({ t, pct: m.fastPct, active: !!msg.active });
+    if (m.fastTrace.length > 160) m.fastTrace.shift();
+    if (m.fastActive) m.silentStreak = 0; else m.silentStreak += 1;
+    $('#micWindows').textContent = String(m.fastCount);
+    $('#micLatency').textContent = `${Number(msg.latency_ms || 0).toFixed(1)} ms`;
+    if (!m.gotFirstFast) {
+      m.gotFirstFast = true;
+      if (m.fastActive) micSetStatus('快速码表正在实时计算：越可疑指针越向右摆；约 4 秒后双旗舰模型复核接管主表盘，继续说话可保持更新。');
+      else micSetStatus('已采集到音频，但当前声音过小或没有有效人声；请确认所选麦克风 / 虚拟通道与输入音量。');
+    }
+    if (m.modelPct == null) {
+      m.primaryMode = 'fast';
+      setMicGaugeTarget(m.fastActive ? m.fastPct : 0);
+      micRefreshModeBadge(m);
+      const ms = $('#micModelState');
+      if (ms && !m.gotFirstModel && !ms.classList.contains('is-fail')) {
+        ms.className = '';
+        ms.textContent = t < 4.0 ? `快速初筛中 · ${t.toFixed(1)}s / 4.0s` : '正在启动双旗舰复核…';
+      }
+    } else if (!msg.active && m.silentStreak >= 8) {
+      // 静音超过约 2 秒：不让旧的模型高分一直挂在表盘上
+      m.modelPct = null; m.modelLatency = null; m.modelAt = 0; m.primaryMode = 'fast'; m.currentMode = '';
+      setMicGaugeTarget(0);
+      micRefreshModeBadge(m);
+      const ms = $('#micModelState'); if (ms) { ms.className = ''; ms.textContent = '等待有效声音 / 4 秒窗口'; }
+    }
+    drawMicChart();
+    return;
+  }
   if (msg.type === 'mic_window') {
-    m.windows.push(msg); m.lastPct = msg.p_ai;
-    const ws = m.windows.slice(-3); let sum = 0, wsum = 0; ws.forEach((w, i) => { const wt = i === ws.length - 1 ? 0.5 : i === ws.length - 2 ? 0.3 : 0.2; sum += w.p_ai * wt; wsum += wt; });
-    const sm = sum / wsum;
-    const color = sm >= 65 ? '#ff6b6b' : sm <= 35 ? '#2ee6a8' : '#f0bd5e';
-    updateMicGauge(sm, sm >= 65 ? '疑似 AI 倾向' : sm <= 35 ? '倾向真实人声' : '证据混杂', color);
-    $('#micWindows').textContent = String(m.windows.length);
-    $('#micLatency').textContent = `${msg.latency_ms} ms`;
+    m.hasData = true;
+    m.gotFirstModel = true; m.silentStreak = 0;
+    m.windows.push(msg);
+    m.lastPct = Number(msg.p_ai) || 0;
+    m.modelPct = m.lastPct;
+    m.modelLatency = msg.latency_ms;
+    m.modelAt = Number(msg.end) || 0;
+    m.primaryMode = 'model';
+    setMicGaugeTarget(m.modelPct);
+    m.currentMode = '';
+    micRefreshModeBadge(m);
+    const ms = $('#micModelState');
+    if (ms) { ms.className = 'is-ready'; ms.textContent = `复核 ${m.modelPct.toFixed(1)}% · ${msg.latency_ms} ms`; }
+    const hint = $('#micChartHint'); if (hint) hint.textContent = '快速初筛 0.25 s/次（细线）· 双旗舰模型复核 1.5 s/次（菱形点，主导主表盘）';
+    if (!m.firstModelStatusShown) {
+      m.firstModelStatusShown = true;
+      if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由模型可疑度主导；快速初筛仍在后台每 0.25 秒刷新。说完后点击「停止并生成完整报告」。');
+    }
     Object.entries(msg.models || {}).forEach(([k, v]) => {
       const row = $(`#micModels [data-mm="${k}"]`); if (!row) return;
       row.querySelector('.fill').style.width = `${clamp(v, 0, 100)}%`; row.querySelector('.val').textContent = `${Number(v).toFixed(1)}%`;
     });
-    if (m.windows.length === 1) micSetStatus('正在实时打分… 继续说话可提高稳定性；说完后点击「停止并生成完整报告」。');
-    drawMicChart(); return;
+    drawMicChart();
+    return;
   }
   if (msg.type === 'mic_finalizing') { micSetStatus(msg.message || '正在生成完整取证报告…'); return; }
   if (msg.type === 'mic_error' || msg.type === 'error') {
+    if (msg.type === 'mic_error' && msg.fatal === false) {
+      const ms = $('#micModelState'); if (ms) { ms.className = 'is-fail'; ms.textContent = '复核暂不可用 · 快速初筛继续'; }
+      return;
+    }
     const extra = m.localRecording ? ' 本次已采集的本地录音仍可用下方按钮保存或剪辑另存为。' : '';
     micSetStatus((msg.message || '实时检测出错') + extra, true);
     pushNotification({ kind: 'error', title: '实时麦克风检测异常', body: msg.message || '实时检测过程中出现错误，请检查麦克风与本地服务状态后重试。' });
@@ -6281,34 +6532,73 @@ function handleMicMessage(ev) {
 }
 function drawMicChart() {
   const canvas = $('#micCanvas'); if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth, h = canvas.clientHeight;
   if (w < 10 || h < 10) return;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
   const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
-  const wins = state.mic?.windows || [];
-  $('#micCanvasEmpty').classList.toggle('hidden', wins.length > 0);
-  // grid
-  ctx.strokeStyle = 'rgba(110,145,180,.12)'; ctx.lineWidth = 1;
-  [0.25, 0.5, 0.75].forEach((f) => { ctx.beginPath(); ctx.moveTo(0, h * f); ctx.lineTo(w, h * f); ctx.stroke(); });
-  ctx.fillStyle = 'rgba(130,155,180,.75)'; ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'left';
-  ctx.fillText('100%', 8, 14); ctx.fillText('50%', 8, h / 2 + 3); ctx.fillText('0%', 8, h - 8);
-  if (!wins.length) return;
-  const padL = 38, padR = 14, padT = 10, padB = 18, plotW = w - padL - padR, plotH = h - padT - padB, base = padT + plotH;
-  const show = wins.slice(-48); const bw = Math.max(5, Math.min(20, plotW / show.length * 0.64)); const gap = plotW / show.length;
-  // 50% line
-  const y50 = padT + plotH * 0.5; ctx.strokeStyle = 'rgba(240,189,94,.35)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(padL, y50); ctx.lineTo(w - padR, y50); ctx.stroke(); ctx.setLineDash([]);
-  show.forEach((win, i) => {
-    const x = padL + i * gap + (gap - bw) / 2; const bh = Math.max(2, plotH * clamp(win.p_ai, 0, 100) / 100); const y = base - bh;
-    const g = ctx.createLinearGradient(0, y, 0, base); const c = win.p_ai >= 65 ? ['#ff9f5a', '#ff5f6d'] : win.p_ai <= 35 ? ['#3ddbc9', '#1b8fae'] : ['#f6d27a', '#d99b3c'];
-    g.addColorStop(0, c[0]); g.addColorStop(1, c[1] + '55'); ctx.fillStyle = g;
-    ctx.beginPath(); const r = Math.min(3, bw / 2); ctx.roundRect ? ctx.roundRect(x, y, bw, bh, [r, r, 0, 0]) : ctx.rect(x, y, bw, bh); ctx.fill();
+  const m = state.mic;
+  const trace = m?.fastTrace || [];
+  const wins = m?.windows || [];
+  const empty = $('#micCanvasEmpty'); if (empty) empty.classList.toggle('hidden', trace.length > 0);
+  const padL = 34, padR = 12, padT = 11, padB = 18, plotW = w - padL - padR, plotH = h - padT - padB, base = padT + plotH;
+  const Y = (pct) => base - plotH * clamp(Number(pct) || 0, 0, 100) / 100;
+  ctx.lineWidth = 1;
+  [0, 50, 100].forEach((v) => { const y = Y(v); ctx.strokeStyle = 'rgba(110,145,180,.12)'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); });
+  ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.fillStyle = 'rgba(130,155,180,.72)'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('100', 8, Y(100) + 1); ctx.fillText('50', 12, Y(50) + 1); ctx.fillText('0', 20, Y(0) - 1);
+  [[40, 'rgba(244,196,92,.26)'], [60, 'rgba(255,159,90,.28)'], [80, 'rgba(255,95,109,.30)']].forEach(([v, col]) => {
+    const y = Y(v); ctx.strokeStyle = col; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); ctx.setLineDash([]);
   });
-  // 最新值标签
-  const last = show[show.length - 1]; const lx = w - padR; const ly = base - plotH * clamp(last.p_ai, 0, 100) / 100;
-  ctx.fillStyle ='#f2f7ff'; ctx.textAlign = 'right'; ctx.font = '600 11px "Bahnschrift", Consolas, monospace'; ctx.fillText(`${Number(last.p_ai).toFixed(1)}%`, w - padR - 2, Math.max(12, ly - 5));
-  ctx.fillStyle = 'rgba(130,155,180,.75)'; ctx.textAlign = 'left'; ctx.font = '10px "Bahnschrift", Consolas, monospace';
-  ctx.fillText(`W${String(show[0].index + 1).padStart(2, '0')}`, padL, h - 5);
-  ctx.textAlign = 'right'; ctx.fillText(`W${String(last.index + 1).padStart(2, '0')}`, w - padR, h - 5);
+  if (!trace.length) return;
+  const latest = Number(trace[trace.length - 1].t) || 0;
+  const span = latest <= 10 ? 10 : (latest <= 30 ? latest : 30);
+  const t0 = Math.max(0, latest - span);
+  const X = (t) => padL + clamp((Number(t) - t0) / span, 0, 1) * plotW;
+  const vis = trace.filter((p) => Number(p.t) >= t0 - 0.01);
+  const modelActive = m?.primaryMode === 'model';
+  if (vis.length) {
+    const area = ctx.createLinearGradient(0, padT, 0, base);
+    if (modelActive) {
+      area.addColorStop(0, 'rgba(150,170,195,.10)'); area.addColorStop(1, 'rgba(150,170,195,0)');
+    } else {
+      area.addColorStop(0, 'rgba(61,219,201,.22)'); area.addColorStop(1, 'rgba(61,219,201,0)');
+    }
+    ctx.beginPath(); ctx.moveTo(X(vis[0].t), base);
+    vis.forEach((p) => ctx.lineTo(X(p.t), Y(p.pct)));
+    ctx.lineTo(X(vis[vis.length - 1].t), base); ctx.closePath(); ctx.fillStyle = area; ctx.fill();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (let i = 1; i < vis.length; i++) {
+      const a = vis[i - 1], b = vis[i]; const c = modelActive ? '#8aa4bd' : micColorFor((a.pct + b.pct) / 2);
+      ctx.beginPath(); ctx.moveTo(X(a.t), Y(a.pct)); ctx.lineTo(X(b.t), Y(b.pct));
+      ctx.strokeStyle = c; ctx.globalAlpha = modelActive ? .62 : (b.active ? .95 : .42); ctx.lineWidth = modelActive ? 1.35 : (b.active ? 2.2 : 1.3);
+      ctx.shadowColor = c; ctx.shadowBlur = (!modelActive && b.active) ? 6 : 0; ctx.stroke();
+    }
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    const last = vis[vis.length - 1];
+    if (last.active && !modelActive) {
+      const lx = X(last.t), ly = Y(last.pct), lc = micColorFor(last.pct);
+      const lg = ctx.createRadialGradient(lx, ly, 0, lx, ly, 11);
+      lg.addColorStop(0, lc + 'ee'); lg.addColorStop(.4, lc + '66'); lg.addColorStop(1, lc + '00');
+      ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(lx, ly, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f4fbff'; ctx.beginPath(); ctx.arc(lx, ly, 2.6, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // 旗舰模型复核点：菱形标记（模型主导时放大突出）
+  wins.forEach((win, wi) => {
+    const t = Number(win.end ?? win.t) || 0;
+    if (t < t0 - 0.01) return;
+    const x = X(t), y = Y(win.p_ai); const c = micColorFor(win.p_ai);
+    const lastWin = wi === wins.length - 1;
+    const sz = lastWin ? 4.6 : 3.6;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = 'rgba(7,13,21,.96)'; ctx.strokeStyle = c; ctx.lineWidth = lastWin ? 2.0 : 1.6;
+    ctx.shadowColor = c; ctx.shadowBlur = lastWin ? 11 : 6;
+    ctx.fillRect(-sz, -sz, sz * 2, sz * 2); ctx.strokeRect(-sz, -sz, sz * 2, sz * 2); ctx.restore();
+  });
+  ctx.fillStyle = 'rgba(130,155,180,.72)'; ctx.font = '10px "Bahnschrift", Consolas, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(`${t0.toFixed(0)}s`, padL, h - 5);
+  ctx.textAlign = 'right'; ctx.fillText('现在', w - padR, h - 5);
 }
 function bindMicModal() {
   $('#micClose').addEventListener('click', () => { closeMicSession(); $('#micModal').classList.add('hidden'); });
@@ -6316,7 +6606,7 @@ function bindMicModal() {
   $('#micStartBtn').addEventListener('click', startMic);
   $('#micStopBtn').addEventListener('click', stopMic);
   $('#micAgainBtn').addEventListener('click', () => { resetMicUI(); startMic(); });
-  window.addEventListener('resize', () => { if (!$('#micModal').classList.contains('hidden')) drawMicChart(); });
+  window.addEventListener('resize', () => { if (!$('#micModal').classList.contains('hidden')) { drawMicChart(); } });
   const refreshBtn = $('#micRefreshDevices');
   if (refreshBtn) refreshBtn.addEventListener('click', () => refreshMicDevices(true));
   const micSel = $('#micDevice');

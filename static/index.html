@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
 <link rel="icon" type="image/x-icon" href="/static/assets/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/voicetrace-icon-180.png">
-<link rel="stylesheet" href="/static/styles.css?v=1.38.0">
+<link rel="stylesheet" href="/static/styles.css?v=1.39.0">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主内容</a>
@@ -81,14 +81,14 @@
 
 <main id="app" class="app-shell" aria-live="polite"></main>
 
-<!-- ===== 实时麦克风弹层 ===== -->
+<!-- ===== 实时麦克风弹层（v1.39 声音可疑度码表） ===== -->
 <div class="modal-backdrop hidden" id="micModal" role="dialog" aria-modal="true" aria-labelledby="micTitle">
   <div class="modal-card mic-card">
     <button class="icon-btn modal-close" id="micClose" type="button" aria-label="关闭">✕</button>
     <div class="mic-head">
-      <div class="eyebrow"><span class="live-dot"></span> LIVE · 实时流式推理</div>
-      <h2 id="micTitle">麦克风 / 虚拟声卡实时听诊</h2>
-      <p>支持电脑已启用的实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线。每 2 秒滑动一次 4 秒窗口，AASIST4 + Spectra-AASIST3 双旗舰模型并行打分。停止后自动生成完整多维取证报告，本次录音可保存 WAV 或剪辑另存为。</p>
+      <div class="eyebrow"><span class="live-dot"></span> LIVE · 实时声音可疑度码表</div>
+      <h2 id="micTitle">实时 AI 检测 · 声音可疑度码表</h2>
+      <p>支持电脑已启用的实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线。声音一接入就计算：约 0.5 秒起、每 0.25 秒刷新一次轻量声学可疑度，越可疑指针越向右摆；4 秒后 AASIST4 + Spectra-AASIST3 双旗舰模型在后台复核并接管主表盘，不阻塞码表和采集。这里只测声音可疑度（快速初筛是弱声学线索，不等同于双旗舰模型 AI 概率）；停止后仍会生成完整多维取证报告，本次录音可保存 WAV 或剪辑另存为。</p>
     </div>
     <div class="mic-device-row">
       <div class="rec-device-row">
@@ -104,26 +104,32 @@
       </div>
       <div class="rec-level mic-level" aria-hidden="true"><i id="micLevelBar"></i></div>
     </div>
-    <div class="mic-grid">
-      <div class="mic-gauge-wrap">
-        <svg class="ring-gauge" viewBox="0 0 220 220" width="220" height="220">
-          <defs><linearGradient id="ringLive" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3ddbc9"/><stop offset="1" stop-color="#ff6b6b"/></linearGradient></defs>
-          <circle cx="110" cy="110" r="92" class="ring-track"/>
-          <circle cx="110" cy="110" r="92" class="ring-value live" id="micRing" stroke="url(#ringLive)"/>
-        </svg>
-        <div class="mic-center">
-          <div class="mic-pct" id="micPct">--</div>
-          <div class="mic-sublabel">实时 AI 倾向</div>
-          <div class="mic-verdict" id="micVerdict">等待开始</div>
+    <div class="mic-grid speedo-grid">
+      <div class="speedo-panel">
+        <div class="speedo-topline">
+          <span class="speedo-mode" id="micMode"><i></i>速度优先 · 声学快速初筛</span>
+          <span class="speedo-peak">峰值 <b id="micPeak">--</b></span>
         </div>
+        <div class="speedo-wrap" id="micSpeedoWrap">
+          <canvas id="micSpeedo" aria-label="实时声音可疑度速度码表"></canvas>
+          <div class="speedo-readout" aria-live="polite">
+            <div class="speedo-num"><span id="micPct">--</span><small>/100</small></div>
+            <div class="speedo-caption">实时声音可疑度</div>
+            <div class="mic-verdict" id="micVerdict">等待开始</div>
+          </div>
+        </div>
+        <div class="speedo-foot"><span>0 · 低可疑</span><span>50 · 需留意</span><span>100 · 高可疑</span></div>
       </div>
       <div class="mic-side">
         <div class="mic-meta-row">
           <div><span class="k">会话时长</span><b id="micTimer">00:00</b></div>
-          <div><span class="k">已分析窗口</span><b id="micWindows">0</b></div>
-          <div><span class="k">最近延迟</span><b id="micLatency">—</b></div>
+          <div><span class="k">快速刷新</span><b id="micWindows">0</b></div>
+          <div><span class="k">刷新延迟</span><b id="micLatency">—</b></div>
         </div>
-        <div class="mic-models" id="micModels"></div>
+        <div class="mic-model-box">
+          <div class="mic-model-head"><span>双旗舰模型复核 <small>4 秒窗口 · 1.5 秒/次</small></span><b id="micModelState">等待 4 秒窗口</b></div>
+          <div class="mic-models" id="micModels"></div>
+        </div>
         <div class="mic-actions">
           <button class="btn btn-primary btn-lg" id="micStartBtn" type="button">开始实时检测</button>
           <button class="btn btn-danger btn-lg hidden" id="micStopBtn" type="button">停止并生成完整报告</button>
@@ -138,8 +144,11 @@
       </div>
     </div>
     <div class="mic-canvas-wrap">
-      <canvas id="micCanvas" height="132"></canvas>
-      <div class="mic-canvas-empty" id="micCanvasEmpty">实时窗口分数将在这里滚动显示</div>
+      <div class="mic-chart-head"><span>可疑度轨迹</span><small id="micChartHint">快速初筛 0.25 s/次；4 秒后主表盘切到双旗舰模型复核</small></div>
+      <div class="mic-canvas-stage">
+        <canvas id="micCanvas" height="132"></canvas>
+        <div class="mic-canvas-empty" id="micCanvasEmpty">声音接入后，可疑度曲线会从这里向右滚动</div>
+      </div>
     </div>
   </div>
 </div>
@@ -281,6 +290,6 @@
 
 <div class="toast-stack" id="toasts"></div>
 <audio id="demoAudio" preload="none"></audio>
-<script src="/static/app.js?v=1.38.0" defer></script>
+<script src="/static/app.js?v=1.39.0" defer></script>
 </body>
 </html>

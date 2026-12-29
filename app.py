@@ -64,6 +64,14 @@ from core.config import (
     SR,
 )
 from core.models import ModelManager, calibrate_p_fake, sigmoid
+from core.live_suspicion import (
+    LIVE_FIRST_SCORE_SAMPLES,
+    LIVE_HOP_SAMPLES,
+    LIVE_SR,
+    LIVE_WINDOW_SAMPLES,
+    analyze_live_window,
+    live_level,
+)
 from core.tactical_flaw import TACTICAL_FLAW_BOUNDARY, split_tactical_observations
 from core.pipeline import finalize_quick_from_array, process_file, _run_speech_models
 from core.same_song import (
@@ -2489,6 +2497,9 @@ def _score_live_window(window: np.ndarray) -> dict[str, Any]:
     }
 
 
+LIVE_MODEL_HOP_SECONDS = 1.5  # 双旗舰模型复核步长（后台异步，不阻塞音频接收与快速码表）
+
+
 @app.websocket("/ws/mic")
 async def ws_mic(ws: WebSocket):
     if not _ws_authed(ws):
@@ -2504,14 +2515,69 @@ async def ws_mic(ws: WebSocket):
         await ws.close(code=4009)
         return
     MIC_CONNS.add(ws)
+    send_lock = asyncio.Lock()
+
+    async def send_safe(payload: dict[str, Any]) -> None:
+        try:
+            async with send_lock:
+                await ws.send_json(payload)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("ws_mic send skipped: %s", exc)
+
     rolling = np.zeros(0, dtype=np.float32)
     chunks: list[np.ndarray] = []
     total_samples = 0
-    samples_since_score = 0
-    scored = 0
+    fast_scored = 0
+    samples_since_fast = 0
+    fast_ema: float | None = None
+    model_scored = 0
+    samples_since_model = 0
+    model_busy = False
+    model_tasks: set[asyncio.Task[Any]] = set()
     window_events: list[dict[str, Any]] = []
+
+    async def run_model_window(window: np.ndarray, start_t: float, end_t: float, idx: int, fast_pct: float | None, fast_active: bool) -> None:
+        nonlocal model_busy
+        t0 = time.time()
+        try:
+            res = await asyncio.to_thread(_score_live_window, window)
+            ev = {
+                "index": idx, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
+                "p_ai": res["p_ai"], "models": res["models"],
+                "latency_ms": round((time.time() - t0) * 1000),
+                "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
+                "fast_active": bool(fast_active),
+                "source": "flagship",
+            }
+            window_events.append(ev)
+            await send_safe({"type": "mic_window", **ev})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("mic flagship window failed: %s", exc)
+            await send_safe({"type": "mic_error", "fatal": False, "message": f"旗舰模型复核暂时失败（快速码表继续运行）：{exc}"})
+        finally:
+            model_busy = False
+
+    async def cancel_model_tasks() -> None:
+        nonlocal model_busy
+        for task in list(model_tasks):
+            task.cancel()
+        if model_tasks:
+            await asyncio.gather(*list(model_tasks), return_exceptions=True)
+            model_tasks.clear()
+        model_busy = False
+
     try:
-        await ws.send_json({"type": "mic_ready", "sample_rate": SR, "window_seconds": WIN_SAMPLES / SR, "hop_seconds": 2.0})
+        await send_safe({
+            "type": "mic_ready", "sample_rate": SR,
+            "window_seconds": WIN_SAMPLES / SR, "hop_seconds": LIVE_MODEL_HOP_SECONDS,
+            "mode": "speedometer",
+            "fast_window_ms": int(LIVE_WINDOW_SAMPLES / LIVE_SR * 1000),
+            "fast_hop_ms": int(LIVE_HOP_SAMPLES / LIVE_SR * 1000),
+            "fast_first_ms": int(LIVE_FIRST_SCORE_SAMPLES / LIVE_SR * 1000),
+            "model_hop_seconds": LIVE_MODEL_HOP_SECONDS,
+        })
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
@@ -2520,7 +2586,6 @@ async def ws_mic(ws: WebSocket):
                 raw = msg["bytes"]
                 if len(raw) < 4:
                     continue
-                # 容错：只取 4 字节对齐部分
                 raw = raw[: len(raw) // 4 * 4]
                 x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
                 if not np.isfinite(x).all():
@@ -2529,33 +2594,65 @@ async def ws_mic(ws: WebSocket):
                 chunks.append(x.copy())
                 total_samples += len(x)
                 rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
-                samples_since_score += len(x)
-                if len(rolling) >= WIN_SAMPLES and (scored == 0 or samples_since_score >= int(2.0 * SR)):
-                    window = rolling[-WIN_SAMPLES:].copy()
-                    if scored == 0 and len(rolling) > WIN_SAMPLES:
+                samples_since_fast += len(x)
+                samples_since_model += len(x)
+
+                # ---- 1) 速度优先：0.5 s 起每 0.25 s 一次轻量声学可疑度 ----
+                if total_samples >= LIVE_FIRST_SCORE_SAMPLES and (fast_scored == 0 or samples_since_fast >= LIVE_HOP_SAMPLES):
+                    t_fast = time.perf_counter()
+                    fw = rolling[-min(len(rolling), LIVE_WINDOW_SAMPLES):].copy()
+                    fres = analyze_live_window(fw, LIVE_SR)
+                    fast_latency = (time.perf_counter() - t_fast) * 1000.0
+                    if fres["active"]:
+                        raw_idx = float(fres["index"])
+                        alpha = 0.68 if (fast_ema is None or raw_idx >= fast_ema) else 0.25
+                        fast_ema = raw_idx if fast_ema is None else fast_ema + alpha * (raw_idx - fast_ema)
+                        fast_pct = round(float(fast_ema), 1)
+                    else:
+                        fast_ema = 0.0
+                        fast_pct = 0.0
+                    lvl_key, lvl_label = live_level(float(fast_pct))
+                    await send_safe({
+                        "type": "mic_fast",
+                        "seq": fast_scored,
+                        "t": round(total_samples / SR, 2),
+                        "pct": fast_pct,
+                        "raw_pct": round(float(fres["index"]), 1),
+                        "active": bool(fres["active"]),
+                        "voiced": bool(fres.get("voiced", False)),
+                        "level": lvl_key,
+                        "label": lvl_label,
+                        "rms_db": fres.get("rms_db"),
+                        "components": fres.get("components", {}),
+                        "features": fres.get("features", {}),
+                        "latency_ms": round(fast_latency, 1),
+                        "source": "acoustic_fast",
+                    })
+                    fast_scored += 1
+                    samples_since_fast = 0
+
+                # ---- 2) 4 秒窗口就绪后：后台异步双旗舰复核，绝不阻塞接收/码表 ----
+                if len(rolling) >= WIN_SAMPLES and (model_scored == 0 or samples_since_model >= int(LIVE_MODEL_HOP_SECONDS * SR)) and not model_busy:
+                    if model_scored == 0 and len(rolling) > WIN_SAMPLES:
                         window = rolling[:WIN_SAMPLES].copy()
-                    t0 = time.time()
-                    try:
-                        res = await asyncio.to_thread(_score_live_window, window)
-                    except Exception as e:  # noqa: BLE001
-                        await ws.send_json({"type": "mic_error", "message": f"实时推理失败：{e}"})
-                        res = None
-                    if res is not None:
-                        start_t = (total_samples - len(window)) / SR if scored else 0.0
-                        end_t = start_t + WIN_SAMPLES / SR
-                        ev = {
-                            "index": scored, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
-                            "p_ai": res["p_ai"], "models": res["models"],
-                            "latency_ms": round((time.time() - t0) * 1000),
-                        }
-                        window_events.append(ev)
-                        scored += 1
-                        await ws.send_json({"type": "mic_window", **ev})
-                    samples_since_score = 0
+                        start_t = 0.0
+                    else:
+                        window = rolling[-WIN_SAMPLES:].copy()
+                        start_t = (total_samples - WIN_SAMPLES) / SR
+                    idx_now = model_scored
+                    model_scored += 1
+                    samples_since_model = 0
+                    model_busy = True
+                    task = asyncio.create_task(run_model_window(
+                        window, start_t, start_t + WIN_SAMPLES / SR, idx_now,
+                        fast_ema if fast_ema is not None else 0.0, bool(fast_ema is not None and fast_ema > 0.0),
+                    ))
+                    model_tasks.add(task)
+                    task.add_done_callback(model_tasks.discard)
                     rolling = rolling[-WIN_SAMPLES:].copy()
-                # 防止客户端发来超长会话；超过 15 分钟后自动停止
+
                 if total_samples > 15 * 60 * SR:
-                    await ws.send_json({"type": "mic_error", "message": "单次实时检测最长 15 分钟，请停止并开始新会话"})
+                    await send_safe({"type": "mic_error", "message": "单次实时检测最长 15 分钟，请停止并开始新会话"})
             elif msg.get("text"):
                 try:
                     cmd = json.loads(msg["text"])
@@ -2563,25 +2660,30 @@ async def ws_mic(ws: WebSocket):
                     cmd = {"type": msg["text"]}
                 typ = cmd.get("type")
                 if typ == "ping":
-                    await ws.send_json({"type": "pong"})
+                    await send_safe({"type": "pong"})
                 elif typ == "reset":
+                    await cancel_model_tasks()
                     rolling = np.zeros(0, dtype=np.float32)
                     chunks = []
                     total_samples = 0
-                    samples_since_score = 0
-                    scored = 0
+                    fast_scored = 0
+                    samples_since_fast = 0
+                    fast_ema = None
+                    model_scored = 0
+                    samples_since_model = 0
                     window_events = []
-                    await ws.send_json({"type": "mic_reset"})
+                    await send_safe({"type": "mic_reset"})
                 elif typ == "stop":
+                    await cancel_model_tasks()
                     if not chunks:
-                        await ws.send_json({"type": "mic_error", "message": "还没有收到麦克风音频"})
+                        await send_safe({"type": "mic_error", "message": "还没有收到麦克风音频"})
                         continue
                     full = np.concatenate(chunks)
                     chunks = [full]
                     if len(full) < int(4.05 * SR):
-                        await ws.send_json({"type": "mic_error", "message": "录音不足 4.1 秒，至少需要一个完整分析窗口"})
+                        await send_safe({"type": "mic_error", "message": "录音不足 4.1 秒，暂无法生成完整取证报告（快速可疑度已实时显示）；请继续录制至少 4.1 秒后再停止。"})
                         continue
-                    await ws.send_json({"type": "mic_finalizing", "message": "正在生成完整取证报告…", "duration": round(len(full) / SR, 2)})
+                    await send_safe({"type": "mic_finalizing", "message": "采集结束。正在对整段录音做滑窗复算与完整取证；本次本地录音仍可保存或剪辑另存为…", "duration": round(len(full) / SR, 2)})
                     job_id = uuid.uuid4().hex[:12]
                     workdir = JOBS_DIR / job_id
                     try:
@@ -2592,15 +2694,16 @@ async def ws_mic(ws: WebSocket):
                         _ensure_playback(workdir, workdir / "source.wav")
                         JOB_STATE[job_id] = {"id": job_id, "status": "done", "filename": "麦克风实时录音.wav", "file_size": len(full) * 4, "mode": "speech", "created_at": time.time(), "result": result}
                         JOB_EVENTS[job_id] = []
-                        await ws.send_json({"type": "mic_result", "job_id": job_id, "result": result, "window_events": window_events})
+                        await send_safe({"type": "mic_result", "job_id": job_id, "result": result, "window_events": window_events})
                     except Exception as e:  # noqa: BLE001
                         log.exception("mic finalize failed")
-                        await ws.send_json({"type": "mic_error", "message": f"生成报告失败：{e}"})
+                        await send_safe({"type": "mic_error", "message": f"生成报告失败：{e}"})
     except WebSocketDisconnect:
         pass
     except Exception as e:  # noqa: BLE001
         log.warning("ws_mic error: %s", e)
     finally:
+        await cancel_model_tasks()
         MIC_CONNS.discard(ws)
 
 
