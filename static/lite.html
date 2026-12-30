@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 极速轻量版</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/lite.css?v=1.42.0">
+<link rel="stylesheet" href="/static/lite.css?v=1.43.0">
 </head>
 <body class="lite-body">
 <div class="bg-layer bg-grid"></div>
@@ -20,6 +20,10 @@
     <span class="lite-tag">极速轻量版</span>
   </div>
   <div class="lite-top-right">
+    <label class="device-pick" for="deviceSelect" title="选择实时检测和文件报告使用 CPU 还是显卡计算；切换时会重新加载双旗舰模型">
+      <span class="device-pick-label">计算</span>
+      <select id="deviceSelect" aria-label="选择计算设备" disabled><option value="auto">检测中…</option></select>
+    </label>
     <button id="btnFloatWindow" class="btn btn-ghost btn-sm" type="button" title="打开独立置顶的实时检测悬浮窗（可更换麦克风或虚拟跳线，极速轻量版与完整版均可使用）">⧉ 悬浮窗模式</button>
     <span id="envPill" class="status-pill"><span class="dot"></span><span id="envText">正在检查运行环境…</span></span>
   </div>
@@ -28,11 +32,12 @@
 <main class="lite-main">
   <section class="lite-hero">
     <div>
-      <h1>只做两件事：<span>实时可疑度码表</span> + <span>音频检测报告</span></h1>
-      <p>声音一接入就立即计算；只算声音可疑度，速度优先。实时检测边算边录，自动把真假切片分进「真唱 / 假唱表单」并标注唱歌或说话，点击即可收听；检测全程在本机完成，不上传云端。</p>
+      <h1>只做两件事：<span>实时可疑度码表</span> + <span>音视频检测报告</span></h1>
+      <p>声音一接入就立即计算；只算声音可疑度，速度优先。实时检测边算边录，自动把真假切片分进「真唱 / 假唱表单」并标注唱歌或说话，点击即可收听。上传支持音频与视频文件，<b>视频只提取声音检测、不分析画面</b>；检测全程在本机完成，不上传云端。</p>
     </div>
     <div class="hero-chips">
-      <span class="chip">无需显卡也能实时初筛</span>
+      <span class="chip">CPU / 显卡可切换</span>
+      <span class="chip">上传视频只测声音</span>
       <span class="chip">麦克风 / 虚拟跳线</span>
       <span class="chip">双旗舰模型复核</span>
     </div>
@@ -43,13 +48,13 @@
       <span class="tab-ico">◉</span><span><b>实时声音码表</b><small>麦克风 / 虚拟跳线 / 立体声混音 · 自动录制真假切片</small></span>
     </button>
     <button id="tabFile" class="lite-tab" role="tab" aria-selected="false" data-tab="file">
-      <span class="tab-ico">▤</span><span><b>上传音频报告</b><small>mp3 / wav / flac / m4a 等 → 检测报告</small></span>
+      <span class="tab-ico">▤</span><span><b>上传音频 / 视频报告</b><small>mp3 / wav / flac / m4a / mp4 / mov / mkv 等 → 只检测声音</small></span>
     </button>
   </div>
 
   <div class="scope-note" role="note">
     <span class="scope-ico">!</span>
-    <span><b>轻量版不支持视频鉴定</b>，只做声音实时检测与音频文件报告；需要视频画面、人声分离、同曲鉴定等，请<a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">下载完整版</a>测试（<a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub 备用</a>）。</span>
+    <span><b>轻量版支持上传视频文件，但只提取声音检测、不分析画面</b>；也不做人声分离、同曲鉴定。需要视频画面、口型、人声分离、同曲鉴定等，请<a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">下载完整版</a>测试（<a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub 备用</a>）。</span>
   </div>
 
   <!-- ============================== 实时码表 ============================== -->
@@ -181,26 +186,26 @@
         <button id="btnStopClip" class="btn btn-ghost btn-sm">■ 停止播放</button>
       </div>
     </section>
-    <p class="fine-print">实时切片用于快速筛查与回听，正式取证请用「上传音频报告」或完整版。实时检测单次最长 15 分钟；静音或有效人声不足的窗口不会生成切片。</p>
+    <p class="fine-print">实时切片用于快速筛查与回听，正式取证请用「上传音频 / 视频报告」或完整版。实时检测单次最长 15 分钟；静音或有效人声不足的窗口不会生成切片。</p>
   </section>
 
   <!-- ============================== 上传报告 ============================== -->
   <section id="panelFile" class="lite-panel hidden" role="tabpanel" aria-labelledby="tabFile">
     <div class="card upload-card">
-      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入音频文件">
-        <input id="fileInput" type="file" hidden accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.wma,.amr">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入音频或视频文件">
+        <input id="fileInput" type="file" hidden accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.m4b,.aac,.ogg,.opus,.wma,.amr,.aiff,.aif,.mp4,.mov,.mkv,.webm,.avi,.flv,.wmv,.m4v,.ts,.3gp,.mpg,.mpeg">
         <div class="drop-ico">♪</div>
-        <div class="drop-title">点击选择，或把音频文件拖到这里</div>
-        <div class="drop-sub">支持 mp3 / wav / flac / m4a / aac / ogg 等 · 单文件 ≤ 200 MB · 最长分析前 10 分钟</div>
+        <div class="drop-title">点击选择，或把音频 / 视频文件拖到这里</div>
+        <div class="drop-sub">支持 mp3 / wav / flac / m4a / mp4 / mov / mkv 等 · 视频只检测声音、不分析画面 · 单文件 ≤ 2 GB · 最长分析前 10 分钟</div>
       </div>
       <div id="filePicked" class="file-picked hidden">
-        <div class="file-meta"><span class="file-ico">♪</span><div><b id="filePickedName"></b><small id="filePickedSize"></small></div><button id="btnClearFile" class="btn btn-ghost btn-sm">更换文件</button></div>
+        <div class="file-meta"><span class="file-ico" id="filePickedIco">♪</span><div><b id="filePickedName"></b><small id="filePickedSize"></small></div><button id="btnClearFile" class="btn btn-ghost btn-sm">更换文件</button></div>
         <button id="btnAnalyze" class="btn btn-primary btn-lg">开始鉴定并生成报告</button>
       </div>
       <div id="uploadProgress" class="upload-progress hidden">
         <div class="progress-head"><span id="progressStage">准备中…</span><b id="progressPct">0%</b></div>
         <div class="bar progress-bar"><i id="progressFill"></i></div>
-        <div id="progressMsg" class="progress-msg">正在上传音频…</div>
+        <div id="progressMsg" class="progress-msg">正在上传文件…</div>
       </div>
       <div id="uploadError" class="upload-error hidden"></div>
     </div>
@@ -211,9 +216,10 @@
 
 <footer class="lite-footer">
   <span>声鉴 VoiceTrace · 极速轻量版 <b id="footVersion">v—</b></span>
-  <span>轻量版不支持视频鉴定，只包含实时码表 / 真假切片表单与音频报告；视频画面、人声分离、同曲鉴定等请<a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">下载完整版</a>测试。</span>
+  <span>轻量版支持上传音频与视频（视频只提取声音检测、不分析画面），包含实时码表 / 真假切片表单与检测报告；视频画面、口型、人声分离、同曲鉴定等请<a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">下载完整版</a>测试。</span>
 </footer>
 
-<script src="/static/lite.js?v=1.42.0"></script>
+<div id="liteToast" class="lite-toast hidden" role="status" aria-live="polite"></div>
+<script src="/static/lite.js?v=1.43.0"></script>
 </body>
 </html>

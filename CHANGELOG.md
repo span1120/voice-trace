@@ -2,6 +2,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.43.0] — 2026-12-30
+
+### 新增
+
+- **极速轻量版视频上传（只检测声音）**：`static/lite.html/js/css` 上传页支持音频与视频文件（mp4 / mov / mkv / webm / avi / flv / wmv / m4v / ts / 3gp / mpg / mpeg），单文件上限提升到 2 GB；视频由 FFmpeg 只抽取音轨（`-vn`）检测、不分析画面，选中视频后显示「视频只提取声音检测」，报告标题改为「音视频检测报告」并标注「视频仅检测声音」，最长分析前 10 分钟；后端任务阶段提示与无法提取声音 / 静音视频的错误文案同步更新。
+- **极速轻量版 CPU / 显卡计算选择**：顶栏新增「计算」下拉（`自动（显卡优先）` / `CPU` / `显卡 · <型号>`），`core/models.py` 的 `ModelManager` 新增 CUDA 可用性与显存探测、`set_device()` 切换（清空模型缓存并释放显存）、`active_device_label()`，`status()` 增加显卡硬件字段。`lite_app.py` 新增 `GET /api/lite/device`、`POST /api/lite/device`（`auto` / `cpu` / `cuda`），切换在模型锁内重新加载并预热 AASIST4 + Spectra，CUDA 预热失败自动回退 CPU 并给出提示；选择持久化到 `data/lite_settings.json`，启动时自动应用；实时检测与文件报告共用同一选择。`/api/health` 与 `/api/lite/status` 增加 `device / device_pref / device_label / gpu_hardware / gpu_vram_mb / cuda_available / device_options` 等字段。
+- **安卓端 v1.43.0（离线 C 方案）**：新增 `android/` 原生 Kotlin 工程（包名 `com.voicetrace.android`，minSdk 26 / target 35，arm64-v8a / x86_64），APK 内置 SOFIA INT8，端侧支持 AASIST4 + Spectra-AASIST3 INT8 双旗舰导入；实时检测支持「手机麦克风 / 获取本设备发出到扬声器的声音（AudioPlaybackCapture）」二选一，含故障音波、指针码表、≥60% 报警与 ≥80% 高危红态；支持透明空背景原生悬浮码表、最近 3 分钟滚动缓存、录制起止、录音档案与导出、端侧音视频文件鉴定、同曲复现一致度（DSP 轻量流程）、模型导入页与 WebView 本地服务。详见 [`android/README.md`](android/README.md)。
+- **设计提案归档**：`design/表盘设计提案/` 收录实时码表、悬浮窗形态与配色探索稿，供界面演进参考。
+
+### 修复
+
+- **启动器健康检查误报**：`scripts/client_launcher.cs`、`scripts/portable_launcher.cs` 新增 `IsHealthOk` / `IsHealthAlive`，同时兼容 `"ok":true` 与 `"status":"ok"`，修复极速版引擎已就绪但启动器一直显示「等待超过 240 秒引擎仍未就绪」的问题；`lite_app.py` 的 `/api/health` 补上 `"ok": True`，`tests/test_lite_app.py` 增加健康契约断言（12 项通过）。
+- **设备切换后顶栏版本号**：切换计算设备后重新拉取 `/api/lite/status`，修复顶栏出现 `vundefined` 的问题。
+
+### 测试
+
+- 测试 MP4（10 秒、640×360 色块 + AAC 音轨）经 `POST /api/lite/analyze` 实测：显卡模式 2.39 秒出报告（`engine.device=cuda`、7 窗），CPU 模式 10.04 秒出报告（`engine.device=cpu`），两者 AI 倾向一致（21.3%）。
+- `POST /api/lite/device` 实测切 CPU → 切 `auto`（显卡）正常并写入 `lite_settings.json`，非法设备值返回 400；重启极速版服务后按保存的 `auto` 自动用 CUDA 加载双旗舰。
+- 无头 Chrome 实测顶栏设备下拉（自动 / CPU / 显卡·RTX 5060 Ti）、切换 toast、HTML 报告渲染，以及选择视频文件（显示「▶ 视频只提取声音检测」）→ 开始鉴定 → 出报告的完整页面流程。
+- 安卓端：Gradle `assembleDebug` 构建成功并产出 APK；前端经 390×844 CDP 模拟完成待机 / 运行 / 输入源 / 播放内录 / 档案 / 警报 / 录制 / 文件鉴定 / 同曲 / 模型页截图回归；暂无真机 / 模拟器实测。
+
+---
+
 ## [1.42.0] — 2026-12-30
 
 ### 新增

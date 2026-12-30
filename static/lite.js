@@ -1,4 +1,4 @@
-/* 声鉴 VoiceTrace · 极速轻量版前端：实时码表 + 上传音频报告 */
+/* 声鉴 VoiceTrace · 极速轻量版前端：实时码表 + 上传音频/视频报告 */
 (function () {
   'use strict';
 
@@ -37,7 +37,11 @@
     report: null,
     pollTimer: 0,
     selectedFile: null,
+    selectedFileKind: 'audio',
     uploadId: 0,
+    devicePref: 'auto',
+    deviceBusy: false,
+    deviceOptions: [],
   };
   const MAX_TREND = 260;
 
@@ -908,15 +912,18 @@
   }
 
   // ------------------------------------------------------------------ //
-  // 上传音频文件 + 轮询 + 报告
+  // 上传音频 / 视频文件（视频只提取声音）+ 轮询 + 报告
   // ------------------------------------------------------------------ //
-  const AUDIO_EXT = ['mp3', 'wav', 'flac', 'm4a', 'm4b', 'aac', 'ogg', 'opus', 'wma', 'amr', 'aiff', 'aif', 'mp4', 'mov', 'mkv', 'webm'];
+  const AUDIO_EXT = ['mp3', 'wav', 'flac', 'm4a', 'm4b', 'aac', 'ogg', 'opus', 'wma', 'amr', 'aiff', 'aif'];
+  const VIDEO_EXT = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'flv', 'wmv', 'm4v', 'ts', '3gp', 'mpg', 'mpeg'];
+  const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 
   function fmtSize(bytes) {
     if (!bytes && bytes !== 0) return '';
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / 1048576).toFixed(2) + ' MB';
+    if (bytes < 1073741824) return (bytes / 1048576).toFixed(2) + ' MB';
+    return (bytes / 1073741824).toFixed(2) + ' GB';
   }
   function fmtPct(v) { return v == null || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(1) + '%'; }
 
@@ -932,17 +939,22 @@
     if (!file) return;
     setUploadError('');
     const ext = (file.name.split('.').pop() || '').toLowerCase();
-    if (!AUDIO_EXT.includes(ext) && !(file.type || '').startsWith('audio/')) {
-      setUploadError('仅支持常见音频文件（mp3 / wav / flac / m4a / aac / ogg 等）。');
+    const mime = String(file.type || '').toLowerCase();
+    const isAudio = AUDIO_EXT.includes(ext) || (mime.startsWith('audio/') && !VIDEO_EXT.includes(ext));
+    const isVideo = VIDEO_EXT.includes(ext) || mime.startsWith('video/');
+    if (!isAudio && !isVideo) {
+      setUploadError('仅支持常见音频或视频文件（mp3 / wav / flac / m4a / mp4 / mov / mkv 等）。');
       return;
     }
-    if (file.size > 200 * 1024 * 1024) {
-      setUploadError('文件超过 200 MB 上限，请压缩或截取后再上传。');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setUploadError('文件超过 2 GB 上限，请压缩或截取后再上传。');
       return;
     }
     state.selectedFile = file;
+    state.selectedFileKind = isVideo ? 'video' : 'audio';
     if ($('filePickedName')) $('filePickedName').textContent = file.name;
-    if ($('filePickedSize')) $('filePickedSize').textContent = `${fmtSize(file.size)} · 等待开始鉴定`;
+    if ($('filePickedIco')) $('filePickedIco').textContent = isVideo ? '▶' : '♪';
+    if ($('filePickedSize')) $('filePickedSize').textContent = isVideo ? `${fmtSize(file.size)} · 视频只提取声音检测 · 等待开始鉴定` : `${fmtSize(file.size)} · 等待开始鉴定`;
     if ($('dropzone')) $('dropzone').classList.add('hidden');
     if ($('filePicked')) $('filePicked').classList.remove('hidden');
     if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
@@ -970,7 +982,7 @@
   }
 
   function stageLabel(stage) {
-    return ({ queued: '排队中', running: '分析中', decoding: '解码音频', models: '双旗舰模型推理', done: '报告已生成', error: '分析失败' })[stage] || '分析中';
+    return ({ queued: '排队中', running: '分析中', decoding: '解码 / 提取声音', models: '双旗舰模型推理', done: '报告已生成', error: '分析失败' })[stage] || '分析中';
   }
 
   function uploadAndAnalyze() {
@@ -982,14 +994,14 @@
     if ($('uploadProgress')) $('uploadProgress').classList.remove('hidden');
     const btn = $('btnAnalyze');
     if (btn) btn.disabled = true;
-    setProgress(1, '正在上传音频…', '正在把音频上传到本机检测引擎（不会上传到云端）…');
+    setProgress(1, '正在上传文件…', '正在把文件上传到本机检测引擎（不会上传到云端）…');
     const myUpload = ++state.uploadId;
     const fd = new FormData();
     fd.append('file', file, file.name);
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/lite/analyze', true);
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) setProgress(1 + (ev.loaded / ev.total) * 12, '正在上传音频…', `已上传 ${fmtSize(ev.loaded)} / ${fmtSize(ev.total)}`);
+      if (ev.lengthComputable) setProgress(1 + (ev.loaded / ev.total) * 12, '正在上传文件…', `已上传 ${fmtSize(ev.loaded)} / ${fmtSize(ev.total)}`);
     };
     xhr.onerror = () => {
       if (state.uploadId !== myUpload) return;
@@ -1103,8 +1115,8 @@
       <section class="card report-card" id="reportCard">
         <div class="rep-top">
           <div>
-            <h2>音频检测报告</h2>
-            <div class="rep-file">${esc(r.filename)} ｜ ${Number(r.duration_s || 0).toFixed(2)} 秒 ｜ 生成于 ${esc(r.created_at || '')} ｜ v${esc(engine.version || '')} · ${esc(engine.gpu || '')}</div>
+            <h2>音视频检测报告</h2>
+            <div class="rep-file">${esc(r.filename)} ｜ ${Number(r.duration_s || 0).toFixed(2)} 秒 ｜ 生成于 ${esc(r.created_at || '')} ｜ v${esc(engine.version || '')} · ${esc(engine.device === 'cuda' ? ('显卡 · ' + (engine.gpu || '')) : (engine.gpu || 'CPU'))}${state.selectedFileKind === 'video' ? ' ｜ 视频仅检测声音' : ''}</div>
           </div>
           <div class="rep-actions">
             <a class="btn btn-soft btn-sm" href="/api/lite/jobs/${encodeURIComponent(r.job_id)}/report.html" download="声鉴极速版报告-${esc(safeName)}.html">下载 HTML 报告</a>
@@ -1148,7 +1160,7 @@
         </div>
         <div class="rep-disclaimer">
           ${esc(r.disclaimer || '')}<br>
-          方法：双旗舰模型 AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28），逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）；音频最长分析前 10 分钟、最多 ${Number(engine.max_windows || 16)} 个窗口，超长时均匀抽样。轻量版不含人声分离、修音、画面或同曲鉴定，不能替代完整版取证。
+          方法：双旗舰模型 AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28），逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）；音频最长分析前 10 分钟、最多 ${Number(engine.max_windows || 16)} 个窗口，超长时均匀抽样；上传的视频只提取声音检测，不分析画面。轻量版不含人声分离、修音、画面或同曲鉴定，不能替代完整版取证。
         </div>
         <div class="rep-foot">
           <span>耗时 ${Number(r.elapsed_s || 0).toFixed(1)} 秒 · 本机完成</span>
@@ -1277,6 +1289,7 @@
     });
     if ($('refreshMic')) $('refreshMic').addEventListener('click', loadInputs);
     if ($('micSelect')) $('micSelect').addEventListener('change', (e) => { state.deviceId = e.target.value; });
+    if ($('deviceSelect')) $('deviceSelect').addEventListener('change', onDeviceChange);
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => { if (!state.running) loadInputs(); });
     }
@@ -1319,26 +1332,102 @@
   }, 80);
 }
 
-async function loadStatus() {
+  let toastTimer = 0;
+  function showToast(msg, ms, kind) {
+    const el = $('liteToast');
+    if (!el) return;
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = 0; }
+    el.textContent = msg;
+    el.className = 'lite-toast' + (kind ? ' ' + kind : '');
+    el.classList.remove('hidden');
+    if (ms !== 0) {
+      toastTimer = setTimeout(() => { el.classList.add('hidden'); toastTimer = 0; }, Math.max(1200, Number(ms) || 2800));
+    }
+  }
+
+  function setDeviceBusy(busy) {
+    const sel = $('deviceSelect');
+    if (sel) sel.disabled = !!busy;
+    const wrap = sel && sel.closest ? sel.closest('.device-pick') : null;
+    if (wrap) wrap.classList.toggle('busy', !!busy);
+  }
+
+  function renderDeviceSelect(s) {
+    const sel = $('deviceSelect');
+    if (!sel) return;
+    const opts = Array.isArray(s.device_options) ? s.device_options : [];
+    if (opts.length) {
+      sel.innerHTML = opts.map((o) => `<option value="${esc(o.key)}"${o.available === false ? ' disabled' : ''}>${esc(o.label || o.key)}</option>`).join('');
+      state.deviceOptions = opts;
+    }
+    const pref = String(s.device_pref || state.devicePref || 'auto');
+    sel.value = pref;
+    if (sel.value !== pref) sel.value = 'auto';
+    state.devicePref = sel.value;
+    sel.disabled = !!state.deviceBusy;
+  }
+
+  function renderEnvStatus(s) {
+    const ready = s.models_ready || {};
+    const missing = Object.keys(ready).filter((k) => !ready[k]);
+    if ($('footVersion') && s.version) $('footVersion').textContent = 'v' + s.version;
+    const pill = $('envPill'), txt = $('envText');
+    if (missing.length) {
+      if (pill) pill.className = 'status-pill warn';
+      if (txt) txt.textContent = `缺少模型文件：${missing.join('、')} · v${s.version}`;
+      return;
+    }
+    if (pill) pill.className = 'status-pill ok';
+    const deviceLabel = s.device === 'cuda' ? ('显卡 · ' + (s.gpu_hardware || s.gpu || 'CUDA')) : 'CPU';
+    if (txt) txt.textContent = `${deviceLabel} · v${s.version}`;
+  }
+
+  async function onDeviceChange() {
+    if (state.deviceBusy) return;
+    const sel = $('deviceSelect');
+    if (!sel) return;
+    const prev = state.devicePref || 'auto';
+    const next = sel.value;
+    if (next === prev) return;
+    state.deviceBusy = true;
+    setDeviceBusy(true);
+    const nextName = next === 'cpu' ? 'CPU' : (next === 'cuda' ? '显卡' : '自动');
+    showToast(`正在切换到 ${nextName} 并重新加载双旗舰模型，请稍候…（实时检测与文件上传会稍作等待）`, 0);
+    try {
+      const resp = await fetch('/api/lite/device', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: next }),
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok) throw new Error((data && data.detail) ? String(data.detail) : ('HTTP ' + resp.status));
+      renderDeviceSelect(data);
+      await loadStatus();
+      if (data.warning) showToast(data.warning, 6500, 'warn');
+      else showToast(data.device === 'cuda' ? `已切换到显卡计算：${data.gpu_hardware || data.gpu || 'CUDA'}` : '已切换到 CPU 计算', 3000);
+    } catch (err) {
+      if (sel) sel.value = prev;
+      state.devicePref = prev;
+      showToast('计算设备切换失败：' + (err && err.message ? err.message : String(err)), 6000, 'err');
+    } finally {
+      state.deviceBusy = false;
+      setDeviceBusy(false);
+    }
+  }
+
+  async function loadStatus() {
     try {
       const resp = await fetch('/api/lite/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const s = await resp.json();
-      const ready = s.models_ready || {};
-      const missing = Object.keys(ready).filter((k) => !ready[k]);
-      if ($('footVersion')) $('footVersion').textContent = 'v' + (s.version || '—');
-      const pill = $('envPill'), txt = $('envText');
-      if (missing.length) {
-        if (pill) pill.className = 'status-pill warn';
-        if (txt) txt.textContent = `缺少模型文件：${missing.join('、')} · v${s.version}`;
-      } else {
-        if (pill) pill.className = 'status-pill ok';
-        if (txt) txt.textContent = `${s.gpu || s.device || 'CPU'} · v${s.version}`;
-      }
+      renderDeviceSelect(s);
+      renderEnvStatus(s);
     } catch (e) {
       const pill = $('envPill'), txt = $('envText');
       if (pill) pill.className = 'status-pill warn';
       if (txt) txt.textContent = '本地检测服务未连接';
+      setDeviceBusy(false);
       setLiveStatus('无法连接本机检测服务，请确认声鉴仍在运行后刷新页面。', 'error');
     }
   }

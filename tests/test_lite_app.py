@@ -79,6 +79,9 @@ class LiteHelpersTests(unittest.TestCase):
 
     def test_health_payload_matches_launcher_contract(self):
         payload = lite_app._health_payload()
+        # 启动器同时识别 "ok":true（完整版）与 "status":"ok"（极速版）；极速版两个字段都给出，避免被误判为未就绪
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["status"], "ok")
         self.assertTrue(payload["ready"])
         self.assertEqual(payload["edition"], "lite")
         self.assertTrue(payload["gpu"])

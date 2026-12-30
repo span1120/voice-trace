@@ -28,3 +28,10 @@ Thumbs.db
 
 # 本地打包的发布附件（可用 git archive 重建）
 dist/
+
+# Android 本机构建产物与配置（源码在 android/；模型权重按 android/README.md 导出，不入库）
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/app/src/main/assets/models/*.onnx

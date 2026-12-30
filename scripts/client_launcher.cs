@@ -376,7 +376,7 @@ namespace VoiceTraceClient
         private void InitWorker()
         {
             string health = GetHealth(1000);
-            if (health != null && health.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (IsHealthOk(health))
             {
                 Ui(delegate { OnReady(health, false, true); });
                 return;
@@ -440,8 +440,7 @@ namespace VoiceTraceClient
                 }
 
                 health = GetHealth(1000);
-                if (health != null && health.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    health.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (IsHealthOk(health))
                 {
                     Ui(delegate { OnReady(health, true, false); });
                     return;
@@ -552,6 +551,24 @@ namespace VoiceTraceClient
             {
                 return null;
             }
+        }
+
+        // 极速轻量版 /api/health 返回 {"status":"ok","ready":true,...}（没有 "ok":true）；
+        // 完整版返回 {"ok":true,"ready":true,...}。两种形态都要识别，否则轻量版会被误判为引擎未就绪。
+        private static bool IsHealthOk(string health)
+        {
+            if (string.IsNullOrEmpty(health)) return false;
+            bool ready = health.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool ok = health.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                || health.IndexOf("\"status\":\"ok\"", StringComparison.OrdinalIgnoreCase) >= 0;
+            return ready && ok;
+        }
+
+        private static bool IsHealthAlive(string health)
+        {
+            if (string.IsNullOrEmpty(health)) return false;
+            return health.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0
+                || health.IndexOf("\"status\":\"ok\"", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool IsPortListening(int port)
@@ -755,7 +772,7 @@ namespace VoiceTraceClient
             if (!alive)
             {
                 string h = GetHealth(450);
-                alive = h != null && h.IndexOf("\"ok\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                alive = IsHealthAlive(h);
             }
             if (alive)
             {

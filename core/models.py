@@ -101,12 +101,58 @@ def _load_module(name: str, path: Path):
 
 class ModelManager:
     def __init__(self) -> None:
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+        try:
+            cuda_ok = bool(torch.cuda.is_available())
+        except Exception:  # noqa: BLE001 - 无驱动 / CPU 版 PyTorch 都不应阻塞启动
+            cuda_ok = False
+        self.cuda_available = cuda_ok
+        self.gpu_name = "CPU"
+        self.gpu_vram_mb = 0
+        if cuda_ok:
+            try:
+                self.gpu_name = torch.cuda.get_device_name(0)
+                self.gpu_vram_mb = round(torch.cuda.get_device_properties(0).total_memory / 1048576, 0)
+            except Exception:  # noqa: BLE001
+                self.cuda_available = False
+                self.gpu_name = "CPU"
+                self.gpu_vram_mb = 0
+        self.device = torch.device("cuda" if self.cuda_available else "cpu")
         self._cache: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
         self.load_seconds: dict[str, float] = {}
         self._loading: set[str] = set()
+
+    # ------------------------------------------------------------------ #
+    # 设备切换（CPU / CUDA）——切换后清空模型缓存，下次推理按新设备重新加载
+    # ------------------------------------------------------------------ #
+    def active_device_label(self) -> str:
+        return self.gpu_name if self.device.type == "cuda" else "CPU"
+
+    def set_device(self, target: str) -> dict[str, Any]:
+        """切换推理设备：target 为 'cpu' 或 'cuda'；清空已加载模型缓存并尽量释放显存。"""
+        key = str(target or "").strip().lower()
+        if key in ("cuda", "gpu", "显卡"):
+            if not self.cuda_available:
+                raise RuntimeError("当前安装的 PyTorch 不支持 CUDA（CPU 版），无法使用显卡计算")
+            new_dev = torch.device("cuda")
+        elif key == "cpu":
+            new_dev = torch.device("cpu")
+        else:
+            raise ValueError(f"不支持的设备：{target}")
+        if new_dev == self.device:
+            return self.status()
+        self._cache.clear()
+        self.errors.clear()
+        self.load_seconds.clear()
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        self.device = new_dev
+        log.info("ModelManager device switched to %s", self.device)
+        return self.status()
 
     # ------------------------------------------------------------------ #
     # 基础加载
@@ -147,7 +193,10 @@ class ModelManager:
         }
         return {
             "device": str(self.device),
-            "gpu": self.gpu_name,
+            "gpu": self.active_device_label(),
+            "gpu_hardware": self.gpu_name,
+            "gpu_vram_mb": self.gpu_vram_mb,
+            "cuda_available": self.cuda_available,
             "loaded": sorted(self._cache.keys()),
             "files_ready": checks,
             "errors": self.errors,

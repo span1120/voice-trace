@@ -4,9 +4,11 @@
 1. 实时声音可疑度码表：麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟跳线输入；
    约 0.5 秒起每 0.25 秒给出轻量声学可疑度（CPU 毫秒级），4 秒后双旗舰模型
    （AASIST4 + Spectra-AASIST3）在后台异步复核并接管主表盘。
-2. 上传音频文件：同样用双旗舰模型逐窗打分 + 轻量声学初筛，输出一份可打印 / 可下载 HTML 的报告。
+2. 上传音频 / 视频文件：视频只提取声音、不分析画面；同样用双旗舰模型逐窗打分 + 轻量声学初筛，输出一份可打印 / 可下载 HTML 的报告。
 
-不引入视频、修音、同曲鉴定、Demucs、MediaPipe 等重模块；只依赖 core.live_suspicion 与
+实时检测与文件报告都可在界面顶部选择使用 CPU 或显卡计算（CUDA 可用时），选择会保存并在下次启动沿用。
+
+不引入视频画面、修音、同曲鉴定、Demucs、MediaPipe 等重模块；只依赖 core.live_suspicion 与
 core.models 中 AASIST4 / Spectra 两个模型。可直接由 `uvicorn lite_app:app` 启动。
 """
 from __future__ import annotations
@@ -73,7 +75,8 @@ LITE_JOBS_DIR.mkdir(parents=True, exist_ok=True)
 LITE_LIVE_DIR = DATA_DIR / "lite_live"
 LITE_LIVE_DIR.mkdir(parents=True, exist_ok=True)
 
-LITE_MAX_UPLOAD_BYTES = 200 * 1024 * 1024       # 200 MB 上限，足够常见音频文件
+LITE_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024         # 2 GB 上限：本地读取，常见录像/演唱会视频可直接上传
+LITE_SETTINGS_PATH = DATA_DIR / "lite_settings.json"   # 计算设备偏好（auto / cpu / cuda）
 LITE_MAX_ANALYSIS_SECONDS = 600                  # 轻量版最多分析前 10 分钟
 LITE_MAX_WINDOWS = 16                            # 文件报告最多取 16 个 4 秒窗口（CPU 友好）
 LITE_CURVE_POINTS = 96                           # 快速初筛曲线最多 96 个点
@@ -100,6 +103,144 @@ if STATIC_DIR.exists():
 
 manager = ModelManager()
 MODEL_LOCK = threading.Lock()  # 文件任务与实时复核共享同一组模型，串行推理避免显存/内存峰值叠加
+
+
+def _read_saved_device_pref() -> str:
+    try:
+        data = json.loads(LITE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        pref = str(data.get("device", "auto")).strip().lower()
+        if pref in ("auto", "cpu", "cuda"):
+            return pref
+    except Exception:  # noqa: BLE001
+        pass
+    return "auto"
+
+
+def _save_device_pref(pref: str) -> None:
+    try:
+        LITE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LITE_SETTINGS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"device": pref}, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(LITE_SETTINGS_PATH)
+    except Exception:  # noqa: BLE001
+        log.warning("保存计算设备偏好失败", exc_info=True)
+
+
+_device_pref = _read_saved_device_pref()
+
+
+def _resolve_device_pref(pref: str) -> str:
+    if pref == "cpu":
+        return "cpu"
+    if pref == "cuda":
+        return "cuda"
+    return "cuda" if getattr(manager, "cuda_available", False) else "cpu"
+
+
+def _active_device() -> str:
+    return "cuda" if str(manager.device) == "cuda" else "cpu"
+
+
+def _active_device_label() -> str:
+    if _active_device() == "cuda":
+        return f"显卡 · {manager.gpu_name}"
+    return "CPU"
+
+
+def _short_gpu_name() -> str:
+    name = str(getattr(manager, "gpu_name", "CPU") or "CPU")
+    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name
+
+
+def _device_options() -> list[dict[str, Any]]:
+    cuda_ok = bool(getattr(manager, "cuda_available", False))
+    return [
+        {"key": "auto", "label": "自动（显卡优先）" if cuda_ok else "自动（CPU）", "available": True},
+        {"key": "cpu", "label": "CPU", "available": True},
+        {"key": "cuda", "label": (f"显卡 · {_short_gpu_name()}" if cuda_ok else "显卡（不可用）"), "available": cuda_ok},
+    ]
+
+
+def _device_payload() -> dict[str, Any]:
+    cuda_ok = bool(getattr(manager, "cuda_available", False))
+    return {
+        "device_pref": _device_pref,
+        "device": _active_device(),
+        "device_label": _active_device_label(),
+        "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
+        "gpu_hardware": manager.gpu_name,
+        "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
+        "cuda_available": cuda_ok,
+        "device_options": _device_options(),
+        "torch_device": str(manager.device),
+    }
+
+
+def _apply_initial_device_pref() -> None:
+    """启动时按已保存偏好（或自动优先显卡）确定推理设备。"""
+    global _device_pref
+    if _device_pref == "cuda" and not getattr(manager, "cuda_available", False):
+        # 保存的是显卡偏好但当前环境换了 CPU 版依赖：回退 CPU，不阻塞启动
+        _device_pref = "cpu"
+    target = _resolve_device_pref(_device_pref)
+    try:
+        if str(manager.device) != target:
+            manager.set_device(target)
+    except Exception:  # noqa: BLE001
+        log.exception("初始化计算设备失败，回退 CPU")
+        manager.set_device("cpu")
+        _device_pref = "cpu"
+
+
+def _switch_device_pref(pref: str) -> dict[str, Any]:
+    """切换推理设备并预加载双旗舰模型；显卡加载失败时自动回退 CPU。"""
+    global _device_pref
+    pref = str(pref or "").strip().lower()
+    if pref not in ("auto", "cpu", "cuda"):
+        raise ValueError("未知的计算设备选项，可选：auto / cpu / cuda")
+    if pref == "cuda" and not getattr(manager, "cuda_available", False):
+        raise ValueError("当前安装的 PyTorch 为 CPU 版，没有可用的 CUDA 显卡支持；请选择 CPU，或安装显卡加速版运行环境。")
+    target = _resolve_device_pref(pref)
+    with MODEL_LOCK:
+        manager.set_device(target)
+        load_errors: dict[str, str] = {}
+        for key in ("aasist4", "spectra"):
+            try:
+                ok = manager.available(key)
+            except Exception:  # noqa: BLE001
+                ok = False
+            if not ok:
+                load_errors[key] = manager.errors.get(key, "模型加载失败")
+        if target == "cuda" and load_errors:
+            # 显存不足 / 驱动异常等情况：自动回退 CPU，保证界面和检测仍可用
+            detail = "；".join(f"{k}: {v}" for k, v in load_errors.items())
+            try:
+                manager.set_device("cpu")
+                for key in ("aasist4", "spectra"):
+                    try:
+                        manager.available(key)
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001
+                log.exception("回退 CPU 失败")
+            _device_pref = "cpu"
+            _save_device_pref("cpu")
+            _tune_cpu_runtime()
+            return {
+                "ok": False,
+                "warning": "显卡加载模型失败，已自动回退 CPU（" + detail + "）",
+                **_device_payload(),
+            }
+        _device_pref = pref
+        _save_device_pref(pref)
+        _tune_cpu_runtime()
+        return {"ok": True, "warning": "", **_device_payload()}
+
+
+_apply_initial_device_pref()
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
@@ -271,12 +412,18 @@ def _live_record_group(p_ai: float) -> str:
 # --------------------------------------------------------------------------- #
 def _health_payload() -> dict[str, Any]:
     return {
+        "ok": True,
         "status": "ok",
         "ready": True,
         "edition": "lite",
         "version": APP_VERSION,
-        "device": str(manager.device),
-        "gpu": manager.gpu_name,
+        "device": _active_device(),
+        "device_pref": _device_pref,
+        "device_label": _active_device_label(),
+        "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
+        "gpu_hardware": manager.gpu_name,
+        "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
+        "cuda_available": bool(getattr(manager, "cuda_available", False)),
         "models_ready": _model_files_ready(),
     }
 
@@ -374,6 +521,7 @@ def _on_startup() -> None:
 def api_lite_status() -> dict[str, Any]:
     return {
         **_health_payload(),
+        **_device_payload(),
         "loaded": sorted(manager._cache.keys()),  # noqa: SLF001 - 只读展示
         "limits": {
             "max_upload_mb": LITE_MAX_UPLOAD_BYTES // (1024 * 1024),
@@ -384,6 +532,26 @@ def api_lite_status() -> dict[str, Any]:
             "live_model_hop_seconds": LITE_MODEL_HOP_SECONDS,
         },
     }
+
+
+@app.get("/api/lite/device")
+def api_lite_device() -> dict[str, Any]:
+    return {"ok": True, **_device_payload()}
+
+
+@app.post("/api/lite/device")
+async def api_lite_set_device(payload: dict[str, Any]) -> JSONResponse:
+    pref = str((payload or {}).get("device", "") or "").strip().lower()
+    if pref not in ("auto", "cpu", "cuda"):
+        return JSONResponse({"detail": "未知的计算设备选项，可选：auto / cpu / cuda"}, status_code=400)
+    try:
+        res = await asyncio.to_thread(_switch_device_pref, pref)
+        return JSONResponse(res)
+    except ValueError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("切换计算设备失败")
+        return JSONResponse({"detail": f"切换计算设备失败：{exc}", **_device_payload()}, status_code=500)
 
 
 @app.get("/api/lite/live/{session_id}/clips/{filename}", response_model=None)
@@ -432,7 +600,7 @@ def _decode_audio_to_16k(path: Path) -> tuple[np.ndarray, bool]:
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
     if proc.returncode != 0 or not proc.stdout:
         msg = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        raise RuntimeError("无法解码音频（请确认是带声音的音频文件）：" + (msg[-1] if msg else "FFmpeg 无输出"))
+        raise RuntimeError("无法从文件中提取声音（请确认文件包含有效音轨；视频只检测声音，静音视频或加密文件无法分析）：" + (msg[-1] if msg else "FFmpeg 无输出"))
     raw = proc.stdout[: len(proc.stdout) // 4 * 4]
     x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
@@ -567,8 +735,10 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
         "engine": {
             "version": APP_VERSION,
             "edition": "lite",
-            "device": str(manager.device),
-            "gpu": manager.gpu_name,
+            "device": _active_device(),
+            "device_label": _active_device_label(),
+            "device_pref": _device_pref,
+            "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
             "fused_weights": {"aasist4": 0.72, "spectra": 0.28},
             "window_seconds": round(WIN_SAMPLES / SR, 4),
             "hop_seconds": 1.0,
@@ -612,11 +782,12 @@ def _update_job(job_id: str, **kw: Any) -> None:
 def _run_job(job_id: str, src_path: Path, filename: str) -> None:
     t0 = time.time()
     try:
-        _update_job(job_id, status="running", stage="decoding", progress=8, message="正在解码音频（FFmpeg → 16 kHz 单声道）…")
+        _update_job(job_id, status="running", stage="decoding", progress=8, message="正在解码（视频只提取声音，不分析画面）…")
         audio, truncated = _decode_audio_to_16k(src_path)
         if len(audio) < int(0.20 * SR):
-            raise RuntimeError("有效音频不足 0.2 秒，请上传更完整的音频文件")
-        _update_job(job_id, stage="models", progress=18, message="正在加载双旗舰模型（首次加载约需数秒到数十秒）…")
+            raise RuntimeError("有效音频不足 0.2 秒，请上传更完整的音频/视频文件")
+        device_note = "显卡" if _active_device() == "cuda" else "CPU"
+        _update_job(job_id, stage="models", progress=18, message=f"正在用双旗舰模型推理（{device_note}；首次加载约需数秒到数十秒）…")
         # 提前把进度推到模型阶段；实际推理在同步函数中完成，结束后更新 90%
         result = _analysis_result(job_id, filename, audio, truncated, 0.0)
         result["elapsed_s"] = round(time.time() - t0, 2)
@@ -753,7 +924,7 @@ tr.hot td{{background:#fff1f2}}ul{{margin:8px 0;padding-left:22px;color:#334155}
 <h2>逐窗结果（{len(win_rows)} 个 4.04 s 窗口）</h2>
 <table><thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead><tbody>{win_html}</tbody></table>
 <h2>提示</h2><ul>{flags_html}</ul>
-<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
+<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；上传的视频只提取声音检测，不分析画面；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
 </div></body></html>"""
 
 

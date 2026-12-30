@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>声鉴 VoiceTrace · 同曲鉴定</title>
+<link rel="icon" href="/static/assets/favicon-32.png">
+<link rel="stylesheet" href="/static/android.css?v=1.43.0">
+</head>
+<body class="page-body">
+<div class="page-wrap">
+  <header class="page-head">
+    <button class="back" id="btnBack" type="button" aria-label="返回实时检测">‹</button>
+    <div class="titles"><h1>同曲鉴定 · 双版本复现一致度</h1><small>SAME-SONG REPRODUCTION · ON-DEVICE SIDE EVIDENCE</small></div>
+    <span class="badge-offline">端侧离线</span>
+  </header>
+
+  <section class="panel">
+    <h2>选择同一首歌的两个版本</h2>
+    <div class="same-pair">
+      <label class="file-drop" for="fileA">
+        <input id="fileA" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus">
+        <span class="ico">A</span>
+        <span class="meta"><span class="nm" id="nameA">版本 A（原唱/早期）</span><span class="sub" id="subA">点击选择音频文件</span></span>
+      </label>
+      <label class="file-drop" for="fileB">
+        <input id="fileB" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus">
+        <span class="ico">B</span>
+        <span class="meta"><span class="nm" id="nameB">版本 B（直播/近期）</span><span class="sub" id="subB">点击选择音频文件</span></span>
+      </label>
+    </div>
+    <div class="btn-row"><button class="btn primary" id="btnSame" type="button">开始同曲鉴定</button></div>
+    <div class="progress" id="prog"><div class="bar"><i id="progBar"></i></div><div class="st"><span id="progStage">准备中…</span><span id="progPct">0%</span></div></div>
+    <p class="hint" style="margin-top:10px">两段音频各自最多取前 2 分钟：DSP 声乐频段分离 → 色度/音高序列 → DTW 旋律对齐 → 输出 0–100 复现一致度与 5 秒窗口。<b>仅作旁证，不单独定性。</b></p>
+  </section>
+
+  <div id="report" style="display:none"></div>
+
+  <section class="panel">
+    <h2>如何理解同曲一致度</h2>
+    <p>· 复现一致度越高，说明两版在旋律走向、音高贴合、能量包络与音色亮度上越接近；可作为“同一套渲染/同源音频”的旁证，但修音、混音、设备与现场混响都会影响数值。</p>
+    <p>· 对齐后音高中位差很小（≤25 音分）时音高高度贴合，作为假唱同源旁证；差异很大（≥80 音分）时更偏向真实不同次演唱。</p>
+    <p>· 手机端使用 DSP 声乐频段分离与轻量 DTW 对齐，与桌面版 Demucs 神经人声分离 + 完整逐窗分析并非逐行等价；正式报告请以桌面端为参考。</p>
+  </section>
+</div>
+
+<nav class="android-dock" aria-label="安卓端主导航">
+  <button type="button" data-page="live"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-6 3 12 3-15 3 17 2-8h2"/></svg><span>实时</span></button>
+  <button type="button" data-page="analyze"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10h8M8 14h5"/></svg><span>文件鉴定</span></button>
+  <button type="button" data-page="same" class="active"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14M4 9h4M16 15h4"/></svg><span>同曲鉴定</span></button>
+  <button type="button" data-page="models"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>模型</span></button>
+</nav>
+<div class="n-toast" id="toast"></div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  let fa = null, fb = null, busy = false, pollTimer = 0, toastTimer = 0;
+  function toast(t, err) { const el = $('toast'); el.textContent = t; el.className = 'n-toast on' + (err ? ' err' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'n-toast' + (err ? ' err' : ''); }, 3200); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function fmtBytes(b) { b = Number(b) || 0; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
+  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/float.html' : '/' + page + '.html'; }
+  document.querySelectorAll('.android-dock [data-page]').forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('active')) go(b.getAttribute('data-page')); }));
+  $('btnBack').addEventListener('click', () => go('live'));
+
+  $('fileA').addEventListener('change', () => { fa = $('fileA').files[0] || null; if (fa) { $('nameA').textContent = fa.name; $('subA').textContent = fmtBytes(fa.size) + ' · 待比对'; } });
+  $('fileB').addEventListener('change', () => { fb = $('fileB').files[0] || null; if (fb) { $('nameB').textContent = fb.name; $('subB').textContent = fmtBytes(fb.size) + ' · 待比对'; } });
+
+  function setProgress(pct, stage) {
+    $('prog').classList.add('on');
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    $('progBar').style.width = p.toFixed(0) + '%'; $('progPct').textContent = p.toFixed(0) + '%';
+    if (stage) $('progStage').textContent = stage;
+  }
+  function setBusy(v) { busy = v; $('btnSame').disabled = v; $('btnSame').textContent = v ? '同曲比对中…' : '开始同曲鉴定'; }
+
+  $('btnSame').addEventListener('click', async () => {
+    if (busy) return;
+    if (!fa || !fb) { toast('请先选择版本 A 和版本 B 两段音频', true); return; }
+    if (fa.size > 70 * 1048576 || fb.size > 70 * 1048576) { toast('单个文件建议不超过 70 MB', true); return; }
+    setBusy(true); $('report').style.display = 'none'; setProgress(2, '上传到本机端侧引擎…');
+    try {
+      const fd = new FormData(); fd.append('file_a', fa, fa.name); fd.append('file_b', fb, fb.name);
+      const r = await fetch('/api/same-song', { method: 'POST', body: fd });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+      poll(d.job_id);
+    } catch (e) { setBusy(false); toast('无法启动同曲鉴定：' + (e.message || e), true); }
+  });
+
+  function poll(jobId) {
+    clearTimeout(pollTimer);
+    const tick = async () => {
+      try {
+        const r = await fetch('/api/same-song/status?id=' + encodeURIComponent(jobId), { cache: 'no-store' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        if (d.state === 'done') { setProgress(100, '完成'); setBusy(false); renderReport(d); return; }
+        if (d.state === 'error') throw new Error(d.detail || '同曲鉴定失败');
+        setProgress(d.progress || 5, d.stage || '端侧处理中…');
+        pollTimer = setTimeout(tick, 450);
+      } catch (e) { setBusy(false); toast('同曲鉴定失败：' + (e.message || e), true); setProgress(0, '失败'); }
+    };
+    tick();
+  }
+
+  function barRow(label, pct, numText) {
+    const v = pct == null ? 0 : Math.max(0, Math.min(100, Number(pct)));
+    return `<div class="bar-row"><span class="lb">${esc(label)}</span><span class="bar"><i style="width:${v.toFixed(1)}%"></i></span><span class="num">${esc(numText != null ? numText : (pct == null ? '—' : v.toFixed(1))) }</span></div>`;
+  }
+  function renderReport(d) {
+    const c = Number(d.consistency) || 0;
+    const color = c >= 80 ? '#FF7A45' : (c >= 65 ? '#FFB23E' : (c >= 45 ? '#3DE2FF' : '#62F0B4'));
+    const m = d.metrics || {};
+    const pctOrNull = (v) => v == null ? null : Number(v);
+    const bars = [
+      barRow('旋律色度 DTW', pctOrNull(m.chroma_similarity_pct), m.chroma_similarity_pct == null ? '—' : Number(m.chroma_similarity_pct).toFixed(1) + '%'),
+      barRow('音高贴合度', pctOrNull(m.pitch_similarity_pct), m.pitch_similarity_pct == null ? '—' : Number(m.pitch_similarity_pct).toFixed(1) + '%'),
+      barRow('能量包络', m.envelope_correlation == null ? 0 : (Number(m.envelope_correlation) + 1) / 2 * 100, m.envelope_correlation == null ? '—' : Number(m.envelope_correlation).toFixed(2)),
+      barRow('音色亮度', pctOrNull(m.centroid_similarity_pct), m.centroid_similarity_pct == null ? '—' : Number(m.centroid_similarity_pct).toFixed(1) + '%'),
+    ].join('');
+    let notes = '';
+    (d.notes || []).forEach((n) => { notes += `<p>· ${esc(n)}</p>`; });
+    let wins = '';
+    (d.windows || []).forEach((w, i) => {
+      wins += `<div class="win-cell${w.flag ? ' hi' : ''}"><div class="t">${Number(w.t_start).toFixed(0)}–${Number(w.t_end).toFixed(0)}s</div><div class="p">${Number(w.consistency).toFixed(0)}%</div><div class="fmt">音高差 ${w.pitch_delta_cents == null ? '—' : Math.round(w.pitch_delta_cents) + '¢'}</div></div>`;
+    });
+    $('report').innerHTML = `
+      <section class="panel">
+        <h2>同曲复现一致度</h2>
+        <div class="score-hero">
+          <div class="score-ring" style="--v:${Math.max(0, Math.min(100, c)).toFixed(1)};--c:${color}"><div class="val">${c.toFixed(1)}<small>%</small></div></div>
+          <div class="score-info">
+            <div class="verdict">${esc(d.verdict || '')}</div>
+            <div class="sub">A：${esc(d.name_a || '')}（${Number(d.duration_a_s || 0).toFixed(1)}s）<br>B：${esc(d.name_b || '')}（${Number(d.duration_b_s || 0).toFixed(1)}s）</div>
+            <div style="margin-top:8px">
+              <span class="tag ${c >= 80 ? 'warn' : 'info'}">复现一致度 ${c.toFixed(1)}%</span>
+              ${m.pitch_delta_median_cents != null ? `<span class="tag ${Number(m.pitch_delta_median_cents) <= 25 ? 'warn' : (Number(m.pitch_delta_median_cents) >= 80 ? 'ok' : 'mid')}">音高中位差 ${Number(m.pitch_delta_median_cents).toFixed(1)} 音分</span>` : ''}
+              <span class="tag muted">浊音占比 ${m.voiced_ratio_pct == null ? '—' : Number(m.voiced_ratio_pct).toFixed(0) + '%'}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="panel"><h2>分项相似度</h2>${bars}<div class="disclaim">色度 0.45 · 音高 0.30（浊音不足 10% 时重归一）· 包络 0.15 · 音色 0.10。</div></section>
+      <section class="panel"><h2>旋律对齐观察</h2>${notes}<p class="disclaim">对齐帧数 ${m.aligned_frames || '—'}（B 共 ${m.frames_b || '—'} 帧）</p></section>
+      <section class="panel"><h2>5 秒窗口：一致度较低的位置</h2><div class="win-grid">${wins || '<div class="empty-note">无窗口数据</div>'}</div><div class="disclaim">高亮格表示该 5 秒窗口一致度 &lt; 45%，可能是换词、节奏差异、修音或环境变化，需人工听审。</div></section>
+      <section class="panel"><h2>免责声明</h2><p class="disclaim">${esc(d.disclaimer || '')}</p></section>`;
+    $('report').style.display = 'block';
+    $('report').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+})();
+</script>
+</body>
+</html>

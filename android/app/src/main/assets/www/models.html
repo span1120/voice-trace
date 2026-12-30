@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>声鉴 VoiceTrace · 模型舱</title>
+<link rel="icon" href="/static/assets/favicon-32.png">
+<link rel="stylesheet" href="/static/android.css?v=1.43.0">
+</head>
+<body class="page-body">
+<div class="page-wrap">
+  <header class="page-head">
+    <button class="back" id="btnBack" type="button" aria-label="返回实时检测">‹</button>
+    <div class="titles"><h1>模型舱 · 端侧离线模型</h1><small>ON-DEVICE MODELS · INT8 QUANTIZED</small></div>
+    <span class="badge-offline">端侧离线</span>
+  </header>
+
+  <section class="panel">
+    <h2>模型状态</h2>
+    <div id="modelList"><div class="empty-note">正在读取本机模型状态…</div></div>
+    <div class="btn-row">
+      <button class="btn primary" id="btnImport" type="button">导入模型包（zip / onnx）</button>
+    </div>
+    <p class="hint" style="margin-top:10px">模型包只需导入一次。支持选择包含 <span class="mono">aasist4_int8.onnx</span> 与 <span class="mono">spectra_int8.onnx</span> 的 zip，或单独选择 onnx 文件逐个导入；导入后自动重载模型引擎。</p>
+  </section>
+
+  <section class="panel">
+    <h2>端侧模型组成与说明</h2>
+    <p>· <b>AASIST4</b>（约 784 MB）与 <b>Spectra-AASIST3</b>（约 346 MB）合计约 1.1 GB，不直接打入 APK，请通过上方「导入模型包」从手机存储选择 zip 或单个 onnx。</p>
+    <p>· <b>SOFIA-RawNet2</b>（约 64.7 MB）已随 APK 内置，首次启动自动复制到本机模型目录，作为歌声专项旁证。</p>
+    <p>· 三个模型文件只需导入一次，保存在应用私有目录；卸载 APP 会一并移除，重装后重新导入即可。</p>
+  </section>
+
+  <section class="panel">
+    <h2>校准与判定口径（与桌面版一致）</h2>
+    <p>· AASIST4：阈值 <span class="mono">-0.8046875</span>，温度 <span class="mono">1.05</span>；Spectra-AASIST3：阈值 <span class="mono">-1.0625009</span>，温度 <span class="mono">1.10</span>。</p>
+    <p>· 单模型校准公式：<span class="mono">p = sigmoid((threshold - score) / T)</span>；双旗舰按语音融合权重 <span class="mono">AASIST4 0.72 / Spectra 0.28</span> 取 logit 加权融合。</p>
+    <p>· SOFIA 输出 <span class="mono">P(AI)</span> 作为歌声专项旁证；实时可疑度 ≥60% 触发报警、≥80% 进入高危警报。</p>
+  </section>
+
+  <section class="panel">
+    <h2>端侧能力清单</h2>
+    <p>✓ 双通道实时检测：手机麦克风 / 获取本设备发出到扬声器的声音（Android 10+ 系统播放内录，二选一）。</p>
+    <p>✓ 透明空背景原生悬浮窗：只显示一个实时码表（可疑度弧、刻度、指针、百分比、来源；≥60% 黄色三角警示、≥80% 红色脉动），可拖动、长按关闭。</p>
+    <p>✓ 录前 3 分钟滚动缓存、录制起止、存入录音档案、查看清单、打开保存目录、点击进入端侧文件鉴定。</p>
+    <p>✓ 文件鉴定：解码音轨 → 双旗舰 INT8 逐窗复核 + SOFIA + 声学特征证据链（长音频最多抽 24 个 4 秒窗口）。</p>
+    <p>✓ 同曲鉴定：DSP 声乐频段分离 → 色度/音高/包络/音色 + DTW 对齐 → 0–100 复现一致度与 5 秒窗口（仅作旁证）。</p>
+    <p>✗ 手机端不包含：视频口型/表情分析、Demucs 神经人声分离、完整桌面的全部旁证与打印报告；需要时请把原文件交给桌面版。</p>
+  </section>
+</div>
+
+<nav class="android-dock" aria-label="安卓端主导航">
+  <button type="button" data-page="live"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-6 3 12 3-15 3 17 2-8h2"/></svg><span>实时</span></button>
+  <button type="button" data-page="analyze"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10h8M8 14h5"/></svg><span>文件鉴定</span></button>
+  <button type="button" data-page="same"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14M4 9h4M16 15h4"/></svg><span>同曲鉴定</span></button>
+  <button type="button" data-page="models" class="active"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>模型</span></button>
+</nav>
+<div class="n-toast" id="toast"></div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  let toastTimer = 0;
+  function toast(t, err) { const el = $('toast'); el.textContent = t; el.className = 'n-toast on' + (err ? ' err' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'n-toast' + (err ? ' err' : ''); }, 3600); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function fmtBytes(b) { b = Number(b) || 0; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
+  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/float.html' : '/' + page + '.html'; }
+  document.querySelectorAll('.android-dock [data-page]').forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('active')) go(b.getAttribute('data-page')); }));
+  $('btnBack').addEventListener('click', () => go('live'));
+  $('btnImport').addEventListener('click', () => {
+    if (window.NativeBridge) window.NativeBridge.pickModelPack();
+    else toast('模型导入仅在安卓 APP 内可用', true);
+  });
+  window.__vtModelsChanged = function (ok, msg) { toast(msg || (ok ? '模型导入完成' : '模型导入失败'), !ok); loadStatus(); };
+
+  async function loadStatus() {
+    try {
+      const r = await fetch('/api/models/status', { cache: 'no-store' });
+      const d = await r.json();
+      const list = d.models || [];
+      if (!list.length) { $('modelList').innerHTML = '<div class="empty-note">未返回模型信息</div>'; return; }
+      $('modelList').innerHTML = list.map((m) => `
+        <div class="model-row${m.installed ? ' on' : ''}">
+          <span class="st"></span>
+          <div class="meta"><div class="nm">${esc(m.label)}</div><div class="fn">${esc(m.file)}</div></div>
+          <span class="sz">${m.installed ? fmtBytes(m.bytes) + ' · 已就绪' : '未导入'}</span>
+        </div>`).join('') + `
+        <div class="empty-note">${d.flagship_ready ? '双旗舰模型已就绪：实时检测每约 2 秒会提交 4 秒窗口做端侧复核。' : '双旗舰模型未就绪：实时检测仍可用快速声学可疑度；文件鉴定将退化为声学初筛，请导入模型包。'}</div>
+        <div class="empty-note" style="word-break:break-all">模型目录：${esc(d.dir || '')}</div>`;
+    } catch (e) {
+      $('modelList').innerHTML = '<div class="empty-note">读取模型状态失败：' + esc(e.message || e) + '</div>';
+    }
+  }
+  loadStatus();
+})();
+</script>
+</body>
+</html>

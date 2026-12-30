@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>声鉴 VoiceTrace · 实时检测悬浮窗</title>
+<link rel="icon" href="/static/assets/favicon-32.png">
+<link rel="stylesheet" href="/static/float.css?v=1.42.0">
+<link rel="stylesheet" href="/static/android.css?v=1.43.0">
+</head>
+<body class="float-body">
+<canvas id="fx" aria-hidden="true"></canvas>
+<div class="scene-glow" aria-hidden="true"></div>
+
+<!-- CASE-05 战术声鉴匣（默认 520×720）；可循环切换 TOWER 立式声鉴塔 / 横控台 / 环舱 -->
+<div class="stage" id="towerRig">
+  <div class="heat-veil" id="heatVeil" aria-hidden="true"></div>
+  <div class="rail l" aria-hidden="true"><i></i></div>
+  <div class="rail r" aria-hidden="true"><i></i></div>
+  <div class="plinth" aria-hidden="true"></div>
+
+  <div class="shell" id="towerShell">
+    <i class="screw tl" aria-hidden="true"></i><i class="screw tr" aria-hidden="true"></i>
+    <i class="screw bl" aria-hidden="true"></i><i class="screw br" aria-hidden="true"></i>
+    <div class="vent top" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="vent bottom" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+    <div class="machine">
+      <!-- 顶部铭牌 + 机身控制键 -->
+      <header class="top-rail">
+        <div class="brandline" aria-hidden="true">
+          <i class="brand-led"></i>
+          <b id="brandModel">VT-TOWER · 07</b><span>VOICETRACE</span>
+        </div>
+        <div class="top-right">
+          <span class="model-serial" aria-hidden="true">VOICE TRACE ANALYZER</span>
+          <button class="overlay-btn" id="btnOverlay" type="button" title="开启悬浮码表：透明背景，只显示一个实时码表" aria-label="悬浮码表">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 12l4-4"/></svg>
+            <span>悬浮码表</span>
+          </button>
+          <button class="archive-btn" id="btnArchive" type="button" title="录音档案：保存最近 3 分钟、查看列表、打开目录或送去音频鉴定" aria-label="录音档案">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 5v6h8V5"/><circle cx="12" cy="15" r="2"/></svg>
+            <span>录音档案</span><i id="archiveBadge">0</i>
+          </button>
+          <div class="win-ctrl" aria-label="窗口与形态控制">
+            <button id="btnRotate" type="button" title="切换机器形态：声鉴塔 / 横控台 / 环舱 / 战术匣" aria-label="切换机器形态">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h11a4 4 0 0 1 0 8H7"/><path d="M7 4L3 8l4 4"/><path d="M17 13l4 3-4 3"/></svg>
+            </button>
+            <button id="btnPin" type="button" title="已固定置顶 · 点击取消置顶" aria-label="固定置顶" aria-pressed="true">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4-1-6z"/><path d="M12 15v6"/></svg>
+            </button>
+            <button id="btnMin" type="button" title="最小化" aria-label="最小化">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+            </button>
+            <button id="btnClose" type="button" title="关闭悬浮窗" aria-label="关闭悬浮窗">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="body-grid">
+        <!-- 主屏：内嵌玻璃屏，带厚边框、扫描线与反光 -->
+        <section class="screen-bezel" aria-label="实时可信度读数">
+          <i class="bezel-screw a" aria-hidden="true"></i><i class="bezel-screw b" aria-hidden="true"></i>
+          <i class="bezel-screw c" aria-hidden="true"></i><i class="bezel-screw d" aria-hidden="true"></i>
+          <section class="screen">
+            <canvas class="wave-canvas" id="waveCanvas" aria-hidden="true"></canvas>
+            <div class="scr-head">
+              <div class="eyebrow" id="stageEyebrow">AI 倾向 · STANDBY</div>
+              <div class="scr-tools">
+                <div class="live-pill" id="liveLine"><i></i><span id="liveText">STANDBY</span></div>
+                <button class="rec-btn" id="recBtn" type="button" title="开始录制 · 再次点击结束并存入录音档案" aria-label="录制"><i aria-hidden="true"></i><span id="recText">录制</span></button>
+                <button class="quick-save" id="quickSaveBtn" type="button" title="直接把最近 3 分钟音频存入录音档案" aria-label="存入档案最近3分钟">存前3分</button>
+              </div>
+            </div>
+            <div class="scr-main">
+              <div class="big num" id="bigScore"><span id="bigNum">--</span><span class="pct">%</span></div>
+              <div class="verdict-row">
+                <div class="alarm-badge" id="alarmBadge" title="警报：可疑度达到 60% 报警线" aria-hidden="true">
+                  <svg class="alarm-tri" viewBox="0 0 48 44" aria-hidden="true">
+                    <defs><linearGradient id="alarmTriGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff8b8"/><stop offset=".42" stop-color="#ffd62e"/><stop offset="1" stop-color="#f0a200"/></linearGradient></defs>
+                    <path d="M24 3.8 L44.6 39.4 Q46.2 42 43.2 42 H4.8 Q1.8 42 3.4 39.4 Z" fill="url(#alarmTriGrad)" stroke="#241802" stroke-width="2.6" stroke-linejoin="round"/>
+                    <path d="M24 12.4 L37.6 36 H10.4 Z" fill="none" stroke="#fff3a6" stroke-width="1" opacity=".55"/>
+                    <rect x="21.5" y="15.8" width="5" height="13.4" rx="2.5" fill="#1d1302"/>
+                    <circle cx="24" cy="34.2" r="2.9" fill="#1d1302"/>
+                  </svg>
+                  <em>ALERT</em>
+                </div>
+                <div class="verdict" id="verdict">等待开始</div>
+              </div>
+              <div class="sub" id="subNote">点击下方「开始检测」，接入麦克风或虚拟跳线</div>
+            </div>
+            <div class="mwrap">
+              <div class="meter" id="meter" aria-hidden="true"></div>
+              <div class="mtick" aria-hidden="true"></div>
+              <div class="mptr" id="mptr" aria-hidden="true"></div>
+              <div class="mscale"><span>0</span><span class="mid">60% 报警线</span><span>100</span></div>
+            </div>
+          </section>
+          <span class="glass" aria-hidden="true"></span>
+        </section>
+
+        <div class="hinge" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+
+        <!-- 控制甲板：输入源插座 → 仪表格 → 实体电源键 → 状态与配色 -->
+        <div class="deck">
+          <button class="source-btn" id="btnSource" type="button" aria-haspopup="dialog" title="更换麦克风 / 虚拟跳线输入源">
+            <span class="src-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+            </span>
+            <span class="src-txt"><small>INPUT JACK · 声音输入（麦克风 / 虚拟跳线）</small><b id="srcName">系统默认输入（跟随 Windows）</b></span>
+            <span class="src-change"><em>INPUT</em><i>▾</i></span>
+          </button>
+
+          <div class="instruments">
+            <div class="module kind-card">
+              <div class="module-label"><i></i>VOICE TYPE · 当前声型（自动识别）</div>
+              <div class="module-row">
+                <span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                <span class="kind-tag waiting" id="kindTag">待识别</span>
+                <span class="per" id="kindPer"></span>
+              </div>
+            </div>
+            <div class="module stat-card">
+              <div class="module-label" id="statLab">本次录制 · 共 0 段</div>
+              <div class="counters">
+                <span class="cnt real" id="realCnt">真唱 00</span>
+                <span class="cnt-sep" aria-hidden="true"></span>
+                <span class="cnt fake" id="fakeCnt">假唱 00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport">
+            <button class="toggle-btn" id="btnToggle" type="button" aria-label="开始或关闭检测">
+              <span class="t-ring" aria-hidden="true"></span>
+              <span class="t-ico" aria-hidden="true"><i></i></span>
+              <span class="t-txt" id="btnToggleTxt">开始检测</span>
+            </button>
+            <div class="status-row">
+              <div class="dial" id="dial" aria-hidden="true">
+                <svg class="dial-svg" id="dialSvg" viewBox="0 0 100 100"></svg>
+                <i id="dialPtr"></i>
+                <span class="dial-cap"></span>
+                <span class="dial-vu">VU</span>
+              </div>
+              <div class="status-col">
+                <span class="slab">LIVE STATE · 实时状态</span>
+                <span class="sval" id="liveSub">等待开始检测</span>
+                <span class="slamp">AASIST4 + SPECTRA</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="micro" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音</div>
+
+          <div class="palette-bar">
+            <span class="float-foot"><i></i><span id="footText">实时检测悬浮窗</span></span>
+            <div class="palette">
+              <span class="plab">LAMP 灯光</span>
+              <div class="lamp-knob" id="lampKnob" title="旋转选择灯光配色（随配色同步转动）" aria-hidden="true"><i></i></div>
+              <div class="dots" id="themeDots"></div>
+              <input type="color" id="customColor" aria-label="自定义主色" title="自定义主色">
+              <button class="th-add" id="btnCustom" type="button">＋ 自定义</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- 声音输入源选择舱 -->
+  <div class="source-sheet hidden" id="sourceSheet" role="dialog" aria-modal="true" aria-labelledby="sourceTitle">
+    <div class="sheet-panel">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div><small>INPUT BAY · 输入舱</small><h3 id="sourceTitle">更换声音输入源</h3></div>
+        <button id="sourceClose" type="button" aria-label="关闭输入源面板">✕</button>
+      </div>
+      <p class="sheet-sub">支持实体麦克风、USB 麦、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟跳线。检测中切换会自动接入新输入源并重新开始本次检测。</p>
+      <div class="sheet-list" id="sourceList"></div>
+      <div class="sheet-foot"><span id="sourceFoot">声音只在本机处理，不上传云端</span><button id="sourceRefresh" type="button">↻ 刷新设备</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- 录音档案舱：最近 3 分钟缓存保存、列表、打开目录、送去网页音频鉴定 -->
+<div class="source-sheet archive-sheet hidden" id="archiveSheet" role="dialog" aria-modal="true" aria-labelledby="archiveTitle">
+  <div class="sheet-panel archive-panel">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <div><small>RECORD ARCHIVE · 录音档案</small><h3 id="archiveTitle">最近 3 分钟音频</h3></div>
+      <button id="archiveClose" type="button" aria-label="关闭录音档案">✕</button>
+    </div>
+    <p class="sheet-sub">检测中持续缓存最近 3 分钟声音。点击屏幕计时旁的「录制」可手动起止并存入档案，点击「存前3分」可一键存入最近 3 分钟音频。保存为 16 kHz 单声道 WAV 后，可打开保存目录，或点击「音频鉴定」进入端侧完整鉴定流程。</p>
+    <div class="archive-actions">
+      <button class="archive-save" id="archiveSave" type="button">
+        <span class="as-dot" aria-hidden="true"></span>
+        <span class="as-txt"><b>保存最近 3 分钟音频</b><small id="archiveBuffer">尚未捕获声音 · 等待开始检测</small></span>
+      </button>
+      <button class="archive-open" id="archiveOpenDir" type="button" title="在文件管理器中打开保存目录">打开目录</button>
+    </div>
+    <div class="archive-list-head"><span>已保存录音</span><span id="archiveCount">0 条</span></div>
+    <div class="sheet-list archive-list" id="archiveList"></div>
+    <div class="sheet-foot"><span id="archiveFoot">保存在本机 · 不上传云端</span><button id="archiveRefresh" type="button">↻ 刷新列表</button></div>
+  </div>
+</div>
+
+<nav class="android-dock" aria-label="安卓端主导航">
+  <button type="button" data-page="live" class="active"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-6 3 12 3-15 3 17 2-8h2"/></svg><span>实时</span></button>
+  <button type="button" data-page="analyze"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M8 10h8M8 14h5"/></svg><span>文件鉴定</span></button>
+  <button type="button" data-page="same"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14M4 9h4M16 15h4"/></svg><span>同曲鉴定</span></button>
+  <button type="button" data-page="models"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>模型</span></button>
+</nav>
+
+<script src="/static/float.js?v=1.42.0"></script>
+</body>
+</html>

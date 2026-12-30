@@ -1,6 +1,6 @@
-# 声鉴 VoiceTrace — 极速轻量版运行依赖（Python 3.12 / Windows，CPU 即可）
-# 只保留「实时声音可疑度码表」与「上传音频文件生成报告」所需的最小依赖：
-# - torch 使用 PyPI 的 Windows CPU 版（约 111 MB，不捆绑 CUDA 运行库）
+# 声鉴 VoiceTrace — 极速轻量版运行依赖（Python 3.12 / Windows；CPU 即可运行，也可换装 CUDA 版 PyTorch 使用 NVIDIA 显卡加速）
+# 只保留「实时声音可疑度码表」与「上传音视频文件生成报告（视频只提取声音、不分析画面）」所需的最小依赖：
+# - 默认 torch 使用 PyPI 的 Windows CPU 版（约 111 MB）；需要显卡加速时可在界面「计算」下拉切换，后台安装 CUDA 版 PyTorch（约 4 GB）即可
 # - 不安装 torchvision / librosa / demucs / torchcrepe / timm / sentence-transformers / opencv / mediapipe
 # 模型只需 AASIST4 + Spectra-AASIST3（约 3.4 GB）。
 
