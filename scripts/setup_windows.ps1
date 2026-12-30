@@ -42,7 +42,7 @@ $isLite = ($Profile -eq 'lite')
 $reqFile = if ($isLite) { 'requirements-lite.txt' } else { 'requirements.txt' }
 
 $configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.40.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.41.0' }
 
 function Write-Step([string]$msg) { Write-Host "`n[声鉴] $msg" -ForegroundColor Cyan }
 function Write-Warn([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Yellow }

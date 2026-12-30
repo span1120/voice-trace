@@ -2640,7 +2640,7 @@ namespace VoiceTraceSetup
                 required = new string[]
                 {
                     "lite_app.py", "requirements-lite.txt", @"static\lite.html", @"static\lite.js", @"static\lite.css",
-                    "VERSION", @"core\config.py", @"core\live_suspicion.py", @"core\models.py",
+                    "VERSION", @"core\config.py", @"core\live_suspicion.py", @"core\lite_kind.py", @"core\models.py",
                     @"scripts\setup_windows.ps1", @"scripts\setup_models.py",
                     @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
                 };

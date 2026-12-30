@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use VoiceTrace in research or teaching, please cite it as below."
 title: "VoiceTrace (声鉴) — Local AI Fake-Singing / Voice Forensics Workbench"
-version: 1.40.0
+version: 1.41.0
 date-released: 2026-12-30
 license: MIT
 authors:

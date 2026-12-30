@@ -16,11 +16,13 @@ import html
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 import uuid
+import wave
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,7 @@ from core.live_suspicion import (
     analyze_live_window,
     live_level,
 )
+from core.lite_kind import classify_singing_speech
 from core.models import ModelManager, calibrate_p_fake, sigmoid, slice_windows
 
 log = logging.getLogger("voicetrace.lite")
@@ -57,6 +60,8 @@ log = logging.getLogger("voicetrace.lite")
 ROOT = Path(__file__).resolve().parent
 LITE_JOBS_DIR = DATA_DIR / "lite_jobs"
 LITE_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+LITE_LIVE_DIR = DATA_DIR / "lite_live"
+LITE_LIVE_DIR.mkdir(parents=True, exist_ok=True)
 
 LITE_MAX_UPLOAD_BYTES = 200 * 1024 * 1024       # 200 MB 上限，足够常见音频文件
 LITE_MAX_ANALYSIS_SECONDS = 600                  # 轻量版最多分析前 10 分钟
@@ -64,6 +69,13 @@ LITE_MAX_WINDOWS = 16                            # 文件报告最多取 16 个 
 LITE_CURVE_POINTS = 96                           # 快速初筛曲线最多 96 个点
 LITE_MODEL_HOP_SECONDS = 1.5
 LITE_WS_MAX_SECONDS = 15 * 60
+LITE_FAKE_THRESHOLD = 50.0                       # 与完整版融合 AI 倾向 50% 分界一致
+LITE_LIVE_FINAL_MIN_NEW_SECONDS = 0.75           # 停止时距上一窗至少新增 0.75 s 才补一窗，避免重复
+LITE_LIVE_MIN_PARTIAL_SECONDS = 1.20             # 不足 4 s 的录音至少 1.2 s 才补一窗（循环补齐）
+LITE_LIVE_KEEP_SESSIONS = 30                     # 仅保留最近 30 次实时检测的切片目录
+LITE_LIVE_KEEP_HOURS = 72                        # 超过 72 小时的实时切片自动清理
+LIVE_CLIP_RE = re.compile(r"^w_\d{4}\.wav$")
+LIVE_SESSION_RE = re.compile(r"^[0-9a-f]{12}$")
 
 FAST_COMPONENT_LABELS = {
     "hf_damping": "高频阻尼（4–8 kHz 能量收缩）",
@@ -81,6 +93,71 @@ MODEL_LOCK = threading.Lock()  # 文件任务与实时复核共享同一组模�
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+
+
+def _tune_cpu_runtime() -> None:
+    """CPU 跑双旗舰时给界面 / 采集留出核心：限制推理线程，避免低配机整机卡顿。"""
+    if str(manager.device) != "cpu":
+        return
+    try:
+        import torch  # noqa: PLC0415
+
+        cpus = os.cpu_count() or 2
+        threads = 1 if cpus <= 2 else min(4, cpus - 1)
+        torch.set_num_threads(max(1, threads))
+        try:
+            torch.set_num_interop_threads(1)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_tune_cpu_runtime()
+
+
+def _start_background_warmup() -> None:
+    """应用启动后在后台预加载双旗舰，避免第一次实时复核时才加载造成等待。"""
+    def _warm() -> None:
+        with MODEL_LOCK:
+            for key in ("aasist4", "spectra"):
+                try:
+                    manager.available(key)
+                except Exception:  # noqa: BLE001
+                    log.exception("lite warmup %s failed", key)
+
+    threading.Thread(target=_warm, name="vt-lite-warmup", daemon=True).start()
+
+
+def _cleanup_old_live_sessions() -> None:
+    """清理过旧 / 过多的实时切片目录；只动 lite_live 下自己生成的目录。"""
+    try:
+        dirs = [p for p in LITE_LIVE_DIR.iterdir() if p.is_dir()]
+    except Exception:  # noqa: BLE001
+        return
+    cutoff = time.time() - LITE_LIVE_KEEP_HOURS * 3600
+    dirs.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    for i, d in enumerate(dirs):
+        try:
+            old = d.stat().st_mtime < cutoff
+            if old or i >= LITE_LIVE_KEEP_SESSIONS:
+                shutil.rmtree(d, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _write_wav_pcm16(path: Path, samples: np.ndarray, sr: int = SR) -> None:
+    """把 16 kHz 单声道 float32 写成体积较小的 16-bit PCM WAV（约 32 KB/秒）。"""
+    x = np.asarray(samples, dtype=np.float32).ravel()
+    if not np.isfinite(x).all():
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    pcm = np.clip(np.rint(np.clip(x, -1.0, 1.0) * 32767.0), -32768, 32767).astype("<i2")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sr))
+        wf.writeframes(pcm.tobytes())
 
 
 # --------------------------------------------------------------------------- #
@@ -153,13 +230,30 @@ def _score_window_models(windows: np.ndarray) -> dict[str, Any]:
 
 
 def _score_live_window(window: np.ndarray) -> dict[str, Any]:
-    """单个 4.0375 s 实时窗口的双旗舰复核。"""
+    """单个 4.0375 s 实时窗口的双旗舰复核（与完整版 /ws/mic 相同的融合口径）。"""
     res = _score_window_models(window.reshape(1, -1))
     return {
         "p_ai": float(res["fused"][0]),
         "models": {k: float(v) for k, v in (("aasist4", (res["aasist4"] or [None])[0]), ("spectra", (res["spectra"] or [None])[0])) if v is not None},
         "errors": res["errors"],
     }
+
+
+def _evaluate_live_window(window: np.ndarray, kind_audio: np.ndarray | None = None) -> dict[str, Any]:
+    """实时复核一窗：双旗舰 AI 倾向 + 说话/唱歌自动识别（纯 numpy，约 5 ms）。"""
+    res = _score_live_window(window)
+    try:
+        kind = classify_singing_speech(kind_audio if kind_audio is not None else window, SR)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("lite kind classify failed: %s", exc)
+        kind = {"active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别", "confidence": 0.0, "score": 50.0, "features": {}}
+    res["kind"] = kind
+    return res
+
+
+def _live_record_group(p_ai: float) -> str:
+    """按完整版融合 AI 倾向 50% 分界归入：>=50 假唱表单，<50 真唱表单。"""
+    return "fake" if float(p_ai) >= LITE_FAKE_THRESHOLD else "real"
 
 
 # --------------------------------------------------------------------------- #
@@ -200,6 +294,12 @@ def api_health() -> dict[str, Any]:
     return _health_payload()
 
 
+@app.on_event("startup")
+def _on_startup() -> None:
+    _cleanup_old_live_sessions()
+    _start_background_warmup()
+
+
 @app.get("/api/lite/status")
 def api_lite_status() -> dict[str, Any]:
     return {
@@ -210,8 +310,26 @@ def api_lite_status() -> dict[str, Any]:
             "max_analysis_seconds": LITE_MAX_ANALYSIS_SECONDS,
             "max_windows": LITE_MAX_WINDOWS,
             "ws_max_seconds": LITE_WS_MAX_SECONDS,
+            "live_fake_threshold_pct": LITE_FAKE_THRESHOLD,
+            "live_model_hop_seconds": LITE_MODEL_HOP_SECONDS,
         },
     }
+
+
+@app.get("/api/lite/live/{session_id}/clips/{filename}", response_model=None)
+def api_lite_live_clip(session_id: str, filename: str):
+    """取回实时检测保存的 4 秒切片（16 kHz 单声道 WAV）。只允许访问本应用生成的目录与文件名。"""
+    if not LIVE_SESSION_RE.fullmatch(session_id) or not LIVE_CLIP_RE.match(filename):
+        return JSONResponse({"detail": "切片不存在"}, status_code=404)
+    path = LITE_LIVE_DIR / session_id / filename
+    try:
+        resolved = path.resolve()
+        base = (LITE_LIVE_DIR / session_id).resolve()
+        if base not in resolved.parents or not resolved.is_file():
+            return JSONResponse({"detail": "切片不存在"}, status_code=404)
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"detail": "切片不存在"}, status_code=404)
+    return FileResponse(str(resolved), media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +443,13 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
             "fast_index": float(fres["index"]),
             "fast_active": bool(fres["active"]),
         })
-    prob_pct = round(float(np.mean(fused)), 2) if fused else 0.0
+    # 与完整版 _view_summary 一致：先把逐窗融合概率转回对数几率，取均值后再过 sigmoid
+    if fused:
+        _fp = np.clip(np.asarray(fused, dtype=np.float64) / 100.0, 1e-4, 1.0 - 1e-4)
+        _mean_logit = float(np.mean(np.log(_fp / (1.0 - _fp))))
+        prob_pct = round(float(100.0 * sigmoid(_mean_logit)), 2)
+    else:
+        prob_pct = 0.0
     verdict = _verdict_for(prob_pct)
     active_fast = [r for r in win_fast if r.get("active")]
     comp_means: dict[str, float] = {}
@@ -559,7 +683,7 @@ tr.hot td{{background:#fff1f2}}ul{{margin:8px 0;padding-left:22px;color:#334155}
 <h2>逐窗结果（{len(win_rows)} 个 4.04 s 窗口）</h2>
 <table><thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead><tbody>{win_html}</tbody></table>
 <h2>提示</h2><ul>{flags_html}</ul>
-<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合结果的平均。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
+<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
 </div></body></html>"""
 
 
@@ -595,6 +719,11 @@ async def ws_mic(ws: WebSocket):
         except Exception as exc:  # noqa: BLE001
             log.debug("lite ws_mic send skipped: %s", exc)
 
+    _cleanup_old_live_sessions()
+    session_id = uuid.uuid4().hex[:12]
+    session_dir = LITE_LIVE_DIR / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+
     rolling = np.zeros(0, dtype=np.float32)
     total_samples = 0
     fast_scored = 0
@@ -603,21 +732,96 @@ async def ws_mic(ws: WebSocket):
     model_scored = 0
     samples_since_model = 0
     model_busy = False
-    model_tasks: set[asyncio.Task[Any]] = set()
+    model_task: asyncio.Task[Any] | None = None
+    last_window_end_sample = 0
+    kind_updates = 0
+    samples_since_kind = 0
+    closing = False
+    counts = {"real": 0, "fake": 0, "total": 0, "ignored": 0}
+    recent_kind: dict[str, Any] = {
+        "active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别",
+        "confidence": 0.0, "score": 50.0,
+    }
 
-    async def run_model_window(window: np.ndarray, start_t: float, end_t: float, idx: int, fast_pct: float | None, fast_active: bool) -> None:
+    def _kind_public(k: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "active": bool(k.get("active")),
+            "kind": k.get("kind") or "unknown",
+            "label": k.get("label") or "待识别",
+            "confidence": round(float(k.get("confidence") or 0.0), 1),
+            "score": round(float(k.get("score") or 50.0), 1),
+        }
+
+    async def run_model_window(
+        window: np.ndarray,
+        clip_audio: np.ndarray,
+        start_t: float,
+        end_t: float,
+        idx: int,
+        fast_pct: float | None,
+        fast_active: bool,
+        partial: bool = False,
+    ) -> None:
         nonlocal model_busy
         t0 = time.time()
         try:
-            res = await asyncio.to_thread(_score_live_window, window)
+            res = await asyncio.to_thread(_evaluate_live_window, window, clip_audio)
+            kind = res.get("kind") or {}
+            p_ai = float(res["p_ai"])
+            record: dict[str, Any] | None = None
+            actual_len = int(len(clip_audio))
+            clip_duration = actual_len / SR
+            if kind.get("active") and actual_len > 0:
+                clip_name = f"w_{idx:04d}.wav"
+                clip_path = session_dir / clip_name
+                try:
+                    await asyncio.to_thread(_write_wav_pcm16, clip_path, clip_audio, SR)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("lite live clip save failed: %s", exc)
+                    clip_path = None  # type: ignore[assignment]
+                if clip_path is not None:
+                    group = _live_record_group(p_ai)
+                    verdict = _verdict_for(p_ai)
+                    record = {
+                        "id": idx,
+                        "session_id": session_id,
+                        "group": group,
+                        "kind": kind.get("kind") or "speech",
+                        "kind_label": kind.get("label") or ("唱歌" if kind.get("kind") == "singing" else "说话"),
+                        "kind_confidence": round(float(kind.get("confidence") or 0.0), 1),
+                        "kind_score": round(float(kind.get("score") or 50.0), 1),
+                        "url": f"/api/lite/live/{session_id}/clips/{clip_name}",
+                        "start": round(max(0.0, float(start_t)), 2),
+                        "end": round(max(0.0, float(start_t) + clip_duration), 2),
+                        "window_end": round(float(end_t), 2),
+                        "duration_s": round(clip_duration, 2),
+                        "partial": bool(partial),
+                        "p_ai": round(p_ai, 2),
+                        "models": res.get("models", {}),
+                        "verdict_key": verdict["key"],
+                        "verdict_label": verdict["label"],
+                        "recorded_at": datetime.now().strftime("%H:%M:%S"),
+                    }
+                    counts[group] += 1
+                    counts["total"] += 1
+            else:
+                counts["ignored"] += 1
             ev = {
-                "index": idx, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
-                "p_ai": res["p_ai"], "models": res["models"],
+                "index": idx,
+                "start": round(max(0.0, start_t), 2),
+                "end": round(end_t, 2),
+                "p_ai": round(p_ai, 2),
+                "models": res.get("models", {}),
                 "latency_ms": round((time.time() - t0) * 1000),
                 "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
                 "fast_active": bool(fast_active),
                 "source": "flagship",
+                "session_id": session_id,
+                "partial": bool(partial),
+                "kind": _kind_public(kind),
+                "record": record,
             }
+            recent_kind.update(_kind_public(kind))
             await send_safe({"type": "mic_window", **ev})
         except asyncio.CancelledError:
             raise
@@ -628,19 +832,95 @@ async def ws_mic(ws: WebSocket):
             model_busy = False
 
     async def cancel_model_tasks() -> None:
-        nonlocal model_busy
-        for task in list(model_tasks):
+        nonlocal model_busy, model_task
+        task = model_task
+        if task is not None and not task.done():
             task.cancel()
-        if model_tasks:
-            await asyncio.gather(*list(model_tasks), return_exceptions=True)
-            model_tasks.clear()
+            await asyncio.gather(task, return_exceptions=True)
+        model_task = None
         model_busy = False
+
+    async def schedule_model_window(
+        window: np.ndarray,
+        clip_audio: np.ndarray,
+        start_t: float,
+        partial: bool = False,
+    ) -> bool:
+        nonlocal model_busy, model_scored, model_task
+        if model_busy:
+            return False
+        model_scored += 1
+        idx_now = model_scored - 1
+        model_busy = True
+        end_t = start_t + len(window) / SR
+        model_task = asyncio.create_task(run_model_window(
+            window.copy(), clip_audio.copy(), start_t, end_t, idx_now,
+            fast_ema if fast_ema is not None else 0.0,
+            bool(fast_ema is not None and fast_ema > 0.0),
+            partial,
+        ))
+        return True
+
+    async def finish_session(reason: str = "user") -> None:
+        nonlocal closing, model_busy, model_scored, last_window_end_sample
+        if closing:
+            return
+        closing = True
+        task = model_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=45.0)
+            except asyncio.TimeoutError:
+                await cancel_model_tasks()
+            except Exception:  # noqa: BLE001
+                pass
+        # 收起尾：把停止前尚未复核的新增声音补成一窗（若新增不足 0.75 s 则不重复打分）
+        extra = total_samples - last_window_end_sample
+        if total_samples > 0 and not model_busy:
+            if model_scored == 0:
+                if total_samples >= int(LITE_LIVE_MIN_PARTIAL_SECONDS * SR):
+                    actual = rolling[:total_samples].copy()
+                    if len(actual) >= WIN_SAMPLES:
+                        window = actual[-WIN_SAMPLES:].copy()
+                        start_t = (total_samples - WIN_SAMPLES) / SR
+                        partial = False
+                    else:
+                        reps = WIN_SAMPLES // max(len(actual), 1) + 1
+                        window = np.tile(actual, reps)[:WIN_SAMPLES].astype(np.float32)
+                        start_t = 0.0
+                        partial = True
+                    if await schedule_model_window(window, actual, start_t, partial):
+                        last_window_end_sample = total_samples
+                        await model_task  # type: ignore[misc]
+            elif extra >= int(LITE_LIVE_FINAL_MIN_NEW_SECONDS * SR) and total_samples >= WIN_SAMPLES:
+                window = rolling[-WIN_SAMPLES:].copy()
+                start_t = (total_samples - WIN_SAMPLES) / SR
+                if await schedule_model_window(window, window, start_t, False):
+                    last_window_end_sample = total_samples
+                    await model_task  # type: ignore[misc]
+        summary = {
+            "duration_s": round(total_samples / SR, 2),
+            "real": counts["real"],
+            "fake": counts["fake"],
+            "total": counts["total"],
+            "ignored": counts["ignored"],
+        }
+        await send_safe({
+            "type": "mic_stopped",
+            "reason": reason,
+            "session_id": session_id,
+            "summary": summary,
+            "counts": {k: counts[k] for k in ("real", "fake", "total")},
+        })
 
     try:
         await send_safe({
             "type": "mic_ready", "sample_rate": SR,
             "window_seconds": WIN_SAMPLES / SR, "hop_seconds": LITE_MODEL_HOP_SECONDS,
             "mode": "speedometer",
+            "session_id": session_id,
+            "fake_threshold_pct": LITE_FAKE_THRESHOLD,
+            "max_seconds": LITE_WS_MAX_SECONDS,
             "fast_window_ms": int(LIVE_WINDOW_SAMPLES / LIVE_SR * 1000),
             "fast_hop_ms": int(LIVE_HOP_SAMPLES / LIVE_SR * 1000),
             "fast_first_ms": int(LIVE_FIRST_SCORE_SAMPLES / LIVE_SR * 1000),
@@ -663,7 +943,9 @@ async def ws_mic(ws: WebSocket):
                 rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
                 samples_since_fast += len(x)
                 samples_since_model += len(x)
+                samples_since_kind += len(x)
 
+                # ---- 1) 速度优先：0.5 s 起每 0.25 s 一次轻量声学可疑度 ----
                 if total_samples >= LIVE_FIRST_SCORE_SAMPLES and (fast_scored == 0 or samples_since_fast >= LIVE_HOP_SAMPLES):
                     t_fast = time.perf_counter()
                     fw = rolling[-min(len(rolling), LIVE_WINDOW_SAMPLES):].copy()
@@ -689,27 +971,41 @@ async def ws_mic(ws: WebSocket):
                     fast_scored += 1
                     samples_since_fast = 0
 
+                # ---- 1.5) 自动识别当前更像唱歌还是说话（约 5 ms，每 1.5 s 更新标签） ----
+                if total_samples >= int(1.5 * SR) and (kind_updates == 0 or samples_since_kind >= int(1.5 * SR)):
+                    try:
+                        seg_kind = rolling[-min(len(rolling), WIN_SAMPLES):].copy()
+                        kres = await asyncio.to_thread(classify_singing_speech, seg_kind, SR)
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("lite kind update failed: %s", exc)
+                        kres = {"active": False, "kind": "unknown", "label": "待识别", "confidence": 0.0, "score": 50.0}
+                    recent_kind.update(_kind_public(kres))
+                    await send_safe({"type": "mic_kind", "t": round(total_samples / SR, 2), **_kind_public(kres)})
+                    kind_updates += 1
+                    samples_since_kind = 0
+
+                # ---- 2) 双旗舰后台复核：每 1.5 s 一窗；有本人声才保存切片入表单 ----
                 if len(rolling) >= WIN_SAMPLES and (model_scored == 0 or samples_since_model >= int(LITE_MODEL_HOP_SECONDS * SR)) and not model_busy:
-                    if model_scored == 0 and len(rolling) > WIN_SAMPLES:
+                    if model_scored == 0:
                         window = rolling[:WIN_SAMPLES].copy()
                         start_t = 0.0
+                        window_end_sample = WIN_SAMPLES
                     else:
                         window = rolling[-WIN_SAMPLES:].copy()
-                        start_t = (total_samples - WIN_SAMPLES) / SR
-                    idx_now = model_scored
-                    model_scored += 1
-                    samples_since_model = 0
-                    model_busy = True
-                    task = asyncio.create_task(run_model_window(
-                        window, start_t, start_t + WIN_SAMPLES / SR, idx_now,
-                        fast_ema if fast_ema is not None else 0.0, bool(fast_ema is not None and fast_ema > 0.0),
-                    ))
-                    model_tasks.add(task)
-                    task.add_done_callback(model_tasks.discard)
-                    rolling = rolling[-WIN_SAMPLES:].copy()
+                        start_t = max(0.0, (total_samples - WIN_SAMPLES) / SR)
+                        window_end_sample = total_samples
+                    last_window_end_sample = window_end_sample
+                    if await schedule_model_window(window, window, start_t, False):
+                        samples_since_model = 0
+                        rolling = rolling[-WIN_SAMPLES:].copy()
 
-                if total_samples > LITE_WS_MAX_SECONDS * SR:
-                    await send_safe({"type": "mic_error", "message": "单次实时检测最长 15 分钟，请停止并重新开始"})
+                if total_samples > LITE_WS_MAX_SECONDS * SR and not closing:
+                    await send_safe({
+                        "type": "mic_error", "fatal": False, "limit": True,
+                        "message": "单次实时检测最长 15 分钟，正在自动关闭检测并保存本次切片…",
+                    })
+                    await finish_session("limit")
+                    break
             elif msg.get("text"):
                 try:
                     cmd = json.loads(msg["text"])
@@ -720,6 +1016,9 @@ async def ws_mic(ws: WebSocket):
                     await send_safe({"type": "pong"})
                 elif typ == "reset":
                     await cancel_model_tasks()
+                    session_id = uuid.uuid4().hex[:12]
+                    session_dir = LITE_LIVE_DIR / session_id
+                    session_dir.mkdir(parents=True, exist_ok=True)
                     rolling = np.zeros(0, dtype=np.float32)
                     total_samples = 0
                     fast_scored = 0
@@ -727,17 +1026,15 @@ async def ws_mic(ws: WebSocket):
                     fast_ema = None
                     model_scored = 0
                     samples_since_model = 0
-                    await send_safe({"type": "mic_reset"})
+                    last_window_end_sample = 0
+                    kind_updates = 0
+                    samples_since_kind = 0
+                    counts = {"real": 0, "fake": 0, "total": 0, "ignored": 0}
+                    recent_kind.update({"active": False, "kind": "unknown", "label": "待识别", "confidence": 0.0, "score": 50.0})
+                    await send_safe({"type": "mic_reset", "session_id": session_id})
                 elif typ == "stop":
-                    await cancel_model_tasks()
-                    await send_safe({"type": "mic_stopped", "duration": round(total_samples / SR, 2)})
-                    rolling = np.zeros(0, dtype=np.float32)
-                    total_samples = 0
-                    fast_scored = 0
-                    samples_since_fast = 0
-                    fast_ema = None
-                    model_scored = 0
-                    samples_since_model = 0
+                    await finish_session("user")
+                    break
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # noqa: BLE001

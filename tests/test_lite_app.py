@@ -1,13 +1,18 @@
-"""v1.40 极速轻量版（lite_app）纯逻辑单元测试。"""
+"""v1.40 / v1.41 极速轻量版（lite_app）纯逻辑单元测试。"""
 from __future__ import annotations
 
+import io
+import tempfile
 import unittest
+import wave
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
 import lite_app
 from core.config import WIN_SAMPLES
+from core.lite_kind import classify_singing_speech
 
 
 class LiteHelpersTests(unittest.TestCase):
@@ -82,6 +87,75 @@ class LiteHelpersTests(unittest.TestCase):
     def test_sanitize_filename(self):
         self.assertEqual(lite_app._sanitize_filename("../../a b?.mp3"), "a b_.mp3")
         self.assertEqual(lite_app._sanitize_filename(""), "audio")
+
+    # ---- v1.41 实时录制 / 真假表单 / 唱歌说话识别 ----
+    def test_live_record_group_uses_50pct_boundary(self):
+        self.assertEqual(lite_app._live_record_group(0.0), "real")
+        self.assertEqual(lite_app._live_record_group(49.99), "real")
+        self.assertEqual(lite_app._live_record_group(50.0), "fake")
+        self.assertEqual(lite_app._live_record_group(88.0), "fake")
+
+    def test_write_wav_pcm16_roundtrip(self):
+        sr = 16000
+        x = np.array([0.0, 0.25, -0.5, 1.5, -2.0], dtype=np.float32)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "sub" / "w_0000.wav"
+            lite_app._write_wav_pcm16(p, x, sr)
+            with wave.open(str(p), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getframerate(), sr)
+                self.assertEqual(wf.getnframes(), len(x))
+                pcm = np.frombuffer(wf.readframes(len(x)), dtype="<i2")
+            self.assertEqual(int(pcm[0]), 0)
+            self.assertEqual(int(pcm[1]), int(round(0.25 * 32767)))
+            self.assertEqual(int(pcm[2]), int(round(-0.5 * 32767)))
+            self.assertEqual(int(pcm[3]), 32767)   # 削波保护
+            self.assertEqual(int(pcm[4]), -32767)
+
+    def test_kind_classifier_silence_speech_singing(self):
+        sr = 16000
+        silent = classify_singing_speech(np.zeros(sr * 3, dtype=np.float32), sr)
+        self.assertFalse(silent["active"])
+        self.assertEqual(silent["kind"], "unknown")
+        t = np.arange(sr * 4, dtype=np.float32) / sr
+        # 约 3.2 Hz 的断续音节（谐波脉冲）→ 说话
+        env = (np.sin(2 * np.pi * 3.2 * t) > 0).astype(np.float32)
+        env = np.convolve(env, np.ones(400, dtype=np.float32) / 400.0, mode="same")
+        speech = 0.3 * env * (
+            np.sin(2 * np.pi * 150 * t) + 0.5 * np.sin(2 * np.pi * 300 * t) + 0.3 * np.sin(2 * np.pi * 450 * t)
+        )
+        rs = classify_singing_speech(speech.astype(np.float32), sr)
+        self.assertTrue(rs["active"])
+        self.assertEqual(rs["kind"], "speech")
+        self.assertEqual(rs["label"], "说话")
+        # 平滑长音 + 轻柔音量起伏 → 唱歌
+        env2 = 0.75 + 0.25 * np.sin(2 * np.pi * 5 * t)
+        singing = 0.3 * env2 * (np.sin(2 * np.pi * 330 * t) + 0.5 * np.sin(2 * np.pi * 660 * t))
+        rg = classify_singing_speech(singing.astype(np.float32), sr)
+        self.assertTrue(rg["active"])
+        self.assertEqual(rg["kind"], "singing")
+        self.assertEqual(rg["label"], "唱歌")
+
+    def test_analysis_result_uses_logit_mean_aggregation(self):
+        sr = 16000
+        audio = 0.2 * np.sin(2 * np.pi * 220 * np.arange(sr * 10, dtype=np.float32) / sr)
+        n = len(lite_app._lite_starts(audio))
+        fused_vals = [90.0, 10.0, 10.0] + [10.0] * max(0, n - 3)
+        fake = {
+            "aasist4": [90.0] * n,
+            "spectra": [80.0] * n,
+            "fused": fused_vals[:n],
+            "model_levels": {"aasist4": 90.0, "spectra": 80.0},
+            "errors": {},
+        }
+        with mock.patch.object(lite_app, "_score_window_models", return_value=fake):
+            res = lite_app._analysis_result("abc", "demo.wav", audio, False, 1.2)
+        # 各窗融合概率先转对数几率求均值再过 sigmoid（与完整版一致），不是算术平均
+        p = np.clip(np.asarray(fused_vals[:n]) / 100.0, 1e-4, 1.0 - 1e-4)
+        expected = 100.0 / (1.0 + np.exp(-float(np.mean(np.log(p / (1.0 - p))))))
+        self.assertAlmostEqual(res["ai_probability_pct"], round(expected, 2), places=6)
+        self.assertLess(res["ai_probability_pct"], float(np.mean(fused_vals[:n])) - 3.0)
 
 
 if __name__ == "__main__":
