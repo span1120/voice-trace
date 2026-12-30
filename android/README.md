@@ -6,7 +6,7 @@
 
 ## 1. 安装
 
-- 安装包：发行版附件 `VoiceTrace-Android-v1.43.0.apk`（Debug 签名，可直接侧载；系统要求 Android 8.0+，target 35，ABI：`arm64-v8a` / `x86_64`）；源码构建产物在 `app/build/outputs/apk/debug/app-debug.apk`（`dist/` 与本地产物不入库）。
+- 安装包：按第 10 节从源码构建 `app/build/outputs/apk/debug/app-debug.apk`（Debug 签名，可直接侧载；系统要求 Android 8.0+，target 35，ABI：`arm64-v8a` / `x86_64`）；仓库与 `dist/` 不提交二进制安装包。
 - 手机上允许「安装未知来源应用」，点击 APK 安装即可。
 - 首次打开会申请权限：
   - 麦克风/录音权限（麦克风实时检测必需）；
