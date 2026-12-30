@@ -2751,6 +2751,25 @@ namespace VoiceTraceSetup
                 {
                     shortcutDetail = "已创建快捷方式「" + shortcutName + "」";
                     Log(shortcutDetail + "：" + created);
+                    // v1.42：同时创建桌面「声鉴实时检测悬浮窗」快捷方式（--float 直接拉起置顶小窗，完整版/极速版共用）
+                    try
+                    {
+                        string fdir = Path.GetDirectoryName(created);
+                        if (!String.IsNullOrEmpty(fdir))
+                        {
+                            string floatLnk = Path.Combine(fdir, "声鉴实时检测悬浮窗.lnk");
+                            CreateShortcut(floatLnk, exe, _targetDir, icon, "--float", "声鉴 VoiceTrace — 实时检测悬浮窗（置顶小窗 · 麦克风 / 虚拟跳线实时检测）");
+                            if (File.Exists(floatLnk))
+                            {
+                                shortcutDetail += " + 悬浮窗快捷方式「声鉴实时检测悬浮窗」";
+                                Log("已创建悬浮窗快捷方式：" + floatLnk);
+                            }
+                        }
+                    }
+                    catch (Exception fex)
+                    {
+                        Log("悬浮窗快捷方式未创建（不影响启动，可在启动器或页面点击「悬浮窗模式」）：" + fex.Message);
+                    }
                 }
                 else
                 {
@@ -2779,7 +2798,7 @@ namespace VoiceTraceSetup
             SetDetail(idx, _finishDetail);
         }
 
-        private static void CreateShortcut(string lnk, string target, string workDir, string icon)
+        private static void CreateShortcut(string lnk, string target, string workDir, string icon, string arguments = null, string description = null)
         {
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) throw new Exception("系统未注册 WScript.Shell，无法创建快捷方式");
@@ -2789,7 +2808,10 @@ namespace VoiceTraceSetup
             scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
             scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
             scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon });
-            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证" });
+            if (!String.IsNullOrEmpty(arguments))
+                scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { arguments });
+            string desc = String.IsNullOrEmpty(description) ? "声鉴 VoiceTrace — AI 假唱 / 修音 / 画面取证" : description;
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { desc });
             scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
         }
 

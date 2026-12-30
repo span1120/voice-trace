@@ -258,17 +258,29 @@ function Build-VoiceTraceLauncher {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path -LiteralPath $csc)) { Write-Warn "未找到系统 C# 编译器，跳过启动器编译（不影响使用）"; return $false }
     $srcPath = Join-Path $root 'scripts\portable_launcher.cs'
+    $floatPath = Join-Path $root 'scripts\float_window.cs'
+    $wvCore = Join-Path $root 'scripts\float_host\Microsoft.Web.WebView2.Core.dll'
+    $wvForms = Join-Path $root 'scripts\float_host\Microsoft.Web.WebView2.WinForms.dll'
     $iconPath = Join-Path $root 'scripts\portable_icon.ico'
     if (-not (Test-Path -LiteralPath $srcPath)) { return $false }
+    if (-not (Test-Path -LiteralPath $floatPath) -or -not (Test-Path -LiteralPath $wvCore) -or -not (Test-Path -LiteralPath $wvForms)) {
+        Write-Warn "缺少悬浮窗宿主文件（scripts\float_window.cs 或 scripts\float_host），跳过启动器编译（不影响核心功能）"
+        return $false
+    }
     $exe = Join-Path $root '声鉴VoiceTrace.exe'
-    $tmp = Join-Path $env:TEMP ('voicetrace_launcher_' + [guid]::NewGuid().ToString('N') + '.cs')
+    $sid = [guid]::NewGuid().ToString('N')
+    $tmp = Join-Path $env:TEMP ('voicetrace_launcher_' + $sid + '.cs')
+    $tmpFloat = Join-Path $env:TEMP ('voicetrace_float_' + $sid + '.cs')
+    $bom = New-Object System.Text.UTF8Encoding($true)
     try {
         $src = (Get-Content -LiteralPath $srcPath -Raw -Encoding UTF8).Replace('{{APP_VERSION}}', $appVersion)
-        [IO.File]::WriteAllText($tmp, $src, (New-Object System.Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($tmp, $src, $bom)
+        $floatSrc = Get-Content -LiteralPath $floatPath -Raw -Encoding UTF8
+        [IO.File]::WriteAllText($tmpFloat, $floatSrc, $bom)
         $cscArgs = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001', "/out:$exe")
         if (Test-Path -LiteralPath $iconPath) { $cscArgs += "/win32icon:$iconPath" }
-        $cscArgs += @('/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', $tmp)
-        & $csc @cscArgs | Out-Null
+        $cscArgs += @('/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', "/r:$wvCore", "/r:$wvForms", $tmp, $tmpFloat)
+        & $csc @cscArgs 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $exe)) {
             Write-Ok "已生成启动器：声鉴VoiceTrace.exe"
             return $true
@@ -280,6 +292,7 @@ function Build-VoiceTraceLauncher {
         return $false
     } finally {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpFloat -Force -ErrorAction SilentlyContinue
     }
 }
 

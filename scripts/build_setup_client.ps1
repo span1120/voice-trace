@@ -14,7 +14,7 @@ if (-not $m.Success) { throw 'Cannot read APP_VERSION from core/config.py' }
 $version = $m.Groups[1].Value
 Write-Host "Building VoiceTrace-Setup.exe for v$version"
 
-$srcFiles = @('setup_client.cs', 'setup_doctor.cs', 'setup_client_ui.cs', 'client_launcher.cs')
+$srcFiles = @('setup_client.cs', 'setup_doctor.cs', 'setup_client_ui.cs', 'client_launcher.cs', 'float_window.cs')
 $buildDir = Join-Path $env:TEMP ("voicetrace_setup_build_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 if (-not (Test-Path $dist)) { New-Item -ItemType Directory -Force -Path $dist | Out-Null }
@@ -36,6 +36,11 @@ try {
         $sources += $dst
     }
     $icon = Join-Path $PSScriptRoot 'portable_icon.ico'
+    $wvCore = Join-Path $PSScriptRoot 'float_host\Microsoft.Web.WebView2.Core.dll'
+    $wvForms = Join-Path $PSScriptRoot 'float_host\Microsoft.Web.WebView2.WinForms.dll'
+    if (-not (Test-Path -LiteralPath $wvCore) -or -not (Test-Path -LiteralPath $wvForms)) {
+        throw 'Missing WebView2 assemblies under scripts\float_host (Core / WinForms / WebView2Loader.dll)'
+    }
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
     if (-not (Test-Path $csc)) { throw 'csc.exe not found (.NET Framework 4 required on build machine)' }
@@ -51,7 +56,9 @@ try {
         '/reference:System.Windows.Forms.dll',
         '/reference:System.Management.dll',
         '/reference:System.IO.Compression.dll',
-        '/reference:System.IO.Compression.FileSystem.dll'
+        '/reference:System.IO.Compression.FileSystem.dll',
+        ('/reference:' + $wvCore),
+        ('/reference:' + $wvForms)
     ) + $sources
     $compileOut = & $csc @argsList 2>&1
     if ($LASTEXITCODE -ne 0) {

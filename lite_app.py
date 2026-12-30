@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -53,6 +53,16 @@ from core.live_suspicion import (
     live_level,
 )
 from core.lite_kind import classify_singing_speech
+from core.float_launcher import launch_float_window
+from core.float_clips import (
+    MAX_CLIP_BYTES as FLOAT_CLIP_MAX_BYTES,
+    MAX_CLIP_SECONDS as FLOAT_CLIP_MAX_SECONDS,
+    clips_dir as float_clips_dir,
+    list_clips as float_list_clips,
+    open_clips_dir as float_open_clips_dir,
+    resolve_clip as float_resolve_clip,
+    save_clip as float_save_clip,
+)
 from core.models import ModelManager, calibrate_p_fake, sigmoid, slice_windows
 
 log = logging.getLogger("voicetrace.lite")
@@ -279,6 +289,66 @@ def index() -> FileResponse:
 @app.get("/lite")
 def index_lite() -> FileResponse:
     return index()
+
+
+@app.get("/float")
+def float_window_page() -> FileResponse:
+    """实时检测悬浮窗（TOWER-07 立式声鉴塔）：独立置顶小窗，极速轻量版与完整版共用。"""
+    return FileResponse(str(STATIC_DIR / "float.html"), media_type="text/html; charset=utf-8")
+
+
+@app.post("/api/float/launch")
+def api_float_launch(request: Request) -> dict[str, Any]:
+    """打开原生置顶悬浮窗；源码运行时回退到浏览器独立小窗。"""
+    try:
+        port = int(request.url.port or os.environ.get("VOICETRACE_PORT") or 8766)
+    except Exception:  # noqa: BLE001
+        port = 8766
+    host = (request.url.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        return {"ok": False, "mode": "browser", "fallback_url": "/float?standalone=1&form=case", "message": "在线访问请使用浏览器独立小窗模式。"}
+    return launch_float_window(port, ROOT)
+
+
+@app.get("/api/float/clips")
+def api_float_clips_list() -> dict[str, Any]:
+    """悬浮窗录音存档列表（最近 3 分钟滚动缓存 / 手动录制保存的 WAV）。"""
+    return {
+        "ok": True,
+        "profile": "lite",
+        "dir": str(float_clips_dir()),
+        "max_seconds": int(FLOAT_CLIP_MAX_SECONDS),
+        "clips": float_list_clips(),
+    }
+
+
+@app.post("/api/float/clips")
+async def api_float_clips_save(file: UploadFile = File(...)):
+    """保存悬浮窗缓存的最近一段音频为 WAV 文件。"""
+    data = await file.read(FLOAT_CLIP_MAX_BYTES + 1)
+    try:
+        meta = float_save_clip(file.filename or "", data)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    return {"ok": True, "clip": meta}
+
+
+@app.post("/api/float/clips/open")
+def api_float_clips_open() -> dict[str, Any]:
+    """在系统文件管理器中打开录音保存目录。"""
+    try:
+        path = float_open_clips_dir()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"detail": f"无法打开保存目录：{e}"}, status_code=500)
+    return {"ok": True, "dir": path}
+
+
+@app.get("/api/float/clips/{filename}", response_model=None)
+def api_float_clips_get(filename: str):
+    path = float_resolve_clip(filename)
+    if path is None:
+        return JSONResponse({"detail": "录音文件不存在"}, status_code=404)
+    return FileResponse(str(path), media_type="audio/wav", filename=path.name, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/favicon.ico")

@@ -2,6 +2,8 @@
 
 <img src="static/assets/voicetrace-icon-192.png" width="112" align="right" alt="声鉴 VoiceTrace 应用图标">
 
+> **v1.42 新增（拟物未来机器实时检测悬浮窗 · CASE-05 战术声鉴匣，不改任何已有模型权重、校准函数或阈值）**：为完整版与极速轻量版新增可交互、置顶的实时检测悬浮窗，默认形态为 **CASE-05 战术声鉴匣**（520 × 720），同一套界面与检测逻辑另可旋转切换 TOWER 立式声鉴塔（480 × 768）、TOWER 横控台（760 × 500）、ORBIT-09 环舱（600 × 600）。Windows 安装版 / 便携版由 WebView2 原生宿主承载（置顶、拖动、最小化、关闭、缩放），缺少 WebView2 或源码 / 远程访问时自动回退浏览器独立小窗；完整版 / 极速版页面顶部新增「悬浮窗」入口，启动器新增「悬浮窗模式」与 `--float` 参数，安装器额外创建桌面快捷方式「声鉴实时检测悬浮窗」。悬浮窗复用 `/ws/mic` 实时声音：0–100 指针码表（20 格刻度、60% 黄色刻度线、即时白指针）+ 只绘制当前实时采样最近 0.384 s 的故障风音波（撕裂带 / 像素错位 / 丢帧缝）；可疑度 ≥ 60% 转入报警态（贴合机身轮廓与刻度的红光、整体配色向红偏移、判决旁黄色三角感叹号徽章，不使用整屏红罩或无关外框），≥ 80% 为高危红态。实时检测期间自动维护最近 180 s 的 16 kHz 单声道 16-bit 环形缓存，计时旁「录制」可开始 / 结束录制并存入档案，「存前3分」一键保存最近 3 分钟音频；录音档案舱支持列表、逐条试听 / 停止、打开保存目录、刷新，以及「音频鉴定」一键跳转网页版并提交该录音（完整版 `/?clip=…`，极速版 `/lite?clip=…`）。后端仅接受 16 kHz 单声道 16-bit WAV、≤ 180 s（+2 s 容差）、≤ 8 MB。完整方案、接口与验证见 [`docs/UPGRADE_PLAN_v1.42.md`](docs/UPGRADE_PLAN_v1.42.md)。
+
 > **v1.41 新增（极速轻量版「边算边录 + 真唱/假唱表单 + 唱歌/说话标签」，不改任何已有模型权重、校准函数或阈值）**：实时检测每 1.5 秒复核一个 4.04 秒窗口，**有效人声**自动保存为 16-bit / 16 kHz 单声道 WAV 切片，按完整版 50% 融合 AI 倾向自动归入「**真唱表单**（<50%）」或「**假唱表单**（≥50%）」；30–50% 属「证据不足」区间仍保存在真唱表单并提示人工复核。每条切片自动标注「**唱歌 / 说话**」（新增 `core/lite_kind.py`，纯 numpy 约 5 ms/窗，仅展示不参与评分），可点「▶ 收听」逐条回放或下载 WAV，底部播放条随时停止且同时只播一条。可随时「关闭检测」：先停采集再补收尾窗，状态栏汇总本次录制时长与真唱/假唱条数；15 分钟自动收尾，再次开始新建会话并保留旧切片；支持清空表单。上传报告整段聚合修正为与完整版一致的逐窗融合对数几率均值再过 sigmoid。启动后台预加载双旗舰、CPU 按核数限线程、canvas 不重复重建、每张表单最多 400 行 DOM，降低配置门槛与卡顿。页面顶部与页脚明确提示「轻量版不支持视频鉴定，可下载完整版测试」。完整方案与验证见 [`docs/UPGRADE_PLAN_v1.41.md`](docs/UPGRADE_PLAN_v1.41.md)。
 
 > **v1.40 新增（极速轻量版 + 安装器第三方案，不改任何已有模型权重、评分公式、阈值或判决）**：新增独立轻量应用 `lite_app.py` + `static/lite.*`，只保留两项能力——① **实时声音码表**：麦克风 / 虚拟跳线输入，0.5 秒起每 0.25 秒刷新 0–100 声学可疑度，4 秒窗后 AASIST4 + Spectra 双旗舰后台每 1.5 秒复核接管主表盘；② **上传音频报告**：≤200 MB 文件，分析前 600 秒最多 16 窗，输出整段 AI 概率、档位、双模型分、逐窗表、快速初筛曲线与局限声明的可打印 HTML 报告。安装器 `VoiceTrace-Setup.exe` 新增第三个安装方案「极速轻量版」（CPU 版 PyTorch 约 0.7 GB + 双旗舰模型约 3.4 GB，磁盘至少 8 GB，无 NVIDIA 显卡默认推荐；已有完整版时另装到同盘 `VoiceTraceLite` 不覆盖原安装），启动器自动识别 `profile=lite` 并启动极速版（默认端口 8766，可与完整版 8765 并存）。修复全新 `.venv` 依赖探针被 PowerShell `Stop` 模式中断的问题并补齐轻量依赖 `requests`。完整方案、验证记录与边界见 [`docs/UPGRADE_PLAN_v1.40.md`](docs/UPGRADE_PLAN_v1.40.md)。
@@ -92,7 +94,7 @@
 
 > **开源与社区入口**：[`LICENSE`](LICENSE)（MIT）· [`MODELS.md`](MODELS.md)（模型许可/商用边界）· [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`GOVERNANCE.md`](GOVERNANCE.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md) · [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) · [`README_EN.md`](README_EN.md) · [`开源与发布指南.md`](开源与发布指南.md)。**任何人都可以 fork、修改、再分发与升级（MIT），无需 CLA；模型权重按上游许可单独下载，不在仓库中。**
 
-> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.41.0>，附轻量单文件安装器 `VoiceTrace-Setup.exe`、Windows 一键整合安装包 `VoiceTrace-OneClick-Setup.zip`、源码 zip、引导资源包 `VoiceTrace-Bootstrap-Assets.zip`、独立算力套件 `VoiceTrace-v1.41.0-compute-kit.zip` 与各自 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（发行版 `v1.39.0` 同步附安装器、安装包、源码包与算力套件）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.40.0 https://github.com/span1120/voice-trace.git`。
+> **项目主页 / 下载 / 问题反馈**：GitHub <https://github.com/span1120/voice-trace>（发行版 <https://github.com/span1120/voice-trace/releases/tag/v1.42.0>，附轻量单文件安装器 `VoiceTrace-Setup.exe`、Windows 一键整合安装包 `VoiceTrace-OneClick-Setup.zip`、源码 zip、引导资源包 `VoiceTrace-Bootstrap-Assets.zip`、独立算力套件 `VoiceTrace-v1.42.0-compute-kit.zip` 与各自 `.sha256`）· 国内镜像 Gitee <https://gitee.com/span98/voice-trace>（发行版 `v1.39.0` 同步附安装器、安装包、源码包与算力套件）。源码可直接下载发行版页底部 `Source code (zip)`，或 `git clone --branch v1.40.0 https://github.com/span1120/voice-trace.git`。
 
 ---
 
@@ -132,7 +134,7 @@
 | **没显卡 / 低配电脑 / 只想快速听一下像不像 AI** | **极速轻量版（v1.40）**：同一个 `VoiceTrace-Setup.exe`，安装方案选「极速轻量版」（无 NVIDIA 显卡默认推荐）——只装实时声音码表（麦克风 / 虚拟跳线）+ 上传音频报告，CPU 版 PyTorch，下载约 4.2 GB、磁盘至少 8 GB；不含视频画面、声画一致性、人声分离/修音/同曲鉴定 | [见「方式 A」](#方式-a最推荐普通用户--让-ai-助手代装单文件-voicetrace-setupexe-安装器v138) |
 | 不想装 Python / 依赖，想拷贝即用 | **绿色便携版**：完整解压 `声鉴VoiceTrace-v1.4.1-便携版` 文件夹后双击 `声鉴VoiceTrace.exe`（约 12 GB，需要 NVIDIA 显卡） | [见「绿色便携版」](#绿色便携版拿到-声鉴voicetrace-v141-便携版-文件夹时用这个) |
 | 只想自己从源码跑 / 二次开发 | 克隆仓库后按 `scripts/setup_windows.ps1` 或手动安装步骤执行 | [见「从零安装」](#从零安装新电脑--公开仓库) |
-| **没显卡 / 低配电脑**，或想借用别人显卡 | **算力分离（v1.18）**：在带 NVIDIA 显卡的电脑下载 `VoiceTrace-v1.41.0-compute-kit.zip` 部署无界面算力节点；自己的主软件在「算力设置」填地址与 Key 切到远程算力（离线文件检测 + 同曲鉴定） | [见「独立算力套件与远程算力」](#独立算力套件与远程算力v118不装主界面也能用显卡) · [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
+| **没显卡 / 低配电脑**，或想借用别人显卡 | **算力分离（v1.18）**：在带 NVIDIA 显卡的电脑下载 `VoiceTrace-v1.42.0-compute-kit.zip` 部署无界面算力节点；自己的主软件在「算力设置」填地址与 Key 切到远程算力（离线文件检测 + 同曲鉴定） | [见「独立算力套件与远程算力」](#独立算力套件与远程算力v118不装主界面也能用显卡) · [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
 
 > **关于在线网页版**：目前**不提供官方在线网页版**——作者没有云服务器、域名备案和长期运维的条件，因此暂不把在线版列为可用方式。`deploy/` 等部署代码保留给未来愿意加入的社区朋友共建；有朋友能一起完善并承担部署运维后，再另行公布入口。
 
@@ -157,7 +159,7 @@
 到发行版页面只下载一个约 **250 KB** 的 **`VoiceTrace-Setup.exe`** 双击即可，不需要先解压、装 Python 或敲任何命令：
 
 - GitHub 固定直链：<https://github.com/span1120/voice-trace/releases/latest/download/VoiceTrace-Setup.exe>
-- Gitee：进入 <https://gitee.com/span98/voice-trace/releases/tag/v1.41.0> 下载附件 `VoiceTrace-Setup.exe`
+- Gitee：进入 <https://gitee.com/span98/voice-trace/releases/tag/v1.42.0> 下载附件 `VoiceTrace-Setup.exe`
 
 打开后：**第一步**自动体检本机（Windows 版本、PowerShell、VC++ 运行库、CPU / 内存 / NVIDIA 显卡与显存 / 各盘可用空间 / Python 3.12 / 8765 端口占用 / 网络下载源），缺失的 VC++ 运行库等自动静默补齐，并给出硬件报告与自动推荐方案（完整本地版 / 本地音频优先版 / 极速轻量版：只保留实时声音码表和音频文件报告，CPU 可用）；**第二步**选择安装目录（默认 `D:\VoiceTrace`，并自动推荐空间最充足的盘）；**第三步**点击「一键安装」，安装器会逐项完成并显示进度（共 11 步，仅音频 10 步）：准备安装包（优先本地，回退 Gitee / GitHub；支持 Range 的源自动多线程分段下载，不支持时自动回退单连接）→ 解压源码与小模型 → 写入启动器 → 安装 / 复用 Python 3.12 → 创建虚拟环境 → 安装依赖并真实 import 自检（优先 uv 并行下载，失败自动回退 pip）→ 校验 FFmpeg → 并行下载并校验全部检测模型（多文件 × 多分块并发，显示聚合进度）→ 最终全量自检 → 创建桌面快捷方式 → 自动启动。完成后弹出托盘气泡并响提示音；任意环节失败会**自动清理、修复并重试**（损坏缓存/安装包重下、curl 兜底、旧进程占用自动停止、损坏 `.venv` 重建、损坏 FFmpeg 重装、模型续传重试等），仍失败时弹出通知并写明原因、可执行建议与日志位置。**以后每天使用：双击同一个 `VoiceTrace-Setup.exe` 或桌面图标即可**，它会在已安装目录中直接作为启动器启动引擎，负责就绪 / 异常 / 服务断开通知，关闭窗口即停服。
 
@@ -172,7 +174,7 @@ VoiceTrace-Setup.exe --auto-install --install-dir "D:\VoiceTrace" --profile auto
 到发行版页面下载 **`VoiceTrace-OneClick-Setup.zip`**（约 76 MB；GitHub 与 Gitee `v1.40.0` 发行版均有，另附 `.sha256`）：
 
 - GitHub 固定直链：<https://github.com/span1120/voice-trace/releases/latest/download/VoiceTrace-OneClick-Setup.zip>
-- Gitee：进入 <https://gitee.com/span98/voice-trace/releases/tag/v1.41.0> 下载附件 `VoiceTrace-OneClick-Setup.zip`
+- Gitee：进入 <https://gitee.com/span98/voice-trace/releases/tag/v1.42.0> 下载附件 `VoiceTrace-OneClick-Setup.zip`
 
 **完整解压**后双击 **`安装到D盘并创建快捷方式.bat`**。安装包内已带完整源码、SOFIA / MediaPipe 必需小模型（约 77 MB）、多镜像下载器和一键安装脚本，其余依赖与约 6 GB 大模型自动下载：安装到 **`D:\VoiceTrace`** → 检查显卡与磁盘 → 缺失 Python 3.12 时从华为云 / 淘宝 npm 镜像安装 → 用清华 / 阿里 / 中科大 PyPI 多源安装依赖 → 复用依赖内置 FFmpeg → 自动探测可用 Hugging Face 镜像并分块并发下载模型（断点续传）→ 编译 `声鉴VoiceTrace.exe` 启动器并创建桌面「声鉴 VoiceTrace」快捷方式 → 启动并打开浏览器。关闭启动窗口即停止本机检测服务。
 
@@ -253,7 +255,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\setup_models.py
 ```
 
-> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑目前跑不动。**v1.18 起可在「算力设置」连接可信的远程算力节点**（由另一台带 NVIDIA 显卡的电脑运行 `VoiceTrace-v1.41.0-compute-kit.zip` 内的算力节点）来完成离线文件检测与同曲鉴定，实时麦克风仍需本机算力。**在线网页版暂不提供**——作者目前没有云服务器、域名备案与持续运维的条件，因此不把在线版作为当前可用方式；仓库里的 `deploy/` 仅作为未来社区共建的技术储备，欢迎有条件的社区朋友加入一起完善在线版后再开放。
+> **没有 NVIDIA 显卡的普通用户**：本机完整版需要独立显卡，无 GPU 的电脑目前跑不动。**v1.18 起可在「算力设置」连接可信的远程算力节点**（由另一台带 NVIDIA 显卡的电脑运行 `VoiceTrace-v1.42.0-compute-kit.zip` 内的算力节点）来完成离线文件检测与同曲鉴定，实时麦克风仍需本机算力。**在线网页版暂不提供**——作者目前没有云服务器、域名备案与持续运维的条件，因此不把在线版作为当前可用方式；仓库里的 `deploy/` 仅作为未来社区共建的技术储备，欢迎有条件的社区朋友加入一起完善在线版后再开放。
 
 ### 独立算力套件与远程算力（v1.18：不装主界面也能用显卡）
 
@@ -261,7 +263,7 @@ v1.18.0 把「检测界面」和「显卡算力」拆开：**不想装主界面�
 
 | 你想做的事 | 怎么做 | 入口 |
 | --- | --- | --- |
-| 只下载模型到本地（不启界面、不装完整依赖） | 下载独立算力套件 `VoiceTrace-v1.41.0-compute-kit.zip` 解压后双击 `仅下载模型.bat`；或源码目录运行 `python voice_trace_compute.py download`（模型下到同目录 `models/`，断点续传） | 发行版附件或源码；[`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
+| 只下载模型到本地（不启界面、不装完整依赖） | 下载独立算力套件 `VoiceTrace-v1.42.0-compute-kit.zip` 解压后双击 `仅下载模型.bat`；或源码目录运行 `python voice_trace_compute.py download`（模型下到同目录 `models/`，断点续传） | 发行版附件或源码；[`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
 | 不开 Web 服务、命令行直接检测一个文件 | `python voice_trace_compute.py analyze "原文件.mp4"`，输出结论、综合概率、耗时与 `result.json`/频谱图/帧图/声画图 | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §4 |
 | 把一台带 NVIDIA 显卡的电脑变成算力节点 | 套件解压后双击 `一键部署算力节点.bat` → 再双击 `启动算力节点.bat`；或 `python voice_trace_compute.py serve --host 0.0.0.0 --port 8766`；窗口显示局域网地址与 `vtc_...` API Key | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §3/§6 |
 | 让主软件用另一台电脑的显卡（离线文件检测 + 同曲鉴定） | 主软件顶部 **「算力设置」**（`#/compute`）→ 选「远程算力 API」→ 填节点地址与 API Key → **测试连接** → **保存设置**；结果、图谱自动取回本地，证据切片仍可在本机回放/下载 | [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) §7 |
@@ -305,7 +307,7 @@ VOICETRACE_COMPUTE_KEY="vtc_换成长随机密钥" python voice_trace_compute.py
 | Windows 本机版（自己一键部署） | 有 NVIDIA 显卡的爱好者、媒体、机构 | Windows 10/11 64 位 + 16 GB 内存 + 仅音频 8 GB / **视频全功能 12 GB 起（推荐 16 GB）显存** + 约 25–30 GB 磁盘 | 免费、数据不出本机；**双击 `一键安装并启动.bat`** 自动装好 Python/依赖/FFmpeg/模型、创建桌面快捷方式并打开浏览器；之后双击桌面图标即可；详见 `配置清单.md` |
 | Windows 绿色便携版（解压双击 exe 即用） | 不想装 Python/不想等下载、要拷给别人的用户 | 同上显卡/内存要求；**约 12 GB 磁盘**存放便携文件夹，无需联网安装 | `dist\声鉴VoiceTrace-v1.4.1-便携版\`：内置独立 Python 3.12 + CUDA 依赖 + 模型 + FFmpeg，**双击 `声鉴VoiceTrace.exe`** 自动启动引擎并打开浏览器；启动窗口可「打开检测台 / 停止并退出 / 查看日志」；完整解压后使用，分享时压缩整个文件夹 |
 | 借用远程算力（v1.18） | 没显卡/低配电脑，或想在多台设备间共享一块 GPU | 主软件可启动（不要求本机 NVIDIA 显卡；模型预热可跳过）+ 局域网/HTTPS 可达的算力节点 | 主软件「算力设置」或环境变量 `VOICETRACE_COMPUTE_MODE=remote` + `VOICETRACE_COMPUTE_API_URL` + `VOICETRACE_COMPUTE_API_KEY`；离线文件检测与同曲鉴定交给节点，结果与图谱取回本地，证据切片本地按需生成；**实时麦克风不支持**；详见 [`docs/COMPUTE_NODE.md`](docs/COMPUTE_NODE.md) |
-| 独立算力套件 / 算力节点（v1.18） | 不想装主界面、只想下模型；或愿意出借显卡 | 带 NVIDIA 显卡的 Windows/Linux 电脑（只下载模型则不需要显卡）；约 6 GB 模型磁盘 | 下载 `VoiceTrace-v1.41.0-compute-kit.zip`；双击 `仅下载模型.bat` / `一键部署算力节点.bat` / `启动算力节点.bat`；或 `python voice_trace_compute.py download\|analyze\|serve` |
+| 独立算力套件 / 算力节点（v1.18） | 不想装主界面、只想下模型；或愿意出借显卡 | 带 NVIDIA 显卡的 Windows/Linux 电脑（只下载模型则不需要显卡）；约 6 GB 模型磁盘 | 下载 `VoiceTrace-v1.42.0-compute-kit.zip`；双击 `仅下载模型.bat` / `一键部署算力节点.bat` / `启动算力节点.bat`；或 `python voice_trace_compute.py download\|analyze\|serve` |
 | 轻量/商用版 | 需要大规模开放或商业运营 | 替换非商用模型或取得授权 + 正式运维 | 当前权重为 CC BY-NC 4.0 / 研究许可，不能直接商用 |
 
 **关于在线网页版（暂不提供）**：作者目前没有云 GPU、域名备案与长期运维的条件，因此项目**暂不提供官方在线网页版**，也不把它列为当前可用的安装方式。仓库中的 `Dockerfile`、`docker-compose.yml`、`.env.example` 与 `deploy/` 仅作为未来社区共建的技术储备保留；如果你有云服务资源或后端/运维经验，愿意一起完善面向大众的在线版，欢迎通过 Issue 联系，待条件成熟后再正式开放。公开部署同样受模型非商业许可约束。

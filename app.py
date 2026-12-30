@@ -73,6 +73,17 @@ from core.live_suspicion import (
     live_level,
 )
 from core.tactical_flaw import TACTICAL_FLAW_BOUNDARY, split_tactical_observations
+from core.lite_kind import classify_singing_speech
+from core.float_launcher import launch_float_window
+from core.float_clips import (
+    MAX_CLIP_BYTES as FLOAT_CLIP_MAX_BYTES,
+    MAX_CLIP_SECONDS as FLOAT_CLIP_MAX_SECONDS,
+    clips_dir as float_clips_dir,
+    list_clips as float_list_clips,
+    open_clips_dir as float_open_clips_dir,
+    resolve_clip as float_resolve_clip,
+    save_clip as float_save_clip,
+)
 from core.pipeline import finalize_quick_from_array, process_file, _run_speech_models
 from core.same_song import (
     SAME_SONG_VERSION,
@@ -331,7 +342,7 @@ async def access_gate(request: Request, call_next):
     """设置了 VOICETRACE_ACCESS_CODE 时保护 API；页面/静态资源与口令接口放行。"""
     if _ACCESS_TOKEN:
         path = request.url.path
-        public_paths = ("/", "/api/public-config", "/api/auth", "/favicon.ico", "/static/")
+        public_paths = ("/", "/float", "/api/public-config", "/api/auth", "/favicon.ico", "/static/")
         if path.startswith("/static/") or path in public_paths:
             return await call_next(request)
         if path.startswith("/api/") or path.startswith("/ws/"):
@@ -1461,6 +1472,69 @@ def index():
     return FileResponse(str(f), media_type="text/html; charset=utf-8")
 
 
+@app.get("/float")
+def float_window_page():
+    """实时检测悬浮窗（TOWER-07 立式声鉴塔）：独立小窗页面，完整版与极速轻量版共用。"""
+    f = STATIC_DIR / "float.html"
+    if not f.exists():
+        return HTMLResponse("<h1>声鉴 VoiceTrace · 实时检测悬浮窗</h1><p>悬浮窗页面尚未构建。</p>", status_code=200)
+    return FileResponse(str(f), media_type="text/html; charset=utf-8")
+
+
+@app.post("/api/float/launch")
+def api_float_launch(request: Request):
+    """打开原生置顶悬浮窗；源码运行时回退到浏览器独立小窗。"""
+    try:
+        port = int(request.url.port or PORT)
+    except Exception:  # noqa: BLE001
+        port = int(PORT)
+    host = (request.url.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        return {"ok": False, "mode": "browser", "fallback_url": "/float?standalone=1&form=case", "message": "在线访问请使用浏览器独立小窗模式。"}
+    return launch_float_window(port, ROOT)
+
+
+@app.get("/api/float/clips")
+def api_float_clips_list():
+    """悬浮窗录音存档列表（最近 3 分钟滚动缓存 / 手动录制保存的 WAV）。"""
+    return {
+        "ok": True,
+        "profile": "full",
+        "dir": str(float_clips_dir()),
+        "max_seconds": int(FLOAT_CLIP_MAX_SECONDS),
+        "clips": float_list_clips(),
+    }
+
+
+@app.post("/api/float/clips")
+async def api_float_clips_save(file: UploadFile = File(...)):
+    """保存悬浮窗缓存的最近一段音频为 WAV 文件。"""
+    data = await file.read(FLOAT_CLIP_MAX_BYTES + 1)
+    try:
+        meta = float_save_clip(file.filename or "", data)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    return {"ok": True, "clip": meta}
+
+
+@app.post("/api/float/clips/open")
+def api_float_clips_open():
+    """在系统文件管理器中打开录音保存目录。"""
+    try:
+        path = float_open_clips_dir()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"detail": f"无法打开保存目录：{e}"}, status_code=500)
+    return {"ok": True, "dir": path}
+
+
+@app.get("/api/float/clips/{filename}", response_model=None)
+def api_float_clips_get(filename: str):
+    path = float_resolve_clip(filename)
+    if path is None:
+        return JSONResponse({"detail": "录音文件不存在"}, status_code=404)
+    return FileResponse(str(path), media_type="audio/wav", filename=path.name, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/favicon.ico")
 def favicon():
     ico = STATIC_DIR / "assets" / "favicon.ico"
@@ -2535,6 +2609,21 @@ async def ws_mic(ws: WebSocket):
     model_busy = False
     model_tasks: set[asyncio.Task[Any]] = set()
     window_events: list[dict[str, Any]] = []
+    kind_updates = 0
+    samples_since_kind = 0
+    recent_kind: dict[str, Any] = {
+        "active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别",
+        "confidence": 0.0, "score": 50.0,
+    }
+
+    def _kind_public(k: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "active": bool(k.get("active")),
+            "kind": k.get("kind") or "unknown",
+            "label": k.get("label") or "待识别",
+            "confidence": round(float(k.get("confidence") or 0.0), 1),
+            "score": round(float(k.get("score") or 50.0), 1),
+        }
 
     async def run_model_window(window: np.ndarray, start_t: float, end_t: float, idx: int, fast_pct: float | None, fast_active: bool) -> None:
         nonlocal model_busy
@@ -2548,6 +2637,7 @@ async def ws_mic(ws: WebSocket):
                 "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
                 "fast_active": bool(fast_active),
                 "source": "flagship",
+                "kind": dict(recent_kind),
             }
             window_events.append(ev)
             await send_safe({"type": "mic_window", **ev})
@@ -2596,6 +2686,7 @@ async def ws_mic(ws: WebSocket):
                 rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
                 samples_since_fast += len(x)
                 samples_since_model += len(x)
+                samples_since_kind += len(x)
 
                 # ---- 1) 速度优先：0.5 s 起每 0.25 s 一次轻量声学可疑度 ----
                 if total_samples >= LIVE_FIRST_SCORE_SAMPLES and (fast_scored == 0 or samples_since_fast >= LIVE_HOP_SAMPLES):
@@ -2630,6 +2721,19 @@ async def ws_mic(ws: WebSocket):
                     })
                     fast_scored += 1
                     samples_since_fast = 0
+
+                # ---- 1.5) 自动识别当前更像唱歌还是说话（悬浮窗模式与轻量版共用标签口径） ----
+                if total_samples >= int(1.5 * SR) and (kind_updates == 0 or samples_since_kind >= int(1.5 * SR)):
+                    try:
+                        seg_kind = rolling[-min(len(rolling), WIN_SAMPLES):].copy()
+                        kres = await asyncio.to_thread(classify_singing_speech, seg_kind, SR)
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("mic kind update failed: %s", exc)
+                        kres = {"active": False, "kind": "unknown", "label": "待识别", "confidence": 0.0, "score": 50.0}
+                    recent_kind.update(_kind_public(kres))
+                    await send_safe({"type": "mic_kind", "t": round(total_samples / SR, 2), **_kind_public(kres)})
+                    kind_updates += 1
+                    samples_since_kind = 0
 
                 # ---- 2) 4 秒窗口就绪后：后台异步双旗舰复核，绝不阻塞接收/码表 ----
                 if len(rolling) >= WIN_SAMPLES and (model_scored == 0 or samples_since_model >= int(LIVE_MODEL_HOP_SECONDS * SR)) and not model_busy:
@@ -2672,6 +2776,9 @@ async def ws_mic(ws: WebSocket):
                     model_scored = 0
                     samples_since_model = 0
                     window_events = []
+                    kind_updates = 0
+                    samples_since_kind = 0
+                    recent_kind.update({"active": False, "kind": "unknown", "label": "待识别", "confidence": 0.0, "score": 50.0})
                     await send_safe({"type": "mic_reset"})
                 elif typ == "stop":
                     await cancel_model_tasks()

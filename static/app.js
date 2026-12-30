@@ -8479,6 +8479,32 @@ function initGlobalChrome() {
   sync();
 }
 
+// 打开独立置顶的实时检测悬浮窗（原生桌面窗口；缺失 WebView2 时回退浏览器标签页）
+async function openFloatWindow(btn) {
+  const oldHtml = btn ? btn.innerHTML : '';
+  let popup = null;
+  try { popup = window.open('about:blank', '_blank', 'width=560,height=800'); } catch (e) { popup = null; }
+  if (btn) btn.disabled = true;
+  let data = null;
+  try {
+    const r = await fetch('/api/float/launch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (r.ok) data = await r.json();
+  } catch (e) { data = null; }
+  if (btn) btn.disabled = false;
+  if (data && data.ok && data.mode === 'native') {
+    if (popup) { try { popup.close(); } catch (e) { /* ignore */ } }
+    if (btn) {
+      btn.textContent = '✓ 已打开悬浮窗';
+      setTimeout(() => { btn.innerHTML = oldHtml; }, 2200);
+    }
+    return;
+  }
+  const url = (data && data.fallback_url) || '/float?standalone=1&form=case';
+  if (popup) { try { popup.location.href = url; return; } catch (e) { /* ignore */ } }
+  const w = window.open(url, '_blank', 'width=560,height=800');
+  if (!w) location.href = url;
+}
+
 function startApp() {
   vtAttachPlaybackCoordinator();
   initGlobalChrome();
@@ -8488,12 +8514,35 @@ function startApp() {
   bindAudioEditorModal();
   initUpdater();
   $('#topMicBtn').addEventListener('click', openMic);
+  if ($('#topFloatBtn')) $('#topFloatBtn').addEventListener('click', () => openFloatWindow($('#topFloatBtn')));
   $('#topRecBtn').addEventListener('click', openRecorder);
   window.addEventListener('hashchange', route);
   refreshHealth();
   state.healthTimer = setInterval(refreshHealth, 5000);
   if (!location.hash) location.replace('#/');
   route();
+  consumeFloatClipParam();
+}
+
+async function consumeFloatClipParam() {
+  const params = new URLSearchParams(location.search);
+  const clip = params.get('clip');
+  if (!clip) return;
+  params.delete('clip');
+  const qs = params.toString();
+  try { history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash); } catch (e) { /* ignore */ }
+  setTimeout(async () => {
+    try {
+      const resp = await fetch('/api/float/clips/' + encodeURIComponent(clip), { cache: 'no-store' });
+      if (!resp.ok) throw new Error('录音文件不存在或已删除');
+      const blob = await resp.blob();
+      const file = new File([blob], clip, { type: 'audio/wav' });
+      selectFile(file);
+      startFileAnalysis(file, 'auto');
+    } catch (e) {
+      toast('载入悬浮窗录音失败：' + (e && e.message ? e.message : String(e)), 'err');
+    }
+  }, 80);
 }
 
 function applyPublicConfig(cfg) {

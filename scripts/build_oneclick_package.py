@@ -60,6 +60,16 @@ def check_assets() -> None:
             problems.append(f"缺少 {rel}")
         elif p.stat().st_size != expected:
             problems.append(f"{rel} 大小不符：{p.stat().st_size} != {expected}")
+    for rel in (
+        "static/float.html", "static/float.css", "static/float.js",
+        "core/float_clips.py", "core/float_launcher.py",
+        "scripts/float_window.cs",
+        "scripts/float_host/Microsoft.Web.WebView2.Core.dll",
+        "scripts/float_host/Microsoft.Web.WebView2.WinForms.dll",
+        "scripts/float_host/WebView2Loader.dll",
+    ):
+        if not (ROOT / rel).exists():
+            problems.append(f"缺少悬浮窗必需文件 {rel}")
     if problems:
         raise SystemExit("整合包必需的小模型资源不完整：\n  " + "\n  ".join(problems)
                          + "\n请先运行 scripts/setup_models.py 补齐（或从发行版下载 Bootstrap 资源包）。")

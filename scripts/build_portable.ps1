@@ -57,6 +57,7 @@ if (Test-Path -LiteralPath (Join-Path $root '.cache\sofia_src')) {
     Invoke-Robo (Join-Path $root '.cache\sofia_src') (Join-Path $outFull '.cache\sofia_src')
 }
 Invoke-Robo (Join-Path $root 'data\demos') (Join-Path $outFull 'data\demos')
+Invoke-Robo (Join-Path $root 'scripts\float_host') (Join-Path $outFull 'scripts\float_host')
 New-Item -ItemType Directory -Path (Join-Path $outFull 'data\jobs') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $outFull '.cache\hf') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $outFull '.cache\torch') -Force | Out-Null
@@ -89,13 +90,19 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "未找到 C# 编译器：$csc" }
 $exe = Join-Path $outFull '声鉴VoiceTrace.exe'
 $launcherTmp = Join-Path ([IO.Path]::GetTempPath()) ("VoiceTracePortableLauncher_{0}.cs" -f $PID)
+$floatTmp = Join-Path ([IO.Path]::GetTempPath()) ("VoiceTraceFloatWindow_{0}.cs" -f $PID)
 try {
     $launcherSrc = (Get-Content -LiteralPath (Join-Path $root 'scripts\portable_launcher.cs') -Raw -Encoding UTF8).Replace('{{APP_VERSION}}', $appVersion)
     [IO.File]::WriteAllText($launcherTmp, $launcherSrc, $utf8Bom)
-    & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll $launcherTmp
+    $floatSrc = Get-Content -LiteralPath (Join-Path $root 'scripts\float_window.cs') -Raw -Encoding UTF8
+    [IO.File]::WriteAllText($floatTmp, $floatSrc, $utf8Bom)
+    $wvCore = Join-Path $root 'scripts\float_host\Microsoft.Web.WebView2.Core.dll'
+    $wvForms = Join-Path $root 'scripts\float_host\Microsoft.Web.WebView2.WinForms.dll'
+    & $csc /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$(Join-Path $root 'scripts\portable_icon.ico')" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll "/r:$wvCore" "/r:$wvForms" $launcherTmp $floatTmp
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw '启动器编译失败' }
 } finally {
     if (Test-Path -LiteralPath $launcherTmp) { Remove-Item -LiteralPath $launcherTmp -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $floatTmp) { Remove-Item -LiteralPath $floatTmp -Force -ErrorAction SilentlyContinue }
 }
 
 Write-Host '[6/7] 写入版本标记并核对关键文件…'
@@ -110,6 +117,8 @@ $meta = [ordered]@{
 $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outFull 'portable.json') -Encoding UTF8
 $required = @(
     '声鉴VoiceTrace.exe', 'portable.json', '使用说明.txt',
+    'scripts\float_host\Microsoft.Web.WebView2.Core.dll', 'scripts\float_host\Microsoft.Web.WebView2.WinForms.dll', 'scripts\float_host\WebView2Loader.dll',
+    'static\float.html', 'static\float.css', 'static\float.js',
     'runtime\python\python.exe', 'runtime\python\Lib\site-packages\torch\__init__.py',
     'runtime\python\Lib\site-packages\fastapi\__init__.py', 'runtime\python\Lib\site-packages\uvicorn\__init__.py',
     'core\config.py', 'core\av_sync.py', 'core\updater.py', 'VERSION', 'static\index.html', 'static\app.js',

@@ -1231,6 +1231,32 @@
     else if (state.report) requestAnimationFrame(() => drawReportTimeline(state.report));
   }
 
+  // 打开独立置顶的实时检测悬浮窗（原生桌面窗口；缺失 WebView2 时回退浏览器）
+  async function openFloatWindow(btn) {
+    const oldHtml = btn ? btn.innerHTML : '';
+    let popup = null;
+    try { popup = window.open('about:blank', '_blank', 'width=560,height=800'); } catch (e) { popup = null; }
+    if (btn) btn.disabled = true;
+    let data = null;
+    try {
+      const r = await fetch('/api/float/launch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (r.ok) data = await r.json();
+    } catch (e) { data = null; }
+    if (btn) btn.disabled = false;
+    if (data && data.ok && data.mode === 'native') {
+      if (popup) { try { popup.close(); } catch (e) { /* ignore */ } }
+      if (btn) {
+        btn.textContent = '✓ 已打开悬浮窗';
+        setTimeout(() => { btn.innerHTML = oldHtml; }, 2200);
+      }
+      return;
+    }
+    const url = (data && data.fallback_url) || '/float?standalone=1&form=case';
+    if (popup) { try { popup.location.href = url; return; } catch (e) { /* ignore */ } }
+    const w = window.open(url, '_blank', 'width=560,height=800');
+    if (!w) location.href = url;
+  }
+
   function bind() {
     buildGauge();
     updateRunningUI(false);
@@ -1240,6 +1266,7 @@
     $('btnStart').addEventListener('click', startLive);
     $('btnStop').addEventListener('click', () => stopLive(false));
     if ($('btnClearClips')) $('btnClearClips').addEventListener('click', clearClipForms);
+    if ($('btnFloatWindow')) $('btnFloatWindow').addEventListener('click', () => openFloatWindow($('btnFloatWindow')));
     if ($('btnStopClip')) $('btnStopClip').addEventListener('click', stopClipPlayback);
     ['realBody', 'fakeBody'].forEach((id) => {
       const tb = $(id);
@@ -1266,12 +1293,33 @@
     if ($('btnClearFile')) $('btnClearFile').addEventListener('click', resetFileUI);
     if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', uploadAndAnalyze);
 
+    const clipParam = new URLSearchParams(location.search).get('clip');
+    if (clipParam) autoAnalyzeFloatClip(clipParam);
+
     window.addEventListener('resize', () => { drawTrend(); if (state.report) drawReportTimeline(state.report); });
     window.addEventListener('beforeunload', () => { if (state.running) stopLive(true); });
     window.addEventListener('afterprint', () => { if (state.report) drawReportTimeline(state.report); });
   }
 
-  async function loadStatus() {
+  function autoAnalyzeFloatClip(name) {
+  setTimeout(async () => {
+    try {
+      const resp = await fetch('/api/float/clips/' + encodeURIComponent(name), { cache: 'no-store' });
+      if (!resp.ok) throw new Error('录音文件不存在或已删除');
+      const blob = await resp.blob();
+      const file = new File([blob], name, { type: 'audio/wav' });
+      pickFile(file);
+      const fi = $('filePicked');
+      if (fi) { const sub = fi.querySelector('.file-picked-sub'); if (sub) sub.textContent = '来自悬浮窗录音档案 · 正在提交鉴定'; }
+      uploadAndAnalyze();
+    } catch (e) {
+      setUploadError('载入悬浮窗录音失败：' + (e && e.message ? e.message : String(e)));
+      const dz = $('dropzone'); if (dz) dz.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, 80);
+}
+
+async function loadStatus() {
     try {
       const resp = await fetch('/api/lite/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);

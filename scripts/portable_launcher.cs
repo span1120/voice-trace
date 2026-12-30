@@ -21,6 +21,7 @@ namespace VoiceTracePortable
         private static void Main(string[] args)
         {
             bool noBrowser = false;
+            bool floatMode = false;
             int port = 8765;
             int parsed;
             string envPort = Environment.GetEnvironmentVariable("VOICETRACE_PORT");
@@ -29,9 +30,16 @@ namespace VoiceTracePortable
             foreach (string a in args)
             {
                 if (string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase)) noBrowser = true;
+                if (string.Equals(a, "--float", StringComparison.OrdinalIgnoreCase)) floatMode = true;
                 if (a.StartsWith("--port=", StringComparison.OrdinalIgnoreCase) &&
                     int.TryParse(a.Substring(7), out parsed) && parsed > 0 && parsed < 65536)
                     port = parsed;
+            }
+            if (floatMode)
+            {
+                string baseDirProbe = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+                Environment.ExitCode = VoiceTraceFloat.FloatProgram.Run(baseDirProbe, port);
+                return;
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -58,6 +66,7 @@ namespace VoiceTracePortable
         private Label _lblUrl;
         private ProgressBar _bar;
         private Button _btnOpen;
+        private Button _btnFloat;
         private Button _btnStop;
         private Button _btnLog;
 
@@ -176,7 +185,7 @@ namespace VoiceTracePortable
 
             _btnOpen = new Button();
             _btnOpen.Text = "打开检测台";
-            _btnOpen.Bounds = new Rectangle(30, 262, 168, 44);
+            _btnOpen.Bounds = new Rectangle(30, 262, 140, 44);
             _btnOpen.FlatStyle = FlatStyle.Flat;
             _btnOpen.FlatAppearance.BorderSize = 0;
             _btnOpen.BackColor = Color.FromArgb(45, 212, 191);
@@ -187,9 +196,23 @@ namespace VoiceTracePortable
             _btnOpen.Cursor = Cursors.Hand;
             _btnOpen.Click += delegate { OpenBrowser(); };
 
+            _btnFloat = new Button();
+            _btnFloat.Text = "悬浮窗模式";
+            _btnFloat.Bounds = new Rectangle(178, 262, 148, 44);
+            _btnFloat.FlatStyle = FlatStyle.Flat;
+            _btnFloat.FlatAppearance.BorderSize = 1;
+            _btnFloat.FlatAppearance.BorderColor = Color.FromArgb(45, 212, 191);
+            _btnFloat.BackColor = Color.FromArgb(16, 42, 48);
+            _btnFloat.ForeColor = Color.FromArgb(125, 240, 226);
+            _btnFloat.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold, GraphicsUnit.Point);
+            _btnFloat.UseVisualStyleBackColor = false;
+            _btnFloat.Enabled = false;
+            _btnFloat.Cursor = Cursors.Hand;
+            _btnFloat.Click += delegate { LaunchFloat(); };
+
             _btnStop = new Button();
             _btnStop.Text = "停止并退出";
-            _btnStop.Bounds = new Rectangle(212, 262, 148, 44);
+            _btnStop.Bounds = new Rectangle(334, 262, 116, 44);
             _btnStop.FlatStyle = FlatStyle.Flat;
             _btnStop.FlatAppearance.BorderSize = 1;
             _btnStop.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
@@ -202,7 +225,7 @@ namespace VoiceTracePortable
 
             _btnLog = new Button();
             _btnLog.Text = "查看日志";
-            _btnLog.Bounds = new Rectangle(374, 262, 108, 44);
+            _btnLog.Bounds = new Rectangle(458, 262, 90, 44);
             _btnLog.FlatStyle = FlatStyle.Flat;
             _btnLog.FlatAppearance.BorderSize = 1;
             _btnLog.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
@@ -226,6 +249,7 @@ namespace VoiceTracePortable
             Controls.Add(_bar);
             Controls.Add(_lblHint);
             Controls.Add(_btnOpen);
+            Controls.Add(_btnFloat);
             Controls.Add(_btnStop);
             Controls.Add(_btnLog);
             Controls.Add(_lblUrl);
@@ -494,6 +518,7 @@ namespace VoiceTracePortable
                     _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。关闭本窗口或点「停止并退出」会停止检测引擎。";
                 }
                 _btnOpen.Enabled = true;
+            _btnFloat.Enabled = true;
                 _btnOpen.BackColor = Color.FromArgb(45, 212, 191);
                 _btnOpen.ForeColor = Color.FromArgb(6, 32, 28);
                 _lblUrl.Text = _url;
@@ -520,6 +545,7 @@ namespace VoiceTracePortable
                 _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
                 _lblHint.Text = message;
                 _btnOpen.Enabled = false;
+                _btnFloat.Enabled = false;
                 _btnStop.Text = "退出";
             }
             catch { }
@@ -534,6 +560,23 @@ namespace VoiceTracePortable
             catch (Exception ex)
             {
                 MessageBox.Show(this, "无法自动打开浏览器：\n" + ex.Message + "\n\n请手动在浏览器打开：\n" + _url,
+                    "声鉴 VoiceTrace", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // v1.42：打开独立置顶的「实时检测悬浮窗」；本窗口保持运行负责引擎生命周期
+        private void LaunchFloat()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, "--float --port=" + _port);
+                psi.UseShellExecute = false;
+                psi.WorkingDirectory = _baseDir;
+                Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "无法打开实时检测悬浮窗：\n" + ex.Message + "\n\n也可以点击「打开检测台」后在页面顶部点击「悬浮窗模式」。",
                     "声鉴 VoiceTrace", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -601,6 +644,7 @@ namespace VoiceTracePortable
                 _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
                 _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请关闭本窗口后重新双击 声鉴VoiceTrace.exe。";
                 _btnOpen.Enabled = false;
+                _btnFloat.Enabled = false;
                 _btnStop.Text = "退出";
             }
             catch { }
