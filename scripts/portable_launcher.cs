@@ -1,6 +1,6 @@
 // 声鉴 VoiceTrace 便携版启动器（C# 5 / .NET Framework 4 WinForms，由 scripts/build_portable.ps1 编译）
 // 功能：双击后检查本机引擎 → 隐藏启动内置 Python/Uvicorn → 轮询健康检查 → 自动打开浏览器；
-//       窗口提供“打开检测台 / 停止并退出 / 查看日志”，退出时停止由便携版启动的引擎。
+//       窗口提供“打开检测台 / 停止并退出 / 查看日志”，点主窗口 × 最小化到系统托盘继续运行，「停止并退出」或托盘菜单退出时才停止引擎。
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -77,6 +77,9 @@ namespace VoiceTracePortable
         private int _lastShownSec = -1;
         private System.Windows.Forms.Timer _watchTimer;
         private int _watchFails = 0;
+        private NotifyIcon _tray;
+        private bool _exiting;
+        private bool _trayHintShown;
 
         public LauncherForm(int port, bool noBrowser)
         {
@@ -93,6 +96,7 @@ namespace VoiceTracePortable
             _url = "http://127.0.0.1:" + _port + "/";
 
             BuildUi();
+            BuildTray();
             _watchTimer = new System.Windows.Forms.Timer();
             _watchTimer.Interval = 2500;
             _watchTimer.Tick += delegate { WatchHealth(); };
@@ -221,7 +225,7 @@ namespace VoiceTracePortable
             _btnStop.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
             _btnStop.UseVisualStyleBackColor = false;
             _btnStop.Cursor = Cursors.Hand;
-            _btnStop.Click += delegate { Close(); };
+            _btnStop.Click += delegate { RequestExit(); };
 
             _btnLog = new Button();
             _btnLog.Text = "查看日志";
@@ -253,6 +257,76 @@ namespace VoiceTracePortable
             Controls.Add(_btnStop);
             Controls.Add(_btnLog);
             Controls.Add(_lblUrl);
+        }
+
+        private void BuildTray()
+        {
+            try
+            {
+                ContextMenuStrip menu = new ContextMenuStrip();
+                ToolStripMenuItem openWindow = new ToolStripMenuItem("打开主窗口");
+                openWindow.Font = new Font(openWindow.Font, FontStyle.Bold);
+                openWindow.Click += delegate { Ui(delegate { ShowMainWindow(); }); };
+                ToolStripMenuItem openBrowser = new ToolStripMenuItem("打开检测台");
+                openBrowser.Click += delegate
+                {
+                    Ui(delegate
+                    {
+                        if (_btnOpen.Enabled)
+                        {
+                            ShowMainWindow();
+                            OpenBrowser();
+                        }
+                    });
+                };
+                ToolStripMenuItem stopExit = new ToolStripMenuItem("停止并退出");
+                stopExit.Click += delegate { Ui(delegate { RequestExit(); }); };
+                menu.Items.Add(openWindow);
+                menu.Items.Add(openBrowser);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(stopExit);
+
+                _tray = new NotifyIcon();
+                _tray.Icon = Icon != null ? Icon : SystemIcons.Information;
+                _tray.Text = "声鉴 VoiceTrace";
+                _tray.ContextMenuStrip = menu;
+                _tray.Visible = true;
+                _tray.DoubleClick += delegate { Ui(delegate { ShowMainWindow(); }); };
+            }
+            catch { _tray = null; }
+        }
+
+        private void NotifyTray(string title, string text)
+        {
+            try
+            {
+                if (_tray == null) return;
+                _tray.BalloonTipTitle = title;
+                _tray.BalloonTipText = text;
+                _tray.BalloonTipIcon = ToolTipIcon.Info;
+                _tray.ShowBalloonTip(5000);
+            }
+            catch { }
+        }
+
+        private void ShowMainWindow()
+        {
+            try
+            {
+                Show();
+                ShowInTaskbar = true;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                Activate();
+                BringToFront();
+            }
+            catch { }
+        }
+
+        private void RequestExit()
+        {
+            _exiting = true;
+            try { if (_tray != null) _tray.Visible = false; } catch { }
+            Close();
         }
 
         private void BeginInitialize()
@@ -342,7 +416,7 @@ namespace VoiceTracePortable
                 {
                     Ui(delegate
                     {
-                        OnFailed("等待超过 " + timeoutSec + " 秒引擎仍未就绪。请点「查看日志」查看模型加载日志；若为首次启动，可关闭后重试。");
+                        OnFailed("等待超过 " + timeoutSec + " 秒引擎仍未就绪。请点「查看日志」查看模型加载日志；若为首次启动，可点「停止并退出」后重试。");
                     });
                     return;
                 }
@@ -507,7 +581,7 @@ namespace VoiceTracePortable
             _lblStatus.ForeColor = Color.FromArgb(226, 232, 240);
             _lblStatus.Text = "正在启动本地检测引擎…  已等待 " + elapsed + " 秒";
             _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
-            _lblHint.Text = "正在加载检测模型（首次约 20–40 秒，显卡首次编译可能稍久）。请不要关闭本窗口。检测全程在本机完成，不上传云端。";
+            _lblHint.Text = "正在加载检测模型（首次约 20–40 秒，显卡首次编译可能稍久）。关闭窗口会最小化到托盘继续加载。检测全程在本机完成，不上传云端。";
         }
 
         private void OnReady(string health, bool ours, bool alreadyRunning)
@@ -526,12 +600,12 @@ namespace VoiceTracePortable
                 if (alreadyRunning && !ours)
                 {
                     _btnStop.Text = "停止并退出";
-                    _lblHint.Text = "检测到本机 " + _port + " 端口已有声鉴引擎在运行（可能来自开发服务或另一个启动窗口）。关闭本窗口时会一并停止该引擎；想继续使用请保持本窗口打开。";
+                    _lblHint.Text = "检测到本机 " + _port + " 端口已有声鉴引擎在运行（可能来自开发服务或另一个启动窗口）。关闭本窗口会最小化到系统托盘并保持运行；需要停止引擎时请点「停止并退出」或右键托盘图标退出。";
                 }
                 else
                 {
                     _btnStop.Text = "停止并退出";
-                    _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。关闭本窗口或点「停止并退出」会停止检测引擎。";
+                    _lblHint.Text = "检测全程在本机完成，结果和日志保存在同目录的 data 文件夹里。关闭本窗口（×）会最小化到系统托盘继续运行；点「停止并退出」或右键托盘图标才会停止检测引擎。";
                 }
                 _btnOpen.Enabled = true;
             _btnFloat.Enabled = true;
@@ -658,7 +732,7 @@ namespace VoiceTracePortable
                 _lblStatus.ForeColor = Color.FromArgb(251, 191, 36);
                 _lblStatus.Text = "● 引擎已停止";
                 _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
-                _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请关闭本窗口后重新双击 声鉴VoiceTrace.exe。";
+                _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请点「停止并退出」退出本窗口后重新双击 声鉴VoiceTrace.exe。";
                 _btnOpen.Enabled = false;
                 _btnFloat.Enabled = false;
                 _btnStop.Text = "退出";
@@ -749,12 +823,26 @@ namespace VoiceTracePortable
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
+            // 点主窗口的 × 只隐藏到系统托盘，检测引擎继续运行；只有「停止并退出」/托盘菜单退出/系统关机才真正退出
+            if (!_exiting && e.CloseReason == CloseReason.UserClosing && _tray != null)
+            {
+                e.Cancel = true;
+                Hide();
+                if (!_trayHintShown)
+                {
+                    _trayHintShown = true;
+                    NotifyTray("声鉴 VoiceTrace 已在托盘运行",
+                        "主窗口已最小化到系统托盘，检测引擎继续运行。双击托盘图标可重新打开主窗口；右键托盘图标可停止并退出。");
+                }
+                return;
+            }
             try { if (_watchTimer != null) _watchTimer.Stop(); } catch { }
+            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch { }
             if (_server != null)
             {
                 if (!_server.HasExited) StopOwnedServer();
             }
-            // 自动更新后引擎可能已由重启助手接管（不再是 _server 子进程）；关闭启动器时也一并停止本机声鉴服务
+            // 自动更新后引擎可能已由重启助手接管（不再是 _server 子进程）；退出启动器时也一并停止本机声鉴服务
             StopExistingEngine();
         }
     }
