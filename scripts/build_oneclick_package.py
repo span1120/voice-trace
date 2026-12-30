@@ -28,7 +28,7 @@ REQUIRED_ASSETS = {
 }
 
 ROOT_FILES = [
-    "app.py", "voice_trace_compute.py", "VERSION", "requirements.txt", "LICENSE",
+    "app.py", "lite_app.py", "voice_trace_compute.py", "VERSION", "requirements.txt", "requirements-lite.txt", "LICENSE",
     "README.md", "README_EN.md", "快速上手.txt", "配置清单.md",
     "MODELS.md", "TECHNICAL_REPORT.md", "CHANGELOG.md", "RELEASE_NOTES.md",
     "THIRD_PARTY_NOTICES.md", "CITATION.cff", "SECURITY.md", "CONTRIBUTING.md",

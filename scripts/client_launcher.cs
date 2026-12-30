@@ -21,7 +21,9 @@ namespace VoiceTraceClient
         public static int Run(string[] args)
         {
             bool noBrowser = false;
-            int port = 8765;
+            string baseDirProbe = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            // 极速轻量版使用 8766，避免与同机安装的完整版（8765）同时运行时误连到对方引擎
+            int port = LauncherForm.IsLiteInstall(baseDirProbe) ? 8766 : 8765;
             int parsed;
             string envPort = Environment.GetEnvironmentVariable("VOICETRACE_PORT");
             if (!string.IsNullOrEmpty(envPort) && int.TryParse(envPort, out parsed) && parsed > 0 && parsed < 65536)
@@ -43,6 +45,7 @@ namespace VoiceTraceClient
         private readonly int _port;
         private readonly bool _noBrowser;
         private readonly string _baseDir;
+        private readonly bool _isLite;
         private readonly string _pythonExe;
         private readonly string _pidFile;
         private readonly string _outLog;
@@ -71,11 +74,32 @@ namespace VoiceTraceClient
         private NotifyIcon _tray;
         private bool _readyNotified;
 
+        internal static bool IsLiteInstall(string baseDir)
+        {
+            try
+            {
+                string info = Path.Combine(baseDir, Path.Combine("data", "install_info.txt"));
+                if (File.Exists(info))
+                {
+                    foreach (string line in File.ReadAllLines(info))
+                    {
+                        string s = line == null ? "" : line.Trim();
+                        if (s.StartsWith("profile=", StringComparison.OrdinalIgnoreCase))
+                            return s.Substring(8).Trim().ToLowerInvariant() == "lite";
+                    }
+                }
+                // 兜底：只有 lite_app.py 而没有 app.py 的目录按极速版处理
+                return File.Exists(Path.Combine(baseDir, "lite_app.py")) && !File.Exists(Path.Combine(baseDir, "app.py"));
+            }
+            catch { return false; }
+        }
+
         public LauncherForm(int port, bool noBrowser)
         {
             _port = port;
             _noBrowser = noBrowser;
             _baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            _isLite = IsLiteInstall(_baseDir);
             // 绿色便携版使用内置 runtime；在线一键安装版使用 .venv
             string runtimePy = Path.Combine(_baseDir, Path.Combine("runtime", Path.Combine("python", "python.exe")));
             string venvPy = Path.Combine(_baseDir, Path.Combine(".venv", Path.Combine("Scripts", "python.exe")));
@@ -92,6 +116,11 @@ namespace VoiceTraceClient
             _watchTimer.Tick += delegate { WatchHealth(); };
             Shown += delegate { BeginInitialize(); };
             FormClosing += OnFormClosing;
+        }
+
+        private string AppTitle
+        {
+            get { return _isLite ? "声鉴 VoiceTrace 极速版" : "声鉴 VoiceTrace"; }
         }
 
         private string ReadDisplayVersion()
@@ -127,12 +156,12 @@ namespace VoiceTraceClient
                 }
             }
             catch { }
-            return "1.39.0";
+            return "1.40.0";
         }
 
         private void BuildUi()
         {
-            Text = "声鉴 VoiceTrace";
+            Text = AppTitle;
             ClientSize = new Size(640, 372);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -145,13 +174,13 @@ namespace VoiceTraceClient
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             _lblTitle = new Label();
-            _lblTitle.Text = "声鉴 VoiceTrace";
+            _lblTitle.Text = AppTitle;
             _lblTitle.Font = new Font("Microsoft YaHei UI", 21F, FontStyle.Bold, GraphicsUnit.Point);
             _lblTitle.ForeColor = Color.White;
             _lblTitle.Bounds = new Rectangle(30, 20, 580, 42);
 
             _lblSub = new Label();
-            _lblSub.Text = "AI 假唱 · 修音 · 画面 AI 检测  |  VoiceTrace v" + ReadDisplayVersion();
+            _lblSub.Text = (_isLite ? "实时声音码表 · 音频文件报告  |  VoiceTrace 极速版 v" : "AI 假唱 · 修音 · 画面 AI 检测  |  VoiceTrace v") + ReadDisplayVersion();
             _lblSub.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             _lblSub.ForeColor = Color.FromArgb(45, 212, 191);
             _lblSub.Bounds = new Rectangle(32, 64, 580, 22);
@@ -172,7 +201,7 @@ namespace VoiceTraceClient
             _bar.MarqueeAnimationSpeed = 25;
 
             _lblHint = new Label();
-            _lblHint.Text = "首次启动需要加载模型，约 20–40 秒（显卡首次编译可能稍久）。检测全程在本机完成，不上传云端。";
+            _lblHint.Text = _isLite ? "首次启动需要加载双旗舰模型，约 10–30 秒（CPU 也可运行）。检测全程在本机完成，不上传云端。" : "首次启动需要加载模型，约 20–40 秒（显卡首次编译可能稍久）。检测全程在本机完成，不上传云端。";
             _lblHint.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
             _lblHint.Bounds = new Rectangle(30, 180, 580, 70);
@@ -254,7 +283,7 @@ namespace VoiceTraceClient
             {
                 _tray = new NotifyIcon();
                 _tray.Icon = Icon != null ? Icon : SystemIcons.Information;
-                _tray.Text = "声鉴 VoiceTrace";
+                _tray.Text = AppTitle;
                 _tray.Visible = true;
                 _tray.BalloonTipClicked += delegate
                 {
@@ -433,7 +462,7 @@ namespace VoiceTraceClient
 
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = _pythonExe;
-            psi.Arguments = "-m uvicorn app:app --host 127.0.0.1 --port " + _port;
+            psi.Arguments = "-m uvicorn " + (_isLite ? "lite_app:app" : "app:app") + " --host 127.0.0.1 --port " + _port;
             psi.WorkingDirectory = _baseDir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -552,7 +581,7 @@ namespace VoiceTraceClient
             _lblStatus.ForeColor = Color.FromArgb(226, 232, 240);
             _lblStatus.Text = "正在启动本地检测引擎…  已等待 " + elapsed + " 秒";
             _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
-            _lblHint.Text = "正在加载检测模型（首次约 20–40 秒，显卡首次编译可能稍久）。请不要关闭本窗口。检测全程在本机完成，不上传云端。";
+            _lblHint.Text = _isLite ? "正在加载双旗舰模型（首次约 10–30 秒，CPU 也可运行）。请不要关闭本窗口。检测全程在本机完成，不上传云端。" : "正在加载检测模型（首次约 20–40 秒，显卡首次编译可能稍久）。请不要关闭本窗口。检测全程在本机完成，不上传云端。";
         }
 
         private void OnReady(string health, bool ours, bool alreadyRunning)
@@ -587,7 +616,7 @@ namespace VoiceTraceClient
                 if (!_readyNotified)
                 {
                     _readyNotified = true;
-                    Notify("声鉴 VoiceTrace 已就绪",
+                    Notify(AppTitle + " 已就绪",
                         alreadyRunning ? "检测到本机检测引擎正在运行，检测台已可使用。" : "本地检测引擎已启动并完成模型加载，现在可以开始鉴定。",
                         ToolTipIcon.Info, true);
                 }
@@ -615,7 +644,7 @@ namespace VoiceTraceClient
                 _btnStop.Text = "退出";
             }
             catch { }
-            Notify("声鉴 VoiceTrace 启动异常", message, ToolTipIcon.Error, true);
+            Notify(AppTitle + " 启动异常", message, ToolTipIcon.Error, true);
         }
 
         private void OpenBrowser()
@@ -705,12 +734,12 @@ namespace VoiceTraceClient
                 _lblStatus.ForeColor = Color.FromArgb(251, 191, 36);
                 _lblStatus.Text = "● 引擎已停止";
                 _lblHint.ForeColor = Color.FromArgb(203, 213, 225);
-                _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请关闭本窗口后重新双击 声鉴VoiceTrace.exe。";
+                _lblHint.Text = "本地检测引擎已关闭（可能由另一个启动窗口或外部停止）。如需继续使用，请关闭本窗口后重新双击 " + AppTitle + " 快捷方式或 声鉴VoiceTrace.exe。";
                 _btnOpen.Enabled = false;
                 _btnStop.Text = "退出";
             }
             catch { }
-            Notify("声鉴 VoiceTrace 服务已断开",
+            Notify(AppTitle + " 服务已断开",
                 "本地检测引擎已停止（可能异常退出或被其他窗口/外部关闭）。请重新双击 声鉴VoiceTrace.exe 启动服务；如正在鉴定，请重新提交任务。",
                 ToolTipIcon.Warning, true);
         }
@@ -730,7 +759,8 @@ namespace VoiceTraceClient
                         object cmdObj = mo["CommandLine"];
                         string cmd = cmdObj == null ? "" : cmdObj.ToString();
                         if (cmd.IndexOf("uvicorn", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                            cmd.IndexOf("app:app", StringComparison.OrdinalIgnoreCase) >= 0)
+                            (cmd.IndexOf("lite_app:app", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             cmd.IndexOf("app:app", StringComparison.OrdinalIgnoreCase) >= 0))
                             return true;
                     }
                 }

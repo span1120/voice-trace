@@ -785,7 +785,7 @@ async function renderComputeSettings(token) {
     <div class="panel compute-guide">
       <div class="panel-head"><h3>${icon('cpu', 17)} 没有高性能电脑？把别人的显卡「借」过来</h3><span class="chip cyan">独立算力套件</span></div>
       <div class="compute-steps">
-        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.39.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
+        <div><b>① 在带显卡的电脑下载算力套件</b><span>到开源发行版页面下载 <code>VoiceTrace-v${esc(state.health?.version || '1.40.0')}-compute-kit.zip</code> 并解压（不需要安装主软件界面）。<br><a href="https://gitee.com/span98/voice-trace/releases" target="_blank" rel="noopener">Gitee 发行版</a> · <a href="https://github.com/span1120/voice-trace/releases" target="_blank" rel="noopener">GitHub Releases</a></span></div>
         <div><b>② 部署节点</b><span>只想拿模型：双击 <code>仅下载模型.bat</code>，模型下到同目录 <code>models\\</code>；<br>想让这台电脑提供算力：双击 <code>一键部署算力节点.bat</code>，完成后双击 <code>启动算力节点.bat</code>。</span></div>
         <div><b>③ 记下地址与 Key</b><span>启动窗口会显示节点电脑的局域网地址（如 <code>http://192.168.1.20:8766</code>）和 <code>vtc_...</code> 开头的 API Key；防火墙询问时允许「专用网络」。</span></div>
         <div><b>④ 填地址并切换</b><span>选「远程算力 API」→ 填好 API 地址与 Key → 点「测试连接」→ 点「保存设置」，状态栏会变成「远程算力 · 显卡型号」。</span></div>
@@ -909,7 +909,7 @@ function renderHome() {
   const cards = state.health?.model_cards || MODEL_DEFAULT_CARDS;
   $('#app').innerHTML = `
   <section class="hero reveal">
-    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.39.0')}</div>
+    <div class="eyebrow">VOICE FORENSICS LAB · ${esc(state.health?.version ? 'v' + state.health.version : 'v1.40.0')}</div>
     <h1 class="hero-title">这段声音，是<span class="grad">真人</span>还是 <span class="grad">AI</span>？</h1>
     <p class="hero-sub">上传任意带声音的音频或视频：<b>AASIST4 + Spectra-AASIST3 双旗舰滑窗独立投票</b>，歌曲叠加 <b>SOFIA 人声专项</b> 与 Demucs 人声分离；再叠加修音、生理约束、咬字、环境、语气共鸣、口腔状态、预备动作、多声源、口音拟态、麦克风持握、高跳跃口型、舞台动作与廉价 AI 机械感等<b>二十余项可解释旁证</b>。视频另做逐帧画面 AI 检测与 MediaPipe 声画一致性；每条证据可追溯原视频/音频切片，新增<b>疑点时间轴总览</b>与<b>互动辨假记录附带</b>，既告诉你「像不像 AI」，也告诉你「该先听哪一秒、为什么」。</p>
     <div class="hero-stats">

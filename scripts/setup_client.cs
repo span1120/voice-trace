@@ -159,6 +159,7 @@ namespace VoiceTraceSetup
         public List<DriveItem> Drives = new List<DriveItem>();
         public string ExistingDir = "";
         public string ExistingVersion = "";
+        public string ExistingProfile = "";
         public bool Python312;
         public string PythonDisplay = "";
         public string RecommendedDir = "";
@@ -413,6 +414,20 @@ namespace VoiceTraceSetup
                     {
                         h.ExistingDir = dir;
                         h.ExistingVersion = File.ReadAllText(Path.Combine(dir, "VERSION")).Trim();
+                        try
+                        {
+                            string infoPath = Path.Combine(dir, @"data\install_info.txt");
+                            if (File.Exists(infoPath))
+                            {
+                                foreach (string line in File.ReadAllLines(infoPath))
+                                {
+                                    if (line.StartsWith("profile=", StringComparison.OrdinalIgnoreCase))
+                                        h.ExistingProfile = line.Substring(8).Trim().ToLowerInvariant();
+                                }
+                            }
+                        }
+                        catch { }
+                        if (String.IsNullOrEmpty(h.ExistingProfile)) h.ExistingProfile = "full";
                         break;
                     }
                 }
@@ -457,7 +472,11 @@ namespace VoiceTraceSetup
         {
             const double needFull = 22.0;
             const double needAudio = 18.0;
+            const double needLite = 8.0;
             bool canFull = h.HasNvidia && h.VramMb >= 11500;
+            bool canAudioGpu = h.HasNvidia && h.VramMb >= 7500;
+            string baseProfile = canFull ? "full" : (canAudioGpu ? "audio" : "lite");
+            double baseNeed = baseProfile == "full" ? needFull : (baseProfile == "audio" ? needAudio : needLite);
 
             DriveItem existingDrive = String.IsNullOrEmpty(h.ExistingDir) ? null : h.FindDrive(h.ExistingDir);
             DriveItem dDrive = null;
@@ -472,8 +491,8 @@ namespace VoiceTraceSetup
             }
             if (dDrive == null && existingDrive == null) dDrive = maxDrive;
 
-            h.RecommendedProfile = canFull ? "full" : "audio";
-            h.RequiredFreeGb = canFull ? needFull : needAudio;
+            h.RecommendedProfile = baseProfile;
+            h.RequiredFreeGb = baseNeed;
 
             string dir = "";
             if (existingDrive != null)
@@ -483,60 +502,108 @@ namespace VoiceTraceSetup
             else
             {
                 DriveItem pick = null;
-                double need = canFull ? needFull : needAudio;
-                if (dDrive != null && dDrive.FreeGb >= need) pick = dDrive;
-                else if (maxDrive != null && maxDrive.FreeGb >= need) pick = maxDrive;
+                if (dDrive != null && dDrive.FreeGb >= baseNeed) pick = dDrive;
+                else if (maxDrive != null && maxDrive.FreeGb >= baseNeed) pick = maxDrive;
                 else pick = dDrive ?? maxDrive;
                 if (pick != null) dir = Path.Combine(pick.Root, "VoiceTrace");
             }
             h.RecommendedDir = String.IsNullOrEmpty(dir) ? @"D:\VoiceTrace" : dir;
 
+            DriveItem rd = h.FindDrive(h.RecommendedDir);
+            string reason = "";
             if (canFull)
             {
-                DriveItem rd = h.FindDrive(h.RecommendedDir);
                 if (rd != null && rd.FreeGb < needFull)
                 {
-                    h.RecommendedProfile = "audio";
-                    h.RequiredFreeGb = needAudio;
-                    h.Reason = String.Format(CultureInfo.InvariantCulture,
-                        "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「本地音频优先版」。", h.VramMb / 1024.0, needFull);
+                    if (rd.FreeGb >= needAudio)
+                    {
+                        h.RecommendedProfile = "audio";
+                        h.RequiredFreeGb = needAudio;
+                        reason = String.Format(CultureInfo.InvariantCulture,
+                            "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「本地音频优先版」。", h.VramMb / 1024.0, needFull);
+                    }
+                    else if (rd.FreeGb >= needLite)
+                    {
+                        h.RecommendedProfile = "lite";
+                        h.RequiredFreeGb = needLite;
+                        reason = String.Format(CultureInfo.InvariantCulture,
+                            "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「极速轻量版」（实时码表 + 音频文件报告，约 {2} GB）。", h.VramMb / 1024.0, needFull, needLite);
+                    }
+                    else
+                    {
+                        h.RecommendedProfile = "audio";
+                        h.RequiredFreeGb = needAudio;
+                        reason = String.Format(CultureInfo.InvariantCulture,
+                            "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「本地音频优先版」。", h.VramMb / 1024.0, needFull);
+                    }
                 }
                 else
                 {
-                    h.Reason = String.Format(CultureInfo.InvariantCulture,
+                    reason = String.Format(CultureInfo.InvariantCulture,
                         "检测到 NVIDIA 显卡（约 {0} GB 显存），满足视频全功能要求，自动推荐「完整本地版」。", h.VramMb / 1024.0);
                 }
             }
-            else if (h.HasNvidia && h.VramMb >= 7500)
+            else if (canAudioGpu)
             {
-                h.RecommendedProfile = "audio";
-                h.RequiredFreeGb = needAudio;
-                h.Reason = String.Format(CultureInfo.InvariantCulture,
-                    "检测到 NVIDIA 显卡（约 {0} GB 显存）：可流畅运行本地音频/歌唱/修音/同曲鉴定，自动跳过画面 AI 模型，选择「本地音频优先版」。", h.VramMb / 1024.0);
+                if (rd != null && rd.FreeGb < needAudio && rd.FreeGb >= needLite)
+                {
+                    h.RecommendedProfile = "lite";
+                    h.RequiredFreeGb = needLite;
+                    reason = String.Format(CultureInfo.InvariantCulture,
+                        "检测到 NVIDIA 显卡（约 {0} GB 显存），但目标盘可用空间不足 {1} GB，自动推荐「极速轻量版」（实时码表 + 音频文件报告，约 {2} GB）。", h.VramMb / 1024.0, needAudio, needLite);
+                }
+                else
+                {
+                    h.RecommendedProfile = "audio";
+                    h.RequiredFreeGb = needAudio;
+                    reason = String.Format(CultureInfo.InvariantCulture,
+                        "检测到 NVIDIA 显卡（约 {0} GB 显存）：可流畅运行本地音频/歌唱/修音/同曲鉴定，自动跳过画面 AI 模型，选择「本地音频优先版」。", h.VramMb / 1024.0);
+                }
             }
             else if (h.HasNvidia)
             {
-                h.RecommendedProfile = "audio";
-                h.RequiredFreeGb = needAudio;
-                h.Reason = String.Format(CultureInfo.InvariantCulture,
-                    "检测到 NVIDIA 显卡但显存约 {0} GB，低于 8 GB：自动安装「本地音频优先版」，视频检测可能显存不足，可在「算力设置」改用远程 GPU 节点。", h.VramMb / 1024.0);
+                h.RecommendedProfile = "lite";
+                h.RequiredFreeGb = needLite;
+                reason = String.Format(CultureInfo.InvariantCulture,
+                    "检测到 NVIDIA 显卡但显存约 {0} GB，低于 8 GB：自动推荐「极速轻量版」（实时码表 + 音频文件报告，约 {1} GB 空间）。", h.VramMb / 1024.0, needLite);
             }
             else
             {
-                h.RecommendedProfile = "audio";
-                h.RequiredFreeGb = needAudio;
-                h.Reason = "未检测到 NVIDIA 显卡：自动安装「本地音频优先版」（CPU 推理会较慢；可在「算力设置」连接远程 GPU 节点，实时麦克风仍需本机算力）。";
+                h.RecommendedProfile = "lite";
+                h.RequiredFreeGb = needLite;
+                reason = "未检测到 NVIDIA 显卡：自动推荐「极速轻量版」（实时码表 + 音频文件报告，CPU 即可运行，磁盘至少 8 GB；不含视频画面、人声分离、同曲鉴定）。";
+            }
+            h.Reason = reason;
+
+            string vers = h.ExistingVersion.Length > 0 ? " v" + h.ExistingVersion : "";
+            if (!String.IsNullOrEmpty(h.ExistingDir))
+            {
+                string existingProf = String.IsNullOrEmpty(h.ExistingProfile) ? "full" : h.ExistingProfile;
+                if (h.RecommendedProfile == "lite" && existingProf != "lite")
+                {
+                    // 已有完整版 / 音频优先版时，极速轻量版单独装到同级 VoiceTraceLite 目录，避免切换原安装的启动模式
+                    string liteDir = Path.Combine(Path.GetPathRoot(h.ExistingDir), "VoiceTraceLite");
+                    h.RecommendedDir = liteDir;
+                    h.Reason += " 检测到已有安装：" + h.ExistingDir + vers + "（" + ProfileDisplayName(existingProf) + "）；极速轻量版将单独安装到 " + liteDir + "，不覆盖原版本。";
+                }
+                else
+                {
+                    h.Reason += " 检测到已有安装：" + h.ExistingDir + vers + "，将直接在该目录补齐或修复。";
+                }
             }
             DriveItem finalDrive = h.FindDrive(h.RecommendedDir);
             if (finalDrive != null && finalDrive.FreeGb < h.RequiredFreeGb)
             {
                 h.Reason += String.Format(CultureInfo.InvariantCulture, " 当前推荐盘可用 {0:0.0} GB，低于建议 {1:0} GB，请选择空间更大的磁盘或清理磁盘。", finalDrive.FreeGb, h.RequiredFreeGb);
             }
-            string vers = h.ExistingVersion.Length > 0 ? " v" + h.ExistingVersion : "";
-            if (!String.IsNullOrEmpty(h.ExistingDir))
-            {
-                h.Reason += " 检测到已有安装：" + h.ExistingDir + vers + "，将直接在该目录补齐或修复。";
-            }
+        }
+
+        private static string ProfileDisplayName(string profile)
+        {
+            if (profile == "full") return "完整本地版";
+            if (profile == "audio") return "本地音频优先版";
+            if (profile == "lite") return "极速轻量版";
+            return profile ?? "";
         }
 
         private static int ToInt(object o)
@@ -646,7 +713,7 @@ namespace VoiceTraceSetup
             _installerExe = installerExe;
             _installerDir = Path.GetDirectoryName(installerExe);
             _targetDir = Path.GetFullPath(targetDir);
-            _profile = (profile == "full") ? "full" : "audio";
+            _profile = (profile == "full") ? "full" : (profile == "lite" ? "lite" : "audio");
             BuildSteps();
         }
 
@@ -660,18 +727,25 @@ namespace VoiceTraceSetup
 
         private void BuildSteps()
         {
+            bool lite = _profile == "lite";
             AddStep("preflight", "检测运行环境并自动补齐", "Windows 64 位、PowerShell、VC++ 运行库、目录权限、旧进程与网络", 3);
             AddStep("download", "准备一键安装包", "约 75 MB · 多源并发测速 + 多线程分块下载（支持断点续传）", 6);
             AddStep("extract", "解压程序与基础资源", "源码、网页界面与 SOFIA / MediaPipe 小模型", 3);
             AddStep("copy", "写入客户端启动器", "安装完成后同一个 exe 即启动入口", 1);
             AddStep("python", "准备 Python 3.12 运行环境", "已安装则复用；缺失时自动从国内镜像静默安装并校验", 4);
             AddStep("venv", "创建独立虚拟环境 (.venv)", "不污染系统 Python", 2);
-            AddStep("deps", "安装并校验 Python 依赖", "PyTorch / FastAPI 等约 5 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检", 16);
+            AddStep("deps", "安装并校验 Python 依赖",
+                lite ? "极速轻量版：CPU 版 PyTorch / FastAPI 等约 0.7 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检"
+                     : "PyTorch / FastAPI 等约 5 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检",
+                lite ? 8 : 16);
             AddStep("ffmpeg", "准备并校验 FFmpeg 音视频工具", "优先复用依赖内置版本，多源回退", 3);
-            int modelWeight = 27 + 8 + 3 + 2 + (_profile == "full" ? 7 : 0);
-            AddStep("models", "并行下载并校验全部检测模型", "多文件同时下载 + 8 MB 分块并发 · 约 5–6 GB · 自动选最快镜像并支持断点续传", modelWeight);
+            int modelWeight = lite ? 22 : (27 + 8 + 3 + 2 + (_profile == "full" ? 7 : 0));
+            AddStep("models", lite ? "下载并校验双旗舰模型（AASIST4 + Spectra）" : "并行下载并校验全部检测模型",
+                lite ? "约 3.4 GB · 多文件同时下载 + 8 MB 分块并发 · 自动选最快镜像并支持断点续传"
+                     : "多文件同时下载 + 8 MB 分块并发 · 约 5–6 GB · 自动选最快镜像并支持断点续传",
+                modelWeight);
             AddStep("finish", "创建快捷方式与最终全量自检", "校验文件、Python、依赖、FFmpeg 与全部所选模型", 2);
-            InstallStep launch = AddStep("launch", "启动声鉴 VoiceTrace", "自动打开启动窗口与本地检测台", 2);
+            InstallStep launch = AddStep("launch", lite ? "启动声鉴 VoiceTrace 极速版" : "启动声鉴 VoiceTrace", "自动打开启动窗口与本地检测台", 2);
             if (_opt.NoLaunch)
             {
                 launch.Status = StepStatus.Skipped;
@@ -1192,7 +1266,7 @@ namespace VoiceTraceSetup
             }
             bool existing = (File.Exists(Path.Combine(_targetDir, "app.py")) && File.Exists(Path.Combine(_targetDir, "VERSION")))
                 || File.Exists(Path.Combine(_targetDir, @".venv\Scripts\python.exe"));
-            double needGb = existing ? 3.0 : (_profile == "full" ? 22.0 : 18.0);
+            double needGb = existing ? 3.0 : (_profile == "full" ? 22.0 : (_profile == "lite" ? 8.0 : 18.0));
             EnvironmentDoctor.EnsureDiskSpace(_targetDir, needGb, existing ? "安装/修复前检查" : "安装前检查", Log, progress);
             SetDetail(idx, rep.Summary);
             Log("========== 环境体检完成 ==========");
@@ -1205,7 +1279,7 @@ namespace VoiceTraceSetup
             string detail;
             bool cuda;
             string gpuNote;
-            bool ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote);
+            bool ok = EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, _profile, out detail, out cuda, out gpuNote);
             if (!ok)
             {
                 Log("依赖导入自检未通过：" + detail);
@@ -1220,7 +1294,12 @@ namespace VoiceTraceSetup
                 throw new Exception("Python 依赖自检失败：" + detail);
             }
             Log("依赖导入自检通过：" + detail);
-            if (cuda)
+            if (_profile == "lite")
+            {
+                Log("极速轻量版依赖说明：" + gpuNote);
+                SetDetail(idx, "Python 轻量依赖已安装并通过自检（CPU 版 PyTorch，实时码表毫秒级）");
+            }
+            else if (cuda)
             {
                 Log("GPU 运行环境：PyTorch CUDA 可用");
                 SetDetail(idx, "Python 依赖已安装并通过自检（PyTorch CUDA 可用）");
@@ -1230,20 +1309,31 @@ namespace VoiceTraceSetup
                 Log("警告：" + gpuNote);
                 SetDetail(idx, "Python 依赖已安装并通过自检（CUDA 不可用，将使用 CPU 模式）");
             }
-            string mpDir = Path.Combine(_targetDir, @"tools\mp_libs");
-            if (!Directory.Exists(mpDir)) Log("提示：未发现 tools\\mp_libs 目录（MediaPipe 声画模块可能受限），稍后模型校验阶段会继续检查。");
+            if (_profile != "lite")
+            {
+                string mpDir = Path.Combine(_targetDir, @"tools\mp_libs");
+                if (!Directory.Exists(mpDir)) Log("提示：未发现 tools\\mp_libs 目录（MediaPipe 声画模块可能受限），稍后模型校验阶段会继续检查。");
+            }
         }
 
         private void RunModelsParallel(int idx)
         {
             List<string> groups = new List<string>();
-            groups.Add("core"); groups.Add("extra"); groups.Add("music");
-            if (_profile == "full") groups.Add("vision");
-            groups.Add("sofia"); groups.Add("mediapipe");
+            if (_profile == "lite")
+            {
+                // 极速轻量版只下载 AASIST4 + Spectra 双旗舰（约 3.4 GB），其余模型一律跳过
+                groups.Add("core");
+            }
+            else
+            {
+                groups.Add("core"); groups.Add("extra"); groups.Add("music");
+                if (_profile == "full") groups.Add("vision");
+                groups.Add("sofia"); groups.Add("mediapipe");
+            }
             lock (_sync) { _modelsHasAggregate = false; _modelsProgressFraction = 0; }
             RunPhase(idx, "models", String.Join(",", groups.ToArray()));
-            VerifyModels(idx, groups.ToArray(), "全部检测模型");
-            SetDetail(idx, "全部检测模型已并行下载并通过校验");
+            VerifyModels(idx, groups.ToArray(), _profile == "lite" ? "双旗舰模型" : "全部检测模型");
+            SetDetail(idx, _profile == "lite" ? "双旗舰模型已并行下载并通过校验（AASIST4 + Spectra，共约 3.4 GB）" : "全部检测模型已并行下载并通过校验");
         }
 
         private void VerifyModels(int idx, string[] groups, string label)
@@ -2364,10 +2454,10 @@ namespace VoiceTraceSetup
         {
             string script = Path.Combine(_targetDir, @"scripts\setup_windows.ps1");
             if (!File.Exists(script)) throw new Exception("缺少安装脚本：" + script);
-            string args = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Phase " + phase;
+            string args = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Phase " + phase + " -Profile " + _profile;
             if (!String.IsNullOrEmpty(modelGroup)) args += " -ModelGroups " + modelGroup;
             string label = phase == "models" ? "models/" + modelGroup : phase;
-            Log("---- setup_windows.ps1 -Phase " + phase + (modelGroup != null ? " -ModelGroups " + modelGroup : "") + " ----");
+            Log("---- setup_windows.ps1 -Phase " + phase + " -Profile " + _profile + (modelGroup != null ? " -ModelGroups " + modelGroup : "") + " ----");
             string phaseLabel = phase == "python" ? "检查 Python 3.12" :
                                 phase == "venv" ? "创建虚拟环境" :
                                 phase == "deps" ? "安装 Python 依赖（uv 并行，失败回退 pip）" :
@@ -2545,6 +2635,16 @@ namespace VoiceTraceSetup
                 @"scripts\setup_windows.ps1", @"scripts\setup_models.py", @"scripts\fast_download.py",
                 @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
             };
+            if (_profile == "lite")
+            {
+                required = new string[]
+                {
+                    "lite_app.py", "requirements-lite.txt", @"static\lite.html", @"static\lite.js", @"static\lite.css",
+                    "VERSION", @"core\config.py", @"core\live_suspicion.py", @"core\models.py",
+                    @"scripts\setup_windows.ps1", @"scripts\setup_models.py",
+                    @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
+                };
+            }
             List<string> missing = new List<string>();
             foreach (string rel in required)
             {
@@ -2565,18 +2665,26 @@ namespace VoiceTraceSetup
             UpdateStep(idx, "最终自检：验证 PyTorch 等全部依赖可导入…", 0.36);
             bool cuda;
             string gpuNote;
-            if (!EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, out detail, out cuda, out gpuNote))
+            if (!EnvironmentDoctor.VerifyVenvImports(venvPy, _targetDir, _profile, out detail, out cuda, out gpuNote))
                 throw new Exception("最终自检失败：Python 依赖不可用（" + detail + "）");
             Log("最终自检：依赖导入通过（" + detail + "）");
-            if (!cuda) Log("提示：" + gpuNote);
+            if (_profile == "lite") Log("极速轻量版：" + gpuNote);
+            else if (!cuda) Log("提示：" + gpuNote);
 
             if (_cancelRequested) throw new OperationCanceledException();
             List<string> groups = new List<string>();
-            groups.Add("core"); groups.Add("extra"); groups.Add("music");
-            if (_profile == "full") groups.Add("vision");
-            groups.Add("sofia"); groups.Add("mediapipe");
+            if (_profile == "lite")
+            {
+                groups.Add("core");
+            }
+            else
+            {
+                groups.Add("core"); groups.Add("extra"); groups.Add("music");
+                if (_profile == "full") groups.Add("vision");
+                groups.Add("sofia"); groups.Add("mediapipe");
+            }
             string groupArgs = String.Join(" ", groups.ToArray());
-            UpdateStep(idx, "最终自检：校验全部所选模型文件完整性与校验和…", 0.55);
+            UpdateStep(idx, _profile == "lite" ? "最终自检：校验双旗舰模型文件完整性与校验和…" : "最终自检：校验全部所选模型文件完整性与校验和…", 0.55);
             Log("---- 最终全量模型校验：" + groupArgs + " ----");
             string modelOut = RunChildProcess(idx, venvPy, "-u scripts\\setup_models.py " + groupArgs + " --check",
                 "最终模型完整性校验", 420000, false, delegate(string line)
@@ -2621,6 +2729,7 @@ namespace VoiceTraceSetup
                 string exe = Path.Combine(_targetDir, "声鉴VoiceTrace.exe");
                 string icon = Path.Combine(_targetDir, @"static\assets\favicon.ico");
                 if (!File.Exists(icon)) icon = Path.Combine(_targetDir, "声鉴VoiceTrace.exe") + ",0";
+                string shortcutName = _profile == "lite" ? "声鉴 VoiceTrace 极速版" : "声鉴 VoiceTrace";
                 string created = "";
                 Exception lastShortcutEx = null;
                 foreach (string dir in shortcutDirs)
@@ -2628,7 +2737,7 @@ namespace VoiceTraceSetup
                     if (String.IsNullOrEmpty(dir)) continue;
                     try
                     {
-                        string lnk = Path.Combine(dir, "声鉴 VoiceTrace.lnk");
+                        string lnk = Path.Combine(dir, shortcutName + ".lnk");
                         CreateShortcut(lnk, exe, _targetDir, icon);
                         if (File.Exists(lnk)) { created = lnk; break; }
                     }
@@ -2640,7 +2749,7 @@ namespace VoiceTraceSetup
                 }
                 if (created.Length > 0)
                 {
-                    shortcutDetail = "已创建快捷方式「声鉴 VoiceTrace」";
+                    shortcutDetail = "已创建快捷方式「" + shortcutName + "」";
                     Log(shortcutDetail + "：" + created);
                 }
                 else
@@ -2666,7 +2775,7 @@ namespace VoiceTraceSetup
                 Log("提示：最终检查发现 VC++ 运行库文件仍不完整（" + vcMissing + "）；PyTorch 导入已通过，如后续出现 DLL 错误请手动安装 vc_redist.x64.exe。");
 
             UpdateStep(idx, "全部环境、依赖与模型校验通过", 1.0);
-            _finishDetail = "全量自检通过（Python 3.12 / 依赖 / FFmpeg / 全部所选模型），" + shortcutDetail + "；以后双击桌面图标或 声鉴VoiceTrace.exe 即可启动";
+            _finishDetail = "全量自检通过（Python 3.12 / 依赖 / FFmpeg / " + (_profile == "lite" ? "双旗舰模型" : "全部所选模型") + "），" + shortcutDetail + "；以后双击桌面图标或 声鉴VoiceTrace.exe 即可启动";
             SetDetail(idx, _finishDetail);
         }
 

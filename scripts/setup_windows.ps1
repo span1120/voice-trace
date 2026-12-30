@@ -8,6 +8,8 @@
     [ValidateSet('all', 'python', 'venv', 'deps', 'ffmpeg', 'models', 'shortcut')]
     [string]$Phase = 'all',
     [string[]]$ModelGroups = @(),
+    [ValidateSet('full', 'audio', 'lite')]
+    [string]$Profile = 'full',
     [string]$PipIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple",
     [string]$FfmpegZipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
     [string]$LauncherName = "启动声鉴.bat"
@@ -36,13 +38,30 @@ $doDeps = $doAll -or ($Phase -eq 'deps')
 $doFfmpeg = $doAll -or ($Phase -eq 'ffmpeg')
 $doModels = $doAll -or ($Phase -eq 'models')
 $doShortcut = $doAll -or ($Phase -eq 'shortcut')
+$isLite = ($Profile -eq 'lite')
+$reqFile = if ($isLite) { 'requirements-lite.txt' } else { 'requirements.txt' }
 
 $configText = Get-Content -LiteralPath (Join-Path $root 'core\config.py') -Raw -Encoding UTF8
-if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.39.0' }
+if ($configText -match 'APP_VERSION\s*=\s*["'']([^"'']+)["'']') { $appVersion = $Matches[1] } else { $appVersion = '1.40.0' }
 
 function Write-Step([string]$msg) { Write-Host "`n[声鉴] $msg" -ForegroundColor Cyan }
 function Write-Warn([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Yellow }
 function Write-Ok([string]$msg) { Write-Host "[声鉴] $msg" -ForegroundColor Green }
+
+# 运行可能失败的 python 探针并返回退出码：临时把 stderr 从终止错误降为普通输出，
+# 避免全新 .venv 尚未装依赖时 “& $venvPy -c ... 2>$null” 触发 NativeCommandError 中断整个阶段
+function Invoke-QuietProbe([string]$exe, [string[]]$probeArgs) {
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $exe @probeArgs 2>$null | Out-Null
+        return $LASTEXITCODE
+    } catch {
+        return 1
+    } finally {
+        $ErrorActionPreference = $savedEap
+    }
+}
 
 function Get-IndexUrls {
     $list = @()
@@ -193,7 +212,7 @@ function Invoke-Pip([string[]]$pipArgs) {
     return $false
 }
 
-function Invoke-UvDeps([string]$probeCode) {
+function Invoke-UvDeps([string]$probeCode, [string]$requirementsFile) {
     # v1.37：优先用 uv 并行下载/安装依赖（多连接并发），任何一步失败都回退到 pip
     if (-not (Test-Path -LiteralPath $venvPy)) { return $false }
     $uvExe = $null
@@ -223,10 +242,9 @@ function Invoke-UvDeps([string]$probeCode) {
     if (Test-Path -LiteralPath $uvCache) { $env:UV_CACHE_DIR = $uvCache }
     foreach ($idx in (Get-IndexUrls)) {
         Write-Host "[声鉴] uv 并行下载源：$idx"
-        & $uvExe pip install --python $venvPy --index-url $idx -r requirements.txt
+        & $uvExe pip install --python $venvPy --index-url $idx -r $requirementsFile
         if ($LASTEXITCODE -eq 0) {
-            & $venvPy -c $probeCode 2>$null
-            if ($LASTEXITCODE -eq 0) { return $true }
+            if ((Invoke-QuietProbe $venvPy @('-c', $probeCode)) -eq 0) { return $true }
             Write-Warn "uv 安装后导入自检未通过，切换回 pip 修复..."
             return $false
         }
@@ -392,18 +410,19 @@ if ($doVenv) {
 }
 
 if ($doDeps) {
-$depProbe = "import torch, fastapi, uvicorn, transformers, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg"
+if ($isLite) {
+    $depProbe = "import torch, torchaudio, transformers, huggingface_hub, safetensors, fastapi, uvicorn, soundfile, imageio_ffmpeg, websockets, numpy, requests; print('torch=' + torch.__version__)"
+} else {
+    $depProbe = "import torch, fastapi, uvicorn, transformers, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg"
+}
 $depsReady = $false
 if (Test-Path -LiteralPath $venvPy) {
-    & $venvPy -c $depProbe 2>$null
-    if ($LASTEXITCODE -eq 0) { $depsReady = $true }
+    if ((Invoke-QuietProbe $venvPy @('-c', $depProbe)) -eq 0) { $depsReady = $true }
 }
 if ((Test-Path -LiteralPath $venvPy) -and -not $CheckOnly) {
-    & $venvPy -m pip --version 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    if ((Invoke-QuietProbe $venvPy @('-m', 'pip', '--version')) -ne 0) {
         Write-Warn "虚拟环境缺少可用的 pip，自动执行 ensurepip 修复..."
-        & $venvPy -m ensurepip --upgrade 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "虚拟环境缺少 pip 且 ensurepip 修复失败；点击重试会自动重建 .venv" }
+        if ((Invoke-QuietProbe $venvPy @('-m', 'ensurepip', '--upgrade')) -ne 0) { throw "虚拟环境缺少 pip 且 ensurepip 修复失败；点击重试会自动重建 .venv" }
     }
 }
 
@@ -418,24 +437,23 @@ if (-not $SkipDeps -and -not $CheckOnly -and (-not $depsReady -or $ForceDeps)) {
     $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
     $usedUv = $false
     Write-Step "并行安装 Python 依赖（优先 uv 多连接并发，失败自动回退 pip）"
-    try { $usedUv = Invoke-UvDeps $depProbe } catch { Write-Warn "uv 加速异常：$($_.Exception.Message)，回退 pip"; $usedUv = $false }
+    try { $usedUv = Invoke-UvDeps $depProbe $reqFile } catch { Write-Warn "uv 加速异常：$($_.Exception.Message)，回退 pip"; $usedUv = $false }
     if (-not $usedUv) {
         Write-Step "安装 Python 依赖（首次约 3–8 分钟，取决于网速；大文件会自动重试）"
         Invoke-Pip @('install', '--upgrade', 'pip') | Out-Null
-        if (-not (Invoke-Pip @('install', '--prefer-binary', '-r', 'requirements.txt'))) {
-            throw "pip install -r requirements.txt 失败（已尝试所有 PyPI 镜像）"
+        if (-not (Invoke-Pip @('install', '--prefer-binary', '-r', $reqFile))) {
+            throw "pip install -r $reqFile 失败（已尝试所有 PyPI 镜像）"
         }
     } else {
         Write-Host "[声鉴] Python 依赖（uv 并行下载/安装）已完成并通过导入自检" -ForegroundColor Green
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $root 'tools\mp_libs\mediapipe'))) {
+    if (-not $isLite -and -not (Test-Path -LiteralPath (Join-Path $root 'tools\mp_libs\mediapipe'))) {
         Write-Step "安装 MediaPipe 1.5.0 到 tools\mp_libs（声画一致性模块使用）"
         if (-not (Invoke-Pip @('install', '--prefer-binary', '--target', 'tools\mp_libs', 'mediapipe==1.5.0'))) {
             throw "MediaPipe 安装失败（已尝试所有 PyPI 镜像）"
         }
     }
-    & $venvPy -c $depProbe 2>$null
-    if ($LASTEXITCODE -ne 0) { throw "依赖安装后自检仍失败，请查看上方 pip 输出" }
+    if ((Invoke-QuietProbe $venvPy @('-c', $depProbe)) -ne 0) { throw "依赖安装后自检仍失败，请查看上方 pip 输出" }
 } elseif ($depsReady -and -not $CheckOnly) {
     Write-Host "[声鉴] Python 依赖已就绪，跳过重复安装" -ForegroundColor Green
 }

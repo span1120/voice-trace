@@ -1,0 +1,752 @@
+"""声鉴 VoiceTrace · 极速轻量版（仅音频）后端。
+
+只保留两件事：
+1. 实时声音可疑度码表：麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟跳线输入；
+   约 0.5 秒起每 0.25 秒给出轻量声学可疑度（CPU 毫秒级），4 秒后双旗舰模型
+   （AASIST4 + Spectra-AASIST3）在后台异步复核并接管主表盘。
+2. 上传音频文件：同样用双旗舰模型逐窗打分 + 轻量声学初筛，输出一份可打印 / 可下载 HTML 的报告。
+
+不引入视频、修音、同曲鉴定、Demucs、MediaPipe 等重模块；只依赖 core.live_suspicion 与
+core.models 中 AASIST4 / Spectra 两个模型。可直接由 `uvicorn lite_app:app` 启动。
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from core.config import (
+    AASIST4_T,
+    AASIST4_THRESHOLD,
+    APP_VERSION,
+    DATA_DIR,
+    FFMPEG_CANDIDATES,
+    SPECTRA_T,
+    SPECTRA_THRESHOLD,
+    SR,
+    STATIC_DIR,
+    WIN_SAMPLES,
+)
+from core.live_suspicion import (
+    LIVE_FIRST_SCORE_SAMPLES,
+    LIVE_HOP_SAMPLES,
+    LIVE_SR,
+    LIVE_WINDOW_SAMPLES,
+    analyze_live_window,
+    live_level,
+)
+from core.models import ModelManager, calibrate_p_fake, sigmoid, slice_windows
+
+log = logging.getLogger("voicetrace.lite")
+
+ROOT = Path(__file__).resolve().parent
+LITE_JOBS_DIR = DATA_DIR / "lite_jobs"
+LITE_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+LITE_MAX_UPLOAD_BYTES = 200 * 1024 * 1024       # 200 MB 上限，足够常见音频文件
+LITE_MAX_ANALYSIS_SECONDS = 600                  # 轻量版最多分析前 10 分钟
+LITE_MAX_WINDOWS = 16                            # 文件报告最多取 16 个 4 秒窗口（CPU 友好）
+LITE_CURVE_POINTS = 96                           # 快速初筛曲线最多 96 个点
+LITE_MODEL_HOP_SECONDS = 1.5
+LITE_WS_MAX_SECONDS = 15 * 60
+
+FAST_COMPONENT_LABELS = {
+    "hf_damping": "高频阻尼（4–8 kHz 能量收缩）",
+    "spectral_purity": "频谱纯化（100–6000 Hz 过纯）",
+    "periodicity": "周期过稳（基频自相关峰过高）",
+    "prosody_regularity": "微韵律过稳（F0 抖动过小）",
+}
+
+app = FastAPI(title="声鉴 VoiceTrace 极速轻量版", version=APP_VERSION)
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+manager = ModelManager()
+MODEL_LOCK = threading.Lock()  # 文件任务与实时复核共享同一组模型，串行推理避免显存/内存峰值叠加
+
+_jobs_lock = threading.Lock()
+_jobs: dict[str, dict[str, Any]] = {}
+
+
+# --------------------------------------------------------------------------- #
+# 模型辅助
+# --------------------------------------------------------------------------- #
+def _model_files_ready() -> dict[str, bool]:
+    return {
+        "aasist4": (ROOT / "models" / "AASIST4" / "model.safetensors").exists(),
+        "spectra": (ROOT / "models" / "Spectra-AASIST3" / "model.safetensors").exists(),
+    }
+
+
+def _score_window_models(windows: np.ndarray) -> dict[str, Any]:
+    """对 (n, 64600) 的窗口矩阵跑双旗舰模型，返回逐窗与整段融合分数。"""
+    windows = np.asarray(windows, dtype=np.float32)
+    if windows.ndim == 1:
+        windows = windows.reshape(1, -1)
+    if windows.shape[1] != WIN_SAMPLES:
+        raise ValueError(f"窗口长度应为 {WIN_SAMPLES}，实际 {windows.shape[1]}")
+    errors: dict[str, str] = {}
+    pa: np.ndarray | None = None
+    ps: np.ndarray | None = None
+    with MODEL_LOCK:
+        try:
+            la = manager.score_aasist4(windows)
+            pa = np.array([calibrate_p_fake(float(x), AASIST4_THRESHOLD, AASIST4_T) for x in la], dtype=np.float64)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("lite aasist4 failed")
+            errors["aasist4"] = f"{type(exc).__name__}: {exc}"
+        try:
+            ls = manager.score_spectra(windows)
+            ps = np.array([calibrate_p_fake(float(x), SPECTRA_THRESHOLD, SPECTRA_T) for x in ls], dtype=np.float64)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("lite spectra failed")
+            errors["spectra"] = f"{type(exc).__name__}: {exc}"
+    if pa is None and ps is None:
+        raise RuntimeError("双旗舰模型均不可用：" + "；".join(f"{k}: {v}" for k, v in errors.items()))
+
+    weights = {}
+    if pa is not None:
+        weights["aasist4"] = 0.72
+    if ps is not None:
+        weights["spectra"] = 0.28
+    wsum = sum(weights.values()) or 1.0
+    n = len(windows)
+    fused_logits = np.zeros(n, dtype=np.float64)
+    for key, arr in (("aasist4", pa), ("spectra", ps)):
+        if arr is None:
+            continue
+        p = np.clip(arr, 1e-4, 1.0 - 1e-4)
+        fused_logits += (weights[key] / wsum) * np.log(p / (1.0 - p))
+    fused = 1.0 / (1.0 + np.exp(-np.clip(fused_logits, -40.0, 40.0)))
+
+    def _level(arr: np.ndarray) -> float:
+        p = np.clip(arr, 1e-4, 1.0 - 1e-4)
+        return float(100.0 * sigmoid(float(np.mean(np.log(p / (1.0 - p))))))
+
+    model_level: dict[str, float] = {}
+    if pa is not None:
+        model_level["aasist4"] = _level(pa)
+    if ps is not None:
+        model_level["spectra"] = _level(ps)
+    return {
+        "aasist4": [round(float(x) * 100.0, 2) for x in pa] if pa is not None else None,
+        "spectra": [round(float(x) * 100.0, 2) for x in ps] if ps is not None else None,
+        "fused": [round(float(x) * 100.0, 2) for x in fused],
+        "model_levels": model_level,
+        "errors": errors,
+    }
+
+
+def _score_live_window(window: np.ndarray) -> dict[str, Any]:
+    """单个 4.0375 s 实时窗口的双旗舰复核。"""
+    res = _score_window_models(window.reshape(1, -1))
+    return {
+        "p_ai": float(res["fused"][0]),
+        "models": {k: float(v) for k, v in (("aasist4", (res["aasist4"] or [None])[0]), ("spectra", (res["spectra"] or [None])[0])) if v is not None},
+        "errors": res["errors"],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 基础接口与前端
+# --------------------------------------------------------------------------- #
+def _health_payload() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "ready": True,
+        "edition": "lite",
+        "version": APP_VERSION,
+        "device": str(manager.device),
+        "gpu": manager.gpu_name,
+        "models_ready": _model_files_ready(),
+    }
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "lite.html"), media_type="text/html; charset=utf-8")
+
+
+@app.get("/lite")
+def index_lite() -> FileResponse:
+    return index()
+
+
+@app.get("/favicon.ico")
+def favicon():
+    p = STATIC_DIR / "assets" / "favicon.ico"
+    if p.exists():
+        return FileResponse(str(p))
+    return JSONResponse({"detail": "not found"}, status_code=404)
+
+
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    return _health_payload()
+
+
+@app.get("/api/lite/status")
+def api_lite_status() -> dict[str, Any]:
+    return {
+        **_health_payload(),
+        "loaded": sorted(manager._cache.keys()),  # noqa: SLF001 - 只读展示
+        "limits": {
+            "max_upload_mb": LITE_MAX_UPLOAD_BYTES // (1024 * 1024),
+            "max_analysis_seconds": LITE_MAX_ANALYSIS_SECONDS,
+            "max_windows": LITE_MAX_WINDOWS,
+            "ws_max_seconds": LITE_WS_MAX_SECONDS,
+        },
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 音频解码（FFmpeg，不引入 librosa / soundfile）
+# --------------------------------------------------------------------------- #
+def _find_ffmpeg() -> str | None:
+    for cand in FFMPEG_CANDIDATES:
+        if cand.exists():
+            return str(cand)
+    try:
+        import imageio_ffmpeg  # type: ignore
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.exists(exe):
+            return exe
+    except Exception:  # noqa: BLE001
+        pass
+    return shutil.which("ffmpeg")
+
+
+def _decode_audio_to_16k(path: Path) -> tuple[np.ndarray, bool]:
+    """用 ffmpeg 解码为 16 kHz 单声道 float32；返回 (samples, truncated)。"""
+    ff = _find_ffmpeg()
+    if not ff:
+        raise RuntimeError("未找到 FFmpeg，无法解码音频文件")
+    cmd = [
+        ff, "-v", "error", "-nostdin", "-i", str(path),
+        "-vn", "-ac", "1", "-ar", str(SR), "-t", str(LITE_MAX_ANALYSIS_SECONDS),
+        "-f", "f32le", "pipe:1",
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    if proc.returncode != 0 or not proc.stdout:
+        msg = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        raise RuntimeError("无法解码音频（请确认是带声音的音频文件）：" + (msg[-1] if msg else "FFmpeg 无输出"))
+    raw = proc.stdout[: len(proc.stdout) // 4 * 4]
+    x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    x = np.clip(x, -2.0, 2.0)
+    max_samples = LITE_MAX_ANALYSIS_SECONDS * SR
+    truncated = len(x) >= max_samples - SR // 2
+    return x[:max_samples], truncated
+
+
+def _fast_curve(audio: np.ndarray) -> list[dict[str, Any]]:
+    """对整段音频做 0.75 s 窗快速可疑度曲线（最多 96 个点）。"""
+    n = len(audio)
+    if n < int(0.25 * SR):
+        return []
+    dur = n / SR
+    hop = max(0.25, dur / max(1, LITE_CURVE_POINTS - 1))
+    ts = [0.5]
+    t = 0.75
+    while t < dur and len(ts) < LITE_CURVE_POINTS:
+        ts.append(round(t, 2))
+        t += hop
+    out: list[dict[str, Any]] = []
+    for t in ts:
+        end = min(n, max(1, int(round(t * SR))))
+        start = max(0, end - LIVE_WINDOW_SAMPLES)
+        seg = audio[start:end]
+        if len(seg) < int(0.10 * SR):
+            continue
+        r = analyze_live_window(seg, SR)
+        out.append({
+            "t": round(min(t, dur), 2),
+            "pct": float(r["index"]),
+            "active": bool(r["active"]),
+            "components": r.get("components", {}),
+        })
+    return out
+
+
+def _verdict_for(prob_pct: float) -> dict[str, str]:
+    p = float(prob_pct)
+    if p >= 70.0:
+        return {"key": "high", "label": "高度倾向 AI / 合成", "summary": "双旗舰模型给出较高的 AI 倾向概率，建议结合原文件与上下文复核。"}
+    if p >= 50.0:
+        return {"key": "elevated", "label": "可疑偏高", "summary": "模型倾向 AI / 合成，但处于临界区间，建议结合原文件与其他证据复核。"}
+    if p >= 30.0:
+        return {"key": "mid", "label": "证据不足 / 需要人工复核", "summary": "模型未给出明显倾向，单凭本报告不足以判断，建议结合原文件与上下文复核。"}
+    return {"key": "low", "label": "更倾向真实录音", "summary": "双旗舰模型更倾向真实录音，但任何检测工具都不能单独证明真人真唱。"}
+
+
+def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: bool, elapsed_s: float) -> dict[str, Any]:
+    n = len(audio)
+    duration_s = round(n / SR, 2)
+    starts = _lite_starts(audio)
+    windows = slice_windows(audio, starts)
+    model_res = _score_window_models(windows)
+    fast_curve = _fast_curve(audio)
+
+    # 逐窗快速声学初筛（取每个窗口最后 0.75 s）
+    win_fast: list[dict[str, Any]] = []
+    for s in starts:
+        seg = audio[s + WIN_SAMPLES - LIVE_WINDOW_SAMPLES: s + WIN_SAMPLES]
+        fres = analyze_live_window(seg, SR)
+        win_fast.append(fres)
+
+    fused = model_res["fused"]
+    pa_list = model_res["aasist4"]
+    ps_list = model_res["spectra"]
+    win_rows: list[dict[str, Any]] = []
+    for i, s in enumerate(starts):
+        fres = win_fast[i]
+        win_rows.append({
+            "index": i,
+            "start": round(s / SR, 2),
+            "end": round((s + WIN_SAMPLES) / SR, 2),
+            "p_ai_pct": fused[i],
+            "aasist4_pct": pa_list[i] if pa_list is not None else None,
+            "spectra_pct": ps_list[i] if ps_list is not None else None,
+            "fast_index": float(fres["index"]),
+            "fast_active": bool(fres["active"]),
+        })
+    prob_pct = round(float(np.mean(fused)), 2) if fused else 0.0
+    verdict = _verdict_for(prob_pct)
+    active_fast = [r for r in win_fast if r.get("active")]
+    comp_means: dict[str, float] = {}
+    for k in ("hf_damping", "spectral_purity", "periodicity", "prosody_regularity"):
+        vals = [float(r.get("components", {}).get(k, 0.0)) for r in active_fast]
+        comp_means[k] = round(float(np.mean(vals)), 1) if vals else 0.0
+    fast_mean = round(float(np.mean([float(r["index"]) for r in active_fast])), 1) if active_fast else 0.0
+    suspicious = sorted([w for w in win_rows if w["p_ai_pct"] >= 60.0], key=lambda w: w["p_ai_pct"], reverse=True)[:5]
+    model_levels = model_res["model_levels"]
+    flags: list[str] = []
+    if truncated:
+        flags.append(f"音频超过 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟，仅分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟。")
+    if not active_fast:
+        flags.append("未检测到足够有效声音（可能音量过小或静音），结果仅供参考。")
+    if len(starts) < 3:
+        flags.append("音频较短（少于约 8 秒），证据有限，建议上传更完整的原文件。")
+    if model_res["errors"]:
+        flags.append("部分模型不可用：" + "；".join(model_res["errors"].keys()))
+    return {
+        "job_id": job_id,
+        "filename": filename,
+        "duration_s": duration_s,
+        "analyzed_s": duration_s,
+        "sample_rate": SR,
+        "truncated": truncated,
+        "ai_probability_pct": prob_pct,
+        "verdict": verdict,
+        "models": {
+            "aasist4": {"label": "AASIST4", "p_ai_pct": round(model_levels.get("aasist4", 0.0), 2), "available": pa_list is not None},
+            "spectra": {"label": "Spectra-AASIST3", "p_ai_pct": round(model_levels.get("spectra", 0.0), 2), "available": ps_list is not None},
+        },
+        "window_count": len(win_rows),
+        "windows": win_rows,
+        "timeline": fast_curve,
+        "fast_summary": {
+            "mean_index": fast_mean,
+            "active_windows": len(active_fast),
+            "components": comp_means,
+            "component_labels": FAST_COMPONENT_LABELS,
+        },
+        "suspicious_windows": suspicious,
+        "flags": flags,
+        "elapsed_s": round(elapsed_s, 2),
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "engine": {
+            "version": APP_VERSION,
+            "edition": "lite",
+            "device": str(manager.device),
+            "gpu": manager.gpu_name,
+            "fused_weights": {"aasist4": 0.72, "spectra": 0.28},
+            "window_seconds": round(WIN_SAMPLES / SR, 4),
+            "hop_seconds": 1.0,
+            "max_windows": LITE_MAX_WINDOWS,
+        },
+        "disclaimer": "本报告由本地双旗舰语音伪造检测模型与轻量声学初筛生成，仅作统计性取证参考，不构成司法鉴定或公开指控依据；快速声学初筛是弱线索，不等同于模型 AI 概率。",
+    }
+
+
+def _lite_starts(audio: np.ndarray) -> list[int]:
+    n = len(audio)
+    if n <= WIN_SAMPLES:
+        return [0]
+    hop = SR
+    starts = list(range(0, n - WIN_SAMPLES + 1, hop))
+    last = n - WIN_SAMPLES
+    if starts[-1] != last:
+        starts.append(last)
+    if len(starts) > LITE_MAX_WINDOWS:
+        idx = np.linspace(0, len(starts) - 1, LITE_MAX_WINDOWS).round().astype(int)
+        starts = sorted(set(int(starts[i]) for i in idx))
+    return starts
+
+
+# --------------------------------------------------------------------------- #
+# 上传文件任务
+# --------------------------------------------------------------------------- #
+def _sanitize_filename(name: str) -> str:
+    base = os.path.basename(name or "audio")
+    safe = "".join(ch if (ch.isalnum() or ch in "._- ()[]（）") else "_" for ch in base).strip()
+    return (safe or "audio")[:120]
+
+
+def _update_job(job_id: str, **kw: Any) -> None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job.update(kw)
+
+
+def _run_job(job_id: str, src_path: Path, filename: str) -> None:
+    t0 = time.time()
+    try:
+        _update_job(job_id, status="running", stage="decoding", progress=8, message="正在解码音频（FFmpeg → 16 kHz 单声道）…")
+        audio, truncated = _decode_audio_to_16k(src_path)
+        if len(audio) < int(0.20 * SR):
+            raise RuntimeError("有效音频不足 0.2 秒，请上传更完整的音频文件")
+        _update_job(job_id, stage="models", progress=18, message="正在加载双旗舰模型（首次加载约需数秒到数十秒）…")
+        # 提前把进度推到模型阶段；实际推理在同步函数中完成，结束后更新 90%
+        result = _analysis_result(job_id, filename, audio, truncated, 0.0)
+        result["elapsed_s"] = round(time.time() - t0, 2)
+        _update_job(job_id, status="done", stage="done", progress=100, message="报告已生成", result=result)
+        try:
+            (LITE_JOBS_DIR / f"{job_id}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as exc:  # noqa: BLE001
+        log.exception("lite job %s failed", job_id)
+        _update_job(job_id, status="error", stage="error", progress=100, message="分析失败", error=str(exc))
+    finally:
+        try:
+            src_path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@app.post("/api/lite/analyze")
+async def api_lite_analyze(file: UploadFile = File(...)) -> JSONResponse:
+    filename = _sanitize_filename(file.filename or "audio")
+    job_id = uuid.uuid4().hex[:12]
+    suffix = Path(filename).suffix.lower()
+    if len(suffix) > 10 or not suffix.startswith("."):
+        suffix = ".bin"
+    tmp_path = LITE_JOBS_DIR / f"{job_id}.upload{suffix}"
+    total = 0
+    try:
+        with tmp_path.open("wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > LITE_MAX_UPLOAD_BYTES:
+                    raise ValueError(f"文件超过 {LITE_MAX_UPLOAD_BYTES // (1024 * 1024)} MB 上限，请压缩或截取后再上传")
+                f.write(chunk)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+    finally:
+        await file.close()
+    if total == 0:
+        tmp_path.unlink(missing_ok=True)
+        return JSONResponse({"detail": "上传文件为空"}, status_code=400)
+
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "id": job_id, "status": "queued", "stage": "queued", "progress": 0,
+            "message": "已接收文件，排队中…", "filename": filename, "file_size": total,
+            "created_at": time.time(),
+        }
+    threading.Thread(target=_run_job, args=(job_id, tmp_path, filename), daemon=True).start()
+    return JSONResponse({"job_id": job_id, "status": "queued", "filename": filename, "file_size": total}, status_code=202)
+
+
+@app.get("/api/lite/jobs/{job_id}")
+def api_lite_job(job_id: str) -> JSONResponse:
+    with _jobs_lock:
+        job = dict(_jobs[job_id]) if job_id in _jobs else None
+    if job is None:
+        p = LITE_JOBS_DIR / f"{job_id}.json"
+        if p.exists():
+            try:
+                job = {"id": job_id, "status": "done", "stage": "done", "progress": 100, "message": "报告已生成", "result": json.loads(p.read_text(encoding="utf-8"))}
+            except Exception:  # noqa: BLE001
+                job = None
+    if job is None:
+        return JSONResponse({"detail": "任务不存在"}, status_code=404)
+    return JSONResponse(job)
+
+
+def _esc(v: Any) -> str:
+    return html.escape("" if v is None else str(v))
+
+
+def _bar(pct: float, color: str = "#22d3ee") -> str:
+    p = max(0.0, min(100.0, float(pct)))
+    return f'<div class="bar"><i style="width:{p:.1f}%;background:{color}"></i></div>'
+
+
+def _render_lite_report_html(r: dict[str, Any]) -> str:
+    v = r.get("verdict", {})
+    win_rows = r.get("windows", [])
+    comps = (r.get("fast_summary") or {}).get("components", {})
+    comp_weights = {"hf_damping": 44, "spectral_purity": 26, "periodicity": 20, "prosody_regularity": 10}
+    comp_html = ""
+    for k, label in FAST_COMPONENT_LABELS.items():
+        val = float(comps.get(k, 0.0))
+        comp_html += f'<div class="comp"><div class="comp-head"><span>{_esc(label)}</span><b>{val:.0f}</b></div>{_bar(val, "#a78bfa")}<small>权重约 {comp_weights.get(k, 0)}% · 仅弱声学初筛</small></div>'
+    win_html = ""
+    for w in win_rows:
+        pa = "—" if w.get("aasist4_pct") is None else f'{w["aasist4_pct"]:.1f}%'
+        ps = "—" if w.get("spectra_pct") is None else f'{w["spectra_pct"]:.1f}%'
+        cls = "hot" if float(w.get("p_ai_pct", 0)) >= 60 else ""
+        win_html += (
+            f'<tr class="{cls}"><td>{w["start"]:.2f}–{w["end"]:.2f} s</td><td><b>{float(w["p_ai_pct"]):.1f}%</b></td>'
+            f'<td>{pa}</td><td>{ps}</td><td>{float(w.get("fast_index", 0)):.0f}</td></tr>'
+        )
+    flags_html = "".join(f"<li>{_esc(x)}</li>" for x in (r.get("flags") or [])) or "<li>无</li>"
+    models = r.get("models", {})
+    model_html = ""
+    for key, label in (("aasist4", "AASIST4"), ("spectra", "Spectra-AASIST3")):
+        m = models.get(key, {})
+        if m.get("available"):
+            model_html += f'<div class="model-row"><span>{_esc(label)}</span><b>{float(m.get("p_ai_pct", 0)):.1f}%</b>{_bar(m.get("p_ai_pct", 0), "#34d399")}</div>'
+        else:
+            model_html += f'<div class="model-row"><span>{_esc(label)}</span><b>不可用</b></div>'
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>声鉴 VoiceTrace 极速轻量版 · 音频检测报告</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;padding:28px;background:#f8fafc;color:#0f172a;font:14px/1.65 "Microsoft YaHei UI","Segoe UI",sans-serif}}
+.wrap{{max-width:920px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px 32px}}
+h1{{font-size:22px;margin:0 0 4px}}h2{{font-size:16px;margin:24px 0 10px;border-left:4px solid #14b8a6;padding-left:8px}}
+.meta{{color:#64748b;font-size:12px;margin-bottom:18px}}.hero{{display:flex;gap:20px;align-items:center;padding:18px 20px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px}}
+.hero .big{{font-size:42px;font-weight:800;color:#0f766e;line-height:1}}.hero small{{color:#475569}}
+.badge{{display:inline-block;padding:4px 10px;border-radius:99px;background:#ccfbf1;color:#0f766e;font-weight:700;font-size:13px}}
+.model-row{{display:grid;grid-template-columns:130px 74px 1fr;gap:10px;align-items:center;margin:8px 0}}
+.bar{{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden}}.bar i{{display:block;height:100%;border-radius:99px}}
+.comp{{margin:10px 0}}.comp-head{{display:flex;justify-content:space-between;font-size:13px}}.comp small{{color:#94a3b8;font-size:11px}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left}}th{{background:#f8fafc;color:#475569}}
+tr.hot td{{background:#fff1f2}}ul{{margin:8px 0;padding-left:22px;color:#334155}}.note{{background:#f8fafc;border-radius:10px;padding:12px 14px;color:#475569;font-size:12.5px}}
+@media print{{body{{background:#fff;padding:0}}.wrap{{border:0;padding:0}}}}
+</style></head><body><div class="wrap">
+<h1>声鉴 VoiceTrace 极速轻量版 · 音频检测报告</h1>
+<div class="meta">文件：{_esc(r.get("filename"))} ｜ 时长：{float(r.get("duration_s", 0)):.2f} s ｜ 采样率：16 kHz 单声道 ｜ 生成时间：{_esc(r.get("created_at"))} ｜ v{_esc((r.get("engine") or {}).get("version", APP_VERSION))} · {_esc((r.get("engine") or {}).get("gpu", ""))}</div>
+<div class="hero"><div><div class="big">{float(r.get("ai_probability_pct", 0)):.1f}%</div><small>双旗舰融合 AI 倾向概率</small></div><div><div class="badge">{_esc(v.get("label"))}</div><p style="margin:8px 0 0">{_esc(v.get("summary"))}</p></div></div>
+<h2>双旗舰模型分量</h2>{model_html}
+<h2>快速声学初筛（弱线索，仅作辅助）</h2><div class="note">平均可疑度 <b>{float((r.get("fast_summary") or {}).get("mean_index", 0)):.1f}</b> / 100 · 有效窗口 {(r.get("fast_summary") or {}).get("active_windows", 0)} 个。快速初筛只是 0.75 s 短窗声学统计，不等同于模型 AI 概率。</div>{comp_html}
+<h2>逐窗结果（{len(win_rows)} 个 4.04 s 窗口）</h2>
+<table><thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead><tbody>{win_html}</tbody></table>
+<h2>提示</h2><ul>{flags_html}</ul>
+<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合结果的平均。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
+</div></body></html>"""
+
+
+@app.get("/api/lite/jobs/{job_id}/report.html", response_model=None)
+def api_lite_report_html(job_id: str):
+    with _jobs_lock:
+        job = dict(_jobs[job_id]) if job_id in _jobs else None
+    if job is None:
+        p = LITE_JOBS_DIR / f"{job_id}.json"
+        if p.exists():
+            try:
+                result = json.loads(p.read_text(encoding="utf-8"))
+                job = {"status": "done", "result": result}
+            except Exception:  # noqa: BLE001
+                job = None
+    if not job or job.get("status") != "done" or not job.get("result"):
+        return JSONResponse({"detail": "报告尚未生成"}, status_code=404)
+    return HTMLResponse(_render_lite_report_html(job["result"]))
+
+
+# --------------------------------------------------------------------------- #
+# 实时麦克风 / 虚拟跳线 WebSocket（速度优先 + 双旗舰后台复核）
+# --------------------------------------------------------------------------- #
+@app.websocket("/ws/mic")
+async def ws_mic(ws: WebSocket):
+    await ws.accept()
+    send_lock = asyncio.Lock()
+
+    async def send_safe(payload: dict[str, Any]) -> None:
+        try:
+            async with send_lock:
+                await ws.send_json(payload)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("lite ws_mic send skipped: %s", exc)
+
+    rolling = np.zeros(0, dtype=np.float32)
+    total_samples = 0
+    fast_scored = 0
+    samples_since_fast = 0
+    fast_ema: float | None = None
+    model_scored = 0
+    samples_since_model = 0
+    model_busy = False
+    model_tasks: set[asyncio.Task[Any]] = set()
+
+    async def run_model_window(window: np.ndarray, start_t: float, end_t: float, idx: int, fast_pct: float | None, fast_active: bool) -> None:
+        nonlocal model_busy
+        t0 = time.time()
+        try:
+            res = await asyncio.to_thread(_score_live_window, window)
+            ev = {
+                "index": idx, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
+                "p_ai": res["p_ai"], "models": res["models"],
+                "latency_ms": round((time.time() - t0) * 1000),
+                "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
+                "fast_active": bool(fast_active),
+                "source": "flagship",
+            }
+            await send_safe({"type": "mic_window", **ev})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("lite mic flagship window failed: %s", exc)
+            await send_safe({"type": "mic_error", "fatal": False, "message": f"旗舰模型复核暂时失败（快速码表继续运行）：{exc}"})
+        finally:
+            model_busy = False
+
+    async def cancel_model_tasks() -> None:
+        nonlocal model_busy
+        for task in list(model_tasks):
+            task.cancel()
+        if model_tasks:
+            await asyncio.gather(*list(model_tasks), return_exceptions=True)
+            model_tasks.clear()
+        model_busy = False
+
+    try:
+        await send_safe({
+            "type": "mic_ready", "sample_rate": SR,
+            "window_seconds": WIN_SAMPLES / SR, "hop_seconds": LITE_MODEL_HOP_SECONDS,
+            "mode": "speedometer",
+            "fast_window_ms": int(LIVE_WINDOW_SAMPLES / LIVE_SR * 1000),
+            "fast_hop_ms": int(LIVE_HOP_SAMPLES / LIVE_SR * 1000),
+            "fast_first_ms": int(LIVE_FIRST_SCORE_SAMPLES / LIVE_SR * 1000),
+            "model_hop_seconds": LITE_MODEL_HOP_SECONDS,
+        })
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                raw = msg["bytes"]
+                if len(raw) < 4:
+                    continue
+                raw = raw[: len(raw) // 4 * 4]
+                x = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+                if not np.isfinite(x).all():
+                    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+                x = np.clip(x, -2.0, 2.0)
+                total_samples += len(x)
+                rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
+                samples_since_fast += len(x)
+                samples_since_model += len(x)
+
+                if total_samples >= LIVE_FIRST_SCORE_SAMPLES and (fast_scored == 0 or samples_since_fast >= LIVE_HOP_SAMPLES):
+                    t_fast = time.perf_counter()
+                    fw = rolling[-min(len(rolling), LIVE_WINDOW_SAMPLES):].copy()
+                    fres = analyze_live_window(fw, LIVE_SR)
+                    fast_latency = (time.perf_counter() - t_fast) * 1000.0
+                    if fres["active"]:
+                        raw_idx = float(fres["index"])
+                        alpha = 0.68 if (fast_ema is None or raw_idx >= fast_ema) else 0.25
+                        fast_ema = raw_idx if fast_ema is None else fast_ema + alpha * (raw_idx - fast_ema)
+                        fast_pct = round(float(fast_ema), 1)
+                    else:
+                        fast_ema = 0.0
+                        fast_pct = 0.0
+                    lvl_key, lvl_label = live_level(float(fast_pct))
+                    await send_safe({
+                        "type": "mic_fast", "seq": fast_scored, "t": round(total_samples / SR, 2),
+                        "pct": fast_pct, "raw_pct": round(float(fres["index"]), 1),
+                        "active": bool(fres["active"]), "voiced": bool(fres.get("voiced", False)),
+                        "level": lvl_key, "label": lvl_label, "rms_db": fres.get("rms_db"),
+                        "components": fres.get("components", {}), "features": fres.get("features", {}),
+                        "latency_ms": round(fast_latency, 1), "source": "acoustic_fast",
+                    })
+                    fast_scored += 1
+                    samples_since_fast = 0
+
+                if len(rolling) >= WIN_SAMPLES and (model_scored == 0 or samples_since_model >= int(LITE_MODEL_HOP_SECONDS * SR)) and not model_busy:
+                    if model_scored == 0 and len(rolling) > WIN_SAMPLES:
+                        window = rolling[:WIN_SAMPLES].copy()
+                        start_t = 0.0
+                    else:
+                        window = rolling[-WIN_SAMPLES:].copy()
+                        start_t = (total_samples - WIN_SAMPLES) / SR
+                    idx_now = model_scored
+                    model_scored += 1
+                    samples_since_model = 0
+                    model_busy = True
+                    task = asyncio.create_task(run_model_window(
+                        window, start_t, start_t + WIN_SAMPLES / SR, idx_now,
+                        fast_ema if fast_ema is not None else 0.0, bool(fast_ema is not None and fast_ema > 0.0),
+                    ))
+                    model_tasks.add(task)
+                    task.add_done_callback(model_tasks.discard)
+                    rolling = rolling[-WIN_SAMPLES:].copy()
+
+                if total_samples > LITE_WS_MAX_SECONDS * SR:
+                    await send_safe({"type": "mic_error", "message": "单次实时检测最长 15 分钟，请停止并重新开始"})
+            elif msg.get("text"):
+                try:
+                    cmd = json.loads(msg["text"])
+                except Exception:  # noqa: BLE001
+                    cmd = {"type": msg["text"]}
+                typ = cmd.get("type")
+                if typ == "ping":
+                    await send_safe({"type": "pong"})
+                elif typ == "reset":
+                    await cancel_model_tasks()
+                    rolling = np.zeros(0, dtype=np.float32)
+                    total_samples = 0
+                    fast_scored = 0
+                    samples_since_fast = 0
+                    fast_ema = None
+                    model_scored = 0
+                    samples_since_model = 0
+                    await send_safe({"type": "mic_reset"})
+                elif typ == "stop":
+                    await cancel_model_tasks()
+                    await send_safe({"type": "mic_stopped", "duration": round(total_samples / SR, 2)})
+                    rolling = np.zeros(0, dtype=np.float32)
+                    total_samples = 0
+                    fast_scored = 0
+                    samples_since_fast = 0
+                    fast_ema = None
+                    model_scored = 0
+                    samples_since_model = 0
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        log.warning("lite ws_mic error: %s", exc)
+    finally:
+        await cancel_model_tasks()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("lite_app:app", host="127.0.0.1", port=int(os.environ.get("VOICETRACE_PORT", "8765")), log_level="info")

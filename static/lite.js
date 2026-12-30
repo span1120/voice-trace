@@ -1,0 +1,1062 @@
+/* 声鉴 VoiceTrace · 极速轻量版前端：实时码表 + 上传音频报告 */
+(function () {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // ------------------------------------------------------------------ //
+  // 全局状态
+  // ------------------------------------------------------------------ //
+  const state = {
+    running: false,
+    ws: null,
+    stream: null,
+    audioCtx: null,
+    source: null,
+    node: null,
+    proc: null,
+    gain: null,
+    deviceId: '',
+    startTs: 0,
+    timerId: 0,
+    trend: [],
+    stage: 'idle',
+    fastPct: 0,
+    modelCount: 0,
+    modelTimer: 0,
+    report: null,
+    pollTimer: 0,
+    selectedFile: null,
+    uploadId: 0,
+  };
+  const MAX_TREND = 260;
+
+  function levelInfo(p) {
+    const v = clamp(Number(p) || 0, 0, 100);
+    if (v >= 80) return { label: '高度可疑', color: '#ff5f6d', cls: 'hot' };
+    if (v >= 60) return { label: '可疑偏高', color: '#ff8f5e', cls: 'warm' };
+    if (v >= 40) return { label: '需要留意', color: '#f6b756', cls: 'warm' };
+    if (v >= 20) return { label: '可疑度偏低', color: '#46d4ca', cls: '' };
+    return { label: '暂未见异常', color: '#2ee6a8', cls: '' };
+  }
+
+  // ------------------------------------------------------------------ //
+  // 码表绘制（SVG 半圆：0 在左，100 在右）
+  // ------------------------------------------------------------------ //
+  const G = { cx: 180, cy: 190, r: 148 };
+  const SEGMENTS = [
+    { from: 0, to: 20, color: '#2ee6a8' },
+    { from: 20, to: 40, color: '#46d4ca' },
+    { from: 40, to: 60, color: '#f6b756' },
+    { from: 60, to: 80, color: '#ff8f5e' },
+    { from: 80, to: 100, color: '#ff5f6d' },
+  ];
+
+  function angleFor(v) { return 180 + clamp(v, 0, 100) * 1.8; }
+  function polar(deg, radius) {
+    const a = (deg * Math.PI) / 180;
+    return [G.cx + radius * Math.cos(a), G.cy + radius * Math.sin(a)];
+  }
+  function arcPath(r, a0, a1) {
+    const [x0, y0] = polar(a0, r);
+    const [x1, y1] = polar(a1, r);
+    const large = a1 - a0 > 180 ? 1 : 0;
+    return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  }
+
+  function buildGauge() {
+    const arcs = $('gaugeArcs');
+    const ticks = $('gaugeTicks');
+    if (!arcs || !ticks) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    // 底弧
+    const track = document.createElementNS(NS, 'path');
+    track.setAttribute('d', arcPath(G.r, 180, 360));
+    track.setAttribute('fill', 'none');
+    track.setAttribute('stroke', 'rgba(100,137,172,.16)');
+    track.setAttribute('stroke-width', '16');
+    track.setAttribute('stroke-linecap', 'round');
+    arcs.appendChild(track);
+    SEGMENTS.forEach((seg, i) => {
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('id', `seg-${i}`);
+      p.setAttribute('d', arcPath(G.r, angleFor(seg.from) + 1.4, angleFor(seg.to) - 1.4));
+      p.setAttribute('fill', 'none');
+      p.setAttribute('stroke', seg.color);
+      p.setAttribute('stroke-width', '14');
+      p.setAttribute('stroke-linecap', 'round');
+      p.setAttribute('opacity', '0.36');
+      arcs.appendChild(p);
+    });
+    // 刻度与数字
+    for (let v = 0; v <= 100; v += 5) {
+      const major = v % 20 === 0;
+      const a = angleFor(v);
+      const [x0, y0] = polar(a, major ? 121 : 127);
+      const [x1, y1] = polar(a, 138);
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', x0); line.setAttribute('y1', y0);
+      line.setAttribute('x2', x1); line.setAttribute('y2', y1);
+      line.setAttribute('stroke', major ? 'rgba(179,196,214,.55)' : 'rgba(120,141,164,.32)');
+      line.setAttribute('stroke-width', major ? '1.6' : '1');
+      ticks.appendChild(line);
+      if (major) {
+        const [tx, ty] = polar(a, 106);
+        const text = document.createElementNS(NS, 'text');
+        text.setAttribute('x', tx); text.setAttribute('y', ty + 3.5);
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('font-size', '10.5');
+        text.setAttribute('font-family', 'Bahnschrift, Segoe UI, sans-serif');
+        text.setAttribute('fill', '#788da4');
+        text.textContent = String(v);
+        ticks.appendChild(text);
+      }
+    }
+    // LED 条
+    const led = $('ledMeter');
+    if (led && !led.children.length) {
+      for (let i = 0; i < 30; i++) led.appendChild(document.createElement('i'));
+    }
+  }
+
+  function setGauge(pct, opts) {
+    const o = opts || {};
+    const v = clamp(Number(pct) || 0, 0, 100);
+    const info = levelInfo(v);
+    const rot = `rotate(${(v * 1.8).toFixed(2)} 180 190)`;
+    ['needleLine', 'needleShadow'].forEach((id) => {
+      const el = $(id);
+      if (el) el.setAttribute('transform', rot);
+    });
+    const tail = $('needleTail');
+    if (tail) tail.setAttribute('cx', String(G.cx - 16 * Math.cos((angleFor(v) * Math.PI) / 180)));
+    const needle = $('needleLine');
+    if (needle) needle.setAttribute('stroke', info.color);
+    if (tail) tail.setAttribute('fill', info.color);
+    const big = $('bigScore');
+    if (big) { big.textContent = String(Math.round(v)); big.style.color = info.color; }
+    const label = $('scoreLabel');
+    if (label) { label.textContent = o.label || info.label; label.style.color = info.color; }
+    const stage = $('gaugeStage');
+    if (stage && o.stageText) stage.textContent = o.stageText;
+    const wrap = $('gaugeWrap');
+    if (wrap) {
+      wrap.classList.toggle('hot', info.cls === 'hot');
+      wrap.classList.toggle('warm', info.cls === 'warm');
+    }
+    SEGMENTS.forEach((seg, i) => {
+      const el = $(`seg-${i}`);
+      if (el) el.setAttribute('opacity', v >= seg.from + 0.5 ? '1' : '0.36');
+    });
+    const leds = $('ledMeter') ? $('ledMeter').children : [];
+    const lit = Math.round((v / 100) * leds.length);
+    for (let i = 0; i < leds.length; i++) {
+      leds[i].className = i < lit ? ('on ' + (i < 12 ? 'low' : i < 24 ? 'mid' : 'hot')) : '';
+    }
+    if (o.spark !== false && state.running) emitSparks(v, info.color);
+  }
+
+  function resetLiveUI() {
+    state.trend = [];
+    state.stage = 'fast';
+    state.fastPct = 0;
+    state.modelCount = 0;
+    setGauge(0, { label: '正在连接声音输入…', stageText: '快速声学初筛 · 速度优先', spark: false });
+    ['cHf', 'cPurity', 'cPeriod', 'cProsody'].forEach((id) => { if ($(id)) $(id).textContent = '0'; });
+    ['bHf', 'bPurity', 'bPeriod', 'bProsody'].forEach((id) => { if ($(id)) { $(id).style.width = '0%'; $(id).className = ''; } });
+    ['mAi', 'mSp'].forEach((id) => { if ($(id)) $(id).textContent = '—'; });
+    ['mAiBar', 'mSpBar'].forEach((id) => { if ($(id)) $(id).style.width = '0%'; });
+    if ($('modelBadge')) $('modelBadge').textContent = '等待 4 秒窗口';
+    if ($('modelVerdict')) { $('modelVerdict').textContent = '满 4 秒后自动开始复核；复核结果只作参考，不会阻塞码表。'; $('modelVerdict').className = 'model-verdict'; }
+    if ($('windowList')) $('windowList').innerHTML = '<div class="empty-mini">暂无复核窗口</div>';
+    if ($('liveLatency')) $('liveLatency').textContent = '耗时 — ms';
+    if ($('liveRms')) $('liveRms').textContent = '电平 — dB';
+    if ($('liveModelCount')) $('liveModelCount').textContent = '模型复核 0 窗';
+    const sb = $('speedBadge');
+    if (sb) { sb.classList.remove('review'); sb.innerHTML = '<i></i>速度优先'; }
+    drawTrend();
+  }
+
+  // ------------------------------------------------------------------ //
+  // 趋势图（实时滚动的快速可疑度曲线）
+  // ------------------------------------------------------------------ //
+  function setupCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || canvas.parentElement.clientWidth || 600;
+    const h = canvas.clientHeight || 92;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  function drawTrend() {
+    const canvas = $('trendCanvas');
+    if (!canvas) return;
+    const { ctx, w, h } = setupCanvas(canvas);
+    const padL = 28, padR = 10, padT = 8, padB = 12;
+    const iw = w - padL - padR, ih = h - padT - padB;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '10px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    [40, 60, 80].forEach((v) => {
+      const y = padT + ih - (v / 100) * ih;
+      ctx.strokeStyle = v === 80 ? 'rgba(255,95,109,.16)' : 'rgba(100,137,172,.14)';
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(120,141,164,.7)';
+      ctx.fillText(String(v), 4, y);
+    });
+    ctx.strokeStyle = 'rgba(100,137,172,.16)';
+    ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + ih); ctx.lineTo(w - padR, padT + ih); ctx.stroke();
+    if (!state.trend.length) {
+      ctx.fillStyle = 'rgba(120,141,164,.72)';
+      ctx.textAlign = 'center';
+      ctx.font = '12px "Microsoft YaHei UI", sans-serif';
+      ctx.fillText('可疑度趋势（开始实时检测后显示）', w / 2, h / 2);
+      ctx.textAlign = 'left';
+      return;
+    }
+    const elapsed = state.running ? (performance.now() - state.startTs) / 1000 : state.trend[state.trend.length - 1].t;
+    const span = Math.max(20, elapsed + 1);
+    const tMin = Math.max(0, elapsed - span);
+    const xOf = (t) => padL + ((t - tMin) / Math.max(0.1, span)) * iw;
+    const yOf = (p) => padT + ih - (clamp(p, 0, 100) / 100) * ih;
+    const pts = state.trend.filter((p) => p.t >= tMin - 1);
+    if (pts.length > 1) {
+      // 面积渐变
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + ih);
+      grad.addColorStop(0, 'rgba(61,219,201,.28)');
+      grad.addColorStop(1, 'rgba(61,219,201,.01)');
+      ctx.beginPath();
+      ctx.moveTo(xOf(pts[0].t), padT + ih);
+      pts.forEach((p) => ctx.lineTo(xOf(p.t), yOf(p.pct)));
+      ctx.lineTo(xOf(pts[pts.length - 1].t), padT + ih);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      // 折线
+      ctx.beginPath();
+      pts.forEach((p, i) => { const x = xOf(p.t), y = yOf(p.pct); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+      ctx.strokeStyle = '#3ddbc9';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+    pts.forEach((p) => {
+      if (p.kind !== 'model') return;
+      const x = xOf(p.t), y = yOf(p.pct);
+      ctx.beginPath();
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = p.pct >= 60 ? '#ff5f6d' : '#a78bfa';
+      ctx.fill();
+    });
+    const last = pts[pts.length - 1];
+    if (last) {
+      const x = xOf(last.t), y = yOf(last.pct);
+      ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#3ddbc9'; ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(61,219,201,.32)'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+
+  // ------------------------------------------------------------------ //
+  // 火花粒子特效（可疑度越高越明显，指针指向右侧时从针尖喷出）
+  // ------------------------------------------------------------------ //
+  const sparks = { list: [], raf: 0, last: 0 };
+  function resizeSparkCanvas() {
+    const canvas = $('sparkCanvas');
+    const wrap = $('gaugeWrap');
+    if (!canvas || !wrap) return null;
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    return { canvas, ctx: canvas.getContext('2d'), w, h };
+  }
+  function emitSparks(pct, color) {
+    if (pct < 52) return;
+    const sc = resizeSparkCanvas();
+    if (!sc) return;
+    const svgW = sc.w;
+    const svgH = (sc.w * 250) / 360;
+    const scale = svgW / 360;
+    const cx = G.cx * scale;
+    const cy = (250 - (250 - G.cy)) * scale; // G.cy=190
+    const a = (angleFor(pct) * Math.PI) / 180;
+    const tipX = cx + 128 * scale * Math.cos(a);
+    const tipY = cy + 128 * scale * Math.sin(a);
+    const count = pct >= 80 ? 6 : pct >= 60 ? 4 : 2;
+    for (let i = 0; i < count; i++) {
+      const ang = a + (Math.random() - 0.5) * 1.7;
+      const sp = (0.35 + Math.random() * 1.3) * scale;
+      sparks.list.push({
+        x: tipX + (Math.random() - 0.5) * 6 * scale,
+        y: tipY + (Math.random() - 0.5) * 6 * scale,
+        vx: Math.cos(ang) * sp,
+        vy: Math.sin(ang) * sp - 0.5 * scale,
+        life: 1,
+        decay: 0.025 + Math.random() * 0.03,
+        size: (1.2 + Math.random() * 2.2) * scale,
+        color,
+      });
+    }
+    if (sparks.list.length > 260) sparks.list.splice(0, sparks.list.length - 260);
+    if (!sparks.raf) {
+      sparks.last = performance.now();
+      sparks.raf = requestAnimationFrame(stepSparks);
+    }
+  }
+  function stepSparks(now) {
+    const sc = resizeSparkCanvas();
+    if (!sc) { sparks.raf = 0; return; }
+    const { ctx, w, h } = sc;
+    const dt = Math.min(34, now - sparks.last) / 16.67;
+    sparks.last = now;
+    ctx.clearRect(0, 0, w, h);
+    const alive = [];
+    sparks.list.forEach((p) => {
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 0.035 * dt; p.vx *= 0.985; p.life -= p.decay * dt;
+      if (p.life > 0) {
+        alive.push(p);
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.6 + 0.4 * p.life), 0, Math.PI * 2); ctx.fill();
+      }
+    });
+    ctx.globalAlpha = 1;
+    sparks.list = alive;
+    if (alive.length && state.running) sparks.raf = requestAnimationFrame(stepSparks);
+    else { sparks.raf = 0; ctx.clearRect(0, 0, w, h); }
+  }
+  function clearSparks() {
+    sparks.list = [];
+    if (sparks.raf) cancelAnimationFrame(sparks.raf);
+    sparks.raf = 0;
+    const sc = resizeSparkCanvas();
+    if (sc) sc.ctx.clearRect(0, 0, sc.w, sc.h);
+  }
+
+  // ------------------------------------------------------------------ //
+  // 实时采集：设备列表、WebSocket、AudioWorklet
+  // ------------------------------------------------------------------ //
+  const WORKLET_CODE = `
+    class LiteMicProcessor extends AudioWorkletProcessor {
+      constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+      process(inputs) {
+        const ch = inputs[0] && inputs[0][0];
+        if (!ch) return true;
+        for (let i = 0; i < ch.length; i++) {
+          this.buf[this.n++] = ch[i];
+          if (this.n >= this.buf.length) { this.port.postMessage(this.buf.slice(0, this.n)); this.n = 0; }
+        }
+        return true;
+      }
+    }
+    registerProcessor('lite-mic-processor', LiteMicProcessor);
+  `;
+
+  async function loadInputs() {
+    const sel = $('micSelect');
+    if (!sel) return;
+    const prev = state.deviceId || sel.value || '';
+    let devices = [];
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) throw new Error('unsupported');
+      const all = await navigator.mediaDevices.enumerateDevices();
+      devices = all.filter((d) => d.kind === 'audioinput');
+    } catch (e) { devices = []; }
+    const opts = ['<option value="">系统默认输入（麦克风 / 已设为默认的虚拟跳线）</option>'];
+    devices.forEach((d, i) => {
+      const label = d.label || `声音输入设备 ${i + 1}（授权后可显示名称）`;
+      opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}</option>`);
+    });
+    if (!devices.length) opts.push('<option value="" disabled>未发现声音输入设备</option>');
+    sel.innerHTML = opts.join('');
+    if (prev && devices.some((d) => d.deviceId === prev)) sel.value = prev;
+  }
+
+  function setLiveStatus(text, cls) {
+    const el = $('liveStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'live-status' + (cls ? ' ' + cls : '');
+  }
+
+  function sendBinary(f32) {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== 1) return;
+    try { ws.send(f32.buffer); } catch (e) { /* 忽略偶发发送失败 */ }
+  }
+
+  function handleFast(msg) {
+    state.fastPct = Number(msg.pct) || 0;
+    state.trend.push({ t: Number(msg.t) || 0, pct: state.fastPct, kind: 'fast' });
+    if (state.trend.length > MAX_TREND) state.trend.splice(0, state.trend.length - MAX_TREND);
+    const comps = msg.components || {};
+    const setComp = (key, valId, barId) => {
+      const v = clamp(Number(comps[key]) || 0, 0, 100);
+      if ($(valId)) $(valId).textContent = v.toFixed(0);
+      if ($(barId)) { $(barId).style.width = v.toFixed(0) + '%'; $(barId).className = v >= 80 ? 'hot' : v >= 55 ? 'warm' : ''; }
+    };
+    setComp('hf_damping', 'cHf', 'bHf');
+    setComp('spectral_purity', 'cPurity', 'bPurity');
+    setComp('periodicity', 'cPeriod', 'bPeriod');
+    setComp('prosody_regularity', 'cProsody', 'bProsody');
+    if ($('liveLatency')) $('liveLatency').textContent = `耗时 ${msg.latency_ms != null ? Number(msg.latency_ms).toFixed(1) : '—'} ms`;
+    if ($('liveRms')) $('liveRms').textContent = `电平 ${msg.rms_db != null ? Number(msg.rms_db).toFixed(1) : '—'} dB`;
+    // 主表盘：双旗舰复核接管后，快速结果只更新四分量和趋势，不再抢主指针
+    if (state.stage !== 'model') {
+      const active = !!msg.active;
+      const pct = active ? state.fastPct : 0;
+      setGauge(pct, {
+        label: active ? (msg.label || levelInfo(pct).label) : '环境过静 / 未检测到有效声音',
+        stageText: '快速声学初筛 · 速度优先',
+      });
+    }
+    drawTrend();
+  }
+
+  function handleWindow(msg) {
+    state.stage = 'model';
+    state.modelCount += 1;
+    const p = Number(msg.p_ai) || 0;
+    const info = levelInfo(p);
+    if ($('modelBadge')) $('modelBadge').textContent = `已复核 ${state.modelCount} 窗`;
+    if ($('liveModelCount')) $('liveModelCount').textContent = `模型复核 ${state.modelCount} 窗`;
+    const mv = $('modelVerdict');
+    if (mv) {
+      mv.textContent = `最近窗口：双旗舰融合 AI 倾向 ${p.toFixed(1)}%（${info.label}）`;
+      mv.className = 'model-verdict ok' + (p >= 60 ? ' hot' : '');
+    }
+    const models = msg.models || {};
+    if (models.aasist4 != null) {
+      const a = Number(models.aasist4);
+      if ($('mAi')) $('mAi').textContent = a.toFixed(1) + '%';
+      if ($('mAiBar')) $('mAiBar').style.width = clamp(a, 0, 100) + '%';
+    }
+    if (models.spectra != null) {
+      const s = Number(models.spectra);
+      if ($('mSp')) $('mSp').textContent = s.toFixed(1) + '%';
+      if ($('mSpBar')) $('mSpBar').style.width = clamp(s, 0, 100) + '%';
+    }
+    setGauge(p, { label: info.label, stageText: '双旗舰模型复核 · AI 倾向' });
+    const sb = $('speedBadge');
+    if (sb) { sb.classList.add('review'); sb.innerHTML = '<i></i>双旗舰复核中'; }
+    const list = $('windowList');
+    if (list) {
+      const empty = list.querySelector('.empty-mini');
+      if (empty) empty.remove();
+      const item = document.createElement('div');
+      item.className = 'window-item' + (p >= 60 ? ' hi' : '');
+      const s = Number(msg.start || 0).toFixed(1), e = Number(msg.end || 0).toFixed(1);
+      item.innerHTML = `<span>${s}–${e} s${msg.latency_ms != null ? ' · ' + Math.round(msg.latency_ms) + ' ms' : ''}</span><b>${p.toFixed(1)}%</b>`;
+      list.insertBefore(item, list.firstChild);
+      while (list.children.length > 8) list.removeChild(list.lastChild);
+    }
+    state.trend.push({ t: Number(msg.end) || 0, pct: p, kind: 'model' });
+    if (state.trend.length > MAX_TREND) state.trend.splice(0, state.trend.length - MAX_TREND);
+    drawTrend();
+  }
+
+  function startTimer() {
+    state.startTs = performance.now();
+    if (state.timerId) clearInterval(state.timerId);
+    state.timerId = setInterval(() => {
+      const sec = (performance.now() - state.startTs) / 1000;
+      const m = Math.floor(sec / 60), s = sec % 60;
+      const el = $('liveTimer');
+      if (el) el.textContent = `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`;
+    }, 100);
+    const el = $('liveTimer');
+    if (el) { el.textContent = '00:00.0'; el.classList.add('live'); }
+  }
+  function stopTimer() {
+    if (state.timerId) clearInterval(state.timerId);
+    state.timerId = 0;
+    const el = $('liveTimer');
+    if (el) el.classList.remove('live');
+  }
+
+  function updateRunningUI(running) {
+    const start = $('btnStart'), stop = $('btnStop');
+    if (start) {
+      start.disabled = running;
+      start.classList.toggle('running', running);
+      start.innerHTML = running ? '<span class="rec-dot"></span>实时检测中…' : '<span class="rec-dot"></span>开始实时检测';
+    }
+    if (stop) { stop.disabled = !running; stop.classList.toggle('stop-ready', running); }
+    if ($('micSelect')) $('micSelect').disabled = running;
+    if ($('refreshMic')) $('refreshMic').disabled = running;
+  }
+
+  async function startLive() {
+    if (state.running) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setLiveStatus('当前浏览器无法访问麦克风。请使用 Edge / Chrome 打开本机地址 http://127.0.0.1:8765（不要用局域网 IP）。', 'error');
+      return;
+    }
+    state.deviceId = $('micSelect') ? $('micSelect').value : '';
+    state.running = true;
+    resetLiveUI();
+    clearSparks();
+    updateRunningUI(true);
+    setLiveStatus('正在请求麦克风权限…');
+    try {
+      // 1) WebSocket
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws/mic`);
+      ws.binaryType = 'arraybuffer';
+      state.ws = ws;
+      ws.onmessage = (ev) => {
+        if (!state.ws || state.ws !== ws) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (msg.type === 'mic_ready') { setLiveStatus('已连接，正在实时计算声音可疑度…'); }
+        else if (msg.type === 'mic_fast') handleFast(msg);
+        else if (msg.type === 'mic_window') handleWindow(msg);
+        else if (msg.type === 'mic_error') {
+          setLiveStatus(msg.message || '实时检测出现异常（码表继续运行）', 'warn');
+          if (msg.message && msg.message.indexOf('15 分钟') >= 0) stopLive(true);
+        } else if (msg.type === 'mic_stopped') {
+          if (state.running) stopLive(true);
+        }
+      };
+      ws.onerror = () => {
+        if (state.ws === ws && state.running) setLiveStatus('实时检测连接异常，正在停止…', 'error');
+      };
+      ws.onclose = () => {
+        if (state.ws === ws && state.running) {
+          stopLive(true);
+          setLiveStatus('实时检测连接已断开，采集已停止。请确认本地服务仍在运行后重试。', 'error');
+        }
+      };
+
+      // 2) 麦克风 / 虚拟跳线（关闭浏览器端的降噪、回声消除与自动增益，避免污染声学线索）
+      const baseAudio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 };
+      let stream;
+      try {
+        const constraints = { audio: state.deviceId ? Object.assign({ deviceId: { exact: state.deviceId } }, baseAudio) : baseAudio, video: false };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        if (state.deviceId && err && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
+          if ($('micSelect')) $('micSelect').value = '';
+          state.deviceId = '';
+          stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: false });
+        } else {
+          throw err;
+        }
+      }
+      if (!state.running) { stream.getTracks().forEach((t) => t.stop()); return; }
+      state.stream = stream;
+      loadInputs();
+      const track = stream.getAudioTracks()[0];
+      const settings = track && track.getSettings ? track.getSettings() : {};
+      if (settings.deviceId && $('micSelect')) $('micSelect').value = settings.deviceId;
+
+      // 3) AudioContext（优先 16 kHz，避免重采样）
+      let ctx;
+      try { ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000, latencyHint: 'interactive' }); }
+      catch (e) { ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+      state.audioCtx = ctx;
+      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) { /* ignore */ } }
+      state.source = ctx.createMediaStreamSource(stream);
+      const inRate = ctx.sampleRate || 16000;
+      const onSamples = (arr) => {
+        if (!state.running) return;
+        const out = inRate === 16000 ? arr : resampleLinear(arr, inRate, 16000);
+        sendBinary(out);
+      };
+
+      let usedWorklet = false;
+      if (ctx.audioWorklet && window.AudioWorkletNode) {
+        try {
+          const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          await ctx.audioWorklet.addModule(url);
+          URL.revokeObjectURL(url);
+          const node = new AudioWorkletNode(ctx, 'lite-mic-processor', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+          node.port.onmessage = (ev) => onSamples(ev.data);
+          state.gain = ctx.createGain();
+          state.gain.gain.value = 0;
+          state.source.connect(node);
+          node.connect(state.gain);
+          state.gain.connect(ctx.destination);
+          state.node = node;
+          usedWorklet = true;
+        } catch (e) { usedWorklet = false; }
+      }
+      if (!usedWorklet) {
+        const proc = ctx.createScriptProcessor(2048, 1, 1);
+        proc.onaudioprocess = (ev) => onSamples(new Float32Array(ev.inputBuffer.getChannelData(0)));
+        state.gain = ctx.createGain();
+        state.gain.gain.value = 0;
+        state.source.connect(proc);
+        proc.connect(state.gain);
+        state.gain.connect(ctx.destination);
+        state.proc = proc;
+      }
+      startTimer();
+      setLiveStatus('声音已接入，正在实时计算：先看快速初筛，4 秒后由双旗舰模型复核。');
+      if (state.modelTimer) clearInterval(state.modelTimer);
+      // 语音提示模型状态（仅首次复核时更新一次）
+      state.modelTimer = setInterval(() => {
+        if (state.running && state.stage === 'model' && $('liveStatus') && $('liveStatus').textContent.indexOf('声音已接入') >= 0) {
+          setLiveStatus('双旗舰模型正在后台复核（每 1.5 秒一窗）；快速码表持续刷新。');
+        }
+      }, 5000);
+      loadInputs();
+    } catch (err) {
+      const name = err && err.name;
+      let msg = '无法开始实时检测：' + (err && err.message ? err.message : String(err));
+      if (name === 'NotAllowedError' || name === 'SecurityError') msg = '麦克风权限被拒绝或页面不是安全来源。请点击地址栏允许麦克风，并用本机地址 http://127.0.0.1:8765 打开。';
+      else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') msg = '没有找到可用的声音输入设备。请检查麦克风或虚拟声卡是否已启用。';
+      else if (name === 'NotReadableError' || name === 'TrackStartError') msg = '声音设备被其他程序占用，无法读取。请关闭占用麦克风的软件，或换一个输入设备。';
+      stopLive(true);
+      setLiveStatus(msg, 'error');
+    }
+  }
+
+  function resampleLinear(input, inRate, outRate) {
+    if (inRate === outRate) return input;
+    const ratio = inRate / outRate;
+    const outLen = Math.max(1, Math.round(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const x = i * ratio;
+      const i0 = Math.min(input.length - 1, Math.floor(x));
+      const i1 = Math.min(input.length - 1, i0 + 1);
+      const f = x - i0;
+      out[i] = input[i0] * (1 - f) + input[i1] * f;
+    }
+    return out;
+  }
+
+  function stopLive(silent) {
+    const wasRunning = state.running;
+    state.running = false;
+    stopTimer();
+    if (state.modelTimer) { clearInterval(state.modelTimer); state.modelTimer = 0; }
+    const ws = state.ws;
+    state.ws = null;
+    if (ws) {
+      try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop' })); } catch (e) { /* ignore */ }
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+    try { if (state.node && state.node.port) state.node.port.onmessage = null; } catch (e) { /* ignore */ }
+    try { if (state.node) state.node.disconnect(); } catch (e) { /* ignore */ }
+    try { if (state.proc) { state.proc.onaudioprocess = null; state.proc.disconnect(); } } catch (e) { /* ignore */ }
+    try { if (state.source) state.source.disconnect(); } catch (e) { /* ignore */ }
+    try { if (state.gain) state.gain.disconnect(); } catch (e) { /* ignore */ }
+    try { if (state.stream) state.stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+    try { if (state.audioCtx) state.audioCtx.close(); } catch (e) { /* ignore */ }
+    state.node = state.proc = state.source = state.gain = state.stream = state.audioCtx = null;
+    updateRunningUI(false);
+    if (!silent) clearSparks();
+    if (wasRunning) {
+      const st = $('gaugeStage');
+      if (st) st.textContent = '实时检测已停止';
+      const sl = $('scoreLabel');
+      if (sl) sl.textContent = '已停止采集';
+      const sb = $('speedBadge');
+      if (sb) { sb.classList.remove('review'); sb.innerHTML = '<i></i>速度优先'; }
+      const wrap = $('gaugeWrap');
+      if (wrap) { wrap.classList.remove('hot', 'warm'); }
+      if (!silent) {
+        setLiveStatus('已停止采集。实时结果不保存、不出报告；需要留档请切换到「上传音频报告」。');
+        loadInputs();
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ //
+  // 上传音频文件 + 轮询 + 报告
+  // ------------------------------------------------------------------ //
+  const AUDIO_EXT = ['mp3', 'wav', 'flac', 'm4a', 'm4b', 'aac', 'ogg', 'opus', 'wma', 'amr', 'aiff', 'aif', 'mp4', 'mov', 'mkv', 'webm'];
+
+  function fmtSize(bytes) {
+    if (!bytes && bytes !== 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1048576).toFixed(2) + ' MB';
+  }
+  function fmtPct(v) { return v == null || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(1) + '%'; }
+
+  function setUploadError(msg) {
+    const el = $('uploadError');
+    if (!el) return;
+    if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  function pickFile(file) {
+    if (!file) return;
+    setUploadError('');
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!AUDIO_EXT.includes(ext) && !(file.type || '').startsWith('audio/')) {
+      setUploadError('仅支持常见音频文件（mp3 / wav / flac / m4a / aac / ogg 等）。');
+      return;
+    }
+    if (file.size > 200 * 1024 * 1024) {
+      setUploadError('文件超过 200 MB 上限，请压缩或截取后再上传。');
+      return;
+    }
+    state.selectedFile = file;
+    if ($('filePickedName')) $('filePickedName').textContent = file.name;
+    if ($('filePickedSize')) $('filePickedSize').textContent = `${fmtSize(file.size)} · 等待开始鉴定`;
+    if ($('dropzone')) $('dropzone').classList.add('hidden');
+    if ($('filePicked')) $('filePicked').classList.remove('hidden');
+    if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+    if ($('reportMount')) { $('reportMount').classList.add('hidden'); $('reportMount').innerHTML = ''; }
+    state.report = null;
+  }
+
+  function resetFileUI() {
+    state.selectedFile = null;
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = 0; }
+    if ($('fileInput')) $('fileInput').value = '';
+    if ($('filePicked')) $('filePicked').classList.add('hidden');
+    if ($('dropzone')) $('dropzone').classList.remove('hidden', 'drag');
+    if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+    if ($('reportMount')) { $('reportMount').classList.add('hidden'); $('reportMount').innerHTML = ''; }
+    setUploadError('');
+    state.report = null;
+  }
+
+  function setProgress(pct, stageText, msg) {
+    if ($('progressFill')) $('progressFill').style.width = clamp(pct, 0, 100).toFixed(1) + '%';
+    if ($('progressPct')) $('progressPct').textContent = Math.round(clamp(pct, 0, 100)) + '%';
+    if (stageText && $('progressStage')) $('progressStage').textContent = stageText;
+    if (msg && $('progressMsg')) $('progressMsg').textContent = msg;
+  }
+
+  function stageLabel(stage) {
+    return ({ queued: '排队中', running: '分析中', decoding: '解码音频', models: '双旗舰模型推理', done: '报告已生成', error: '分析失败' })[stage] || '分析中';
+  }
+
+  function uploadAndAnalyze() {
+    const file = state.selectedFile;
+    if (!file) return;
+    setUploadError('');
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = 0; }
+    if ($('reportMount')) { $('reportMount').classList.add('hidden'); $('reportMount').innerHTML = ''; }
+    if ($('uploadProgress')) $('uploadProgress').classList.remove('hidden');
+    const btn = $('btnAnalyze');
+    if (btn) btn.disabled = true;
+    setProgress(1, '正在上传音频…', '正在把音频上传到本机检测引擎（不会上传到云端）…');
+    const myUpload = ++state.uploadId;
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/lite/analyze', true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) setProgress(1 + (ev.loaded / ev.total) * 12, '正在上传音频…', `已上传 ${fmtSize(ev.loaded)} / ${fmtSize(ev.total)}`);
+    };
+    xhr.onerror = () => {
+      if (state.uploadId !== myUpload) return;
+      if (btn) btn.disabled = false;
+      if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+      setUploadError('上传失败：无法连接本机检测服务，请确认声鉴仍在运行。');
+    };
+    xhr.onload = () => {
+      if (state.uploadId !== myUpload) return;
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+      if (xhr.status !== 202 || !data || !data.job_id) {
+        if (btn) btn.disabled = false;
+        if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+        setUploadError((data && data.detail) ? String(data.detail) : `上传失败（HTTP ${xhr.status}）`);
+        return;
+      }
+      pollJob(data.job_id, myUpload);
+    };
+    xhr.send(fd);
+  }
+
+  function pollJob(jobId, myUpload) {
+    let fails = 0;
+    const tick = async () => {
+      if (state.uploadId !== myUpload) return;
+      try {
+        const resp = await fetch(`/api/lite/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const job = await resp.json();
+        fails = 0;
+        if (job.status === 'done' && job.result) {
+          if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = 0; }
+          setProgress(100, '报告已生成', '检测完成，报告已生成。');
+          if (state.uploadId !== myUpload) return;
+          const btn = $('btnAnalyze');
+          if (btn) btn.disabled = false;
+          setTimeout(() => {
+            if (state.uploadId !== myUpload) return;
+            if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+            renderReport(job.result);
+          }, 220);
+          return;
+        }
+        if (job.status === 'error') {
+          if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = 0; }
+          if (state.uploadId !== myUpload) return;
+          const btn = $('btnAnalyze');
+          if (btn) btn.disabled = false;
+          if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+          setUploadError('分析失败：' + (job.error || job.message || '未知错误'));
+          return;
+        }
+        const pct = 12 + (Number(job.progress) || 0) * 0.88;
+        setProgress(pct, stageLabel(job.stage || job.status), job.message || '正在分析…');
+      } catch (e) {
+        fails += 1;
+        if (fails >= 6) {
+          if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = 0; }
+          if (state.uploadId !== myUpload) return;
+          const btn = $('btnAnalyze');
+          if (btn) btn.disabled = false;
+          if ($('uploadProgress')) $('uploadProgress').classList.add('hidden');
+          setUploadError('无法获取分析进度：本机检测服务可能已断开，请确认声鉴仍在运行后重试。');
+        }
+      }
+    };
+    tick();
+    state.pollTimer = setInterval(tick, 500);
+  }
+
+  function compBar(label, value, weight) {
+    const v = clamp(Number(value) || 0, 0, 100);
+    return `<div class="comp-row"><div class="comp-head"><span>${esc(label)} <small style="color:var(--faint)">权重约 ${weight}%</small></span><b>${v.toFixed(0)}</b></div><div class="bar"><i class="${v >= 80 ? 'hot' : v >= 55 ? 'warm' : ''}" style="width:${v.toFixed(1)}%"></i></div></div>`;
+  }
+
+  function renderReport(r) {
+    const mount = $('reportMount');
+    if (!mount) return;
+    state.report = r;
+    const v = r.verdict || {};
+    const models = r.models || {};
+    const fs = r.fast_summary || {};
+    const comps = fs.components || {};
+    const flags = r.flags || [];
+    const windows = r.windows || [];
+    const engine = r.engine || {};
+    const safeName = String(r.filename || 'audio').replace(/[\\/:*?"<>|]/g, '_');
+    const modelHtml = ['aasist4', 'spectra'].map((k) => {
+      const m = models[k] || {};
+      const label = m.label || (k === 'aasist4' ? 'AASIST4' : 'Spectra-AASIST3');
+      if (!m.available) return `<span class="rep-model">${esc(label)} <b>不可用</b></span>`;
+      return `<span class="rep-model">${esc(label)} <b>${fmtPct(m.p_ai_pct)}</b></span>`;
+    }).join('');
+    const compHtml = [
+      ['hf_damping', '高频阻尼（4–8 kHz 能量收缩）', 44],
+      ['spectral_purity', '频谱纯化（100–6000 Hz 过纯）', 26],
+      ['periodicity', '周期过稳（基频自相关峰过高）', 20],
+      ['prosody_regularity', '微韵律过稳（F0 抖动过小）', 10],
+    ].map(([k, label, w]) => compBar(label, comps[k], w)).join('');
+    const rows = windows.map((w) => `
+      <tr class="${Number(w.p_ai_pct) >= 60 ? 'hot' : ''}">
+        <td>${Number(w.start).toFixed(2)}–${Number(w.end).toFixed(2)} s</td>
+        <td><b>${Number(w.p_ai_pct).toFixed(1)}%</b></td>
+        <td>${w.aasist4_pct == null ? '—' : Number(w.aasist4_pct).toFixed(1) + '%'}</td>
+        <td>${w.spectra_pct == null ? '—' : Number(w.spectra_pct).toFixed(1) + '%'}</td>
+        <td>${Number(w.fast_index || 0).toFixed(0)}</td>
+      </tr>`).join('');
+    const flagsHtml = flags.length ? `<ul class="rep-flags">${flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : '';
+    mount.innerHTML = `
+      <section class="card report-card" id="reportCard">
+        <div class="rep-top">
+          <div>
+            <h2>音频检测报告</h2>
+            <div class="rep-file">${esc(r.filename)} ｜ ${Number(r.duration_s || 0).toFixed(2)} 秒 ｜ 生成于 ${esc(r.created_at || '')} ｜ v${esc(engine.version || '')} · ${esc(engine.gpu || '')}</div>
+          </div>
+          <div class="rep-actions">
+            <a class="btn btn-soft btn-sm" href="/api/lite/jobs/${encodeURIComponent(r.job_id)}/report.html" download="声鉴极速版报告-${esc(safeName)}.html">下载 HTML 报告</a>
+            <button class="btn btn-primary btn-sm" id="btnPrintReport">打印 / 存为 PDF</button>
+            <button class="btn btn-ghost btn-sm" id="btnNewReport">再测一个</button>
+          </div>
+        </div>
+        <div class="rep-hero ${esc(v.key || '')}">
+          <div class="rep-prob">
+            <div class="num" style="color:${levelInfo(r.ai_probability_pct).color}">${Number(r.ai_probability_pct || 0).toFixed(1)}<span style="font-size:.45em;color:var(--muted)">%</span></div>
+            <small>双旗舰融合 AI 倾向概率</small>
+          </div>
+          <div class="rep-verdict ${esc(v.key || '')}">
+            <span class="badge">${esc(v.label || '')}</span>
+            <p>${esc(v.summary || '')}</p>
+            <div class="rep-models">${modelHtml}</div>
+          </div>
+        </div>
+        ${flagsHtml}
+        <div class="rep-section">
+          <h3>快速声学初筛 <small>弱线索 · 仅作辅助，不等同于模型 AI 概率</small></h3>
+          <div class="rep-grid2">
+            <div class="rep-box">
+              ${compHtml}
+              <p class="rep-note">平均可疑度 <b>${Number(fs.mean_index || 0).toFixed(1)}</b> / 100 · 有效窗口 ${Number(fs.active_windows || 0)} 个。四分量只统计 0.75 秒短窗，用于速度优先的弱初筛。</p>
+            </div>
+            <div class="rep-box">
+              <div style="font-size:12px;color:var(--text-2);margin-bottom:4px">全段可疑度曲线 <small style="color:var(--faint)">（青色：快速初筛 · 圆点：双旗舰窗口）</small></div>
+              <canvas id="repTimeline" class="rep-timeline" height="110"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="rep-section">
+          <h3>逐窗结果 <small>${windows.length} 个 4.04 秒窗口 · AASIST4 + Spectra-AASIST3 融合</small></h3>
+          <div class="rep-windows-wrap">
+            <table class="rep-table">
+              <thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="rep-disclaimer">
+          ${esc(r.disclaimer || '')}<br>
+          方法：双旗舰模型 AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28），逐窗校准概率取对数几率加权，整段为各窗融合结果的平均；音频最长分析前 10 分钟、最多 ${Number(engine.max_windows || 16)} 个窗口，超长时均匀抽样。轻量版不含人声分离、修音、画面或同曲鉴定，不能替代完整版取证。
+        </div>
+        <div class="rep-foot">
+          <span>耗时 ${Number(r.elapsed_s || 0).toFixed(1)} 秒 · 本机完成</span>
+          <span>报告编号 ${esc(r.job_id || '')}</span>
+        </div>
+      </section>`;
+    mount.classList.remove('hidden');
+    const printBtn = $('btnPrintReport');
+    if (printBtn) printBtn.onclick = () => window.print();
+    const newBtn = $('btnNewReport');
+    if (newBtn) newBtn.onclick = () => { resetFileUI(); const u = $('dropzone'); if (u) u.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    requestAnimationFrame(() => drawReportTimeline(r));
+    setTimeout(() => { if (mount.firstElementChild) mount.firstElementChild.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50);
+  }
+
+  function drawReportTimeline(r) {
+    const canvas = $('repTimeline');
+    if (!canvas) return;
+    const { ctx, w, h } = setupCanvas(canvas);
+    const padL = 30, padR = 12, padT = 10, padB = 20;
+    const iw = w - padL - padR, ih = h - padT - padB;
+    const dur = Math.max(1, Number(r.duration_s) || 1);
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '10px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    [0, 50, 100].forEach((v) => {
+      const y = padT + ih - (v / 100) * ih;
+      ctx.strokeStyle = 'rgba(100,137,172,.15)';
+      ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(120,141,164,.75)'; ctx.fillText(v + '%', 3, y);
+    });
+    const curve = r.timeline || [];
+    if (curve.length) {
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + ih);
+      grad.addColorStop(0, 'rgba(61,219,201,.26)'); grad.addColorStop(1, 'rgba(61,219,201,.01)');
+      ctx.beginPath();
+      curve.forEach((p, i) => {
+        const x = padL + (clamp(Number(p.t) || 0, 0, dur) / dur) * iw;
+        const y = padT + ih - (clamp(Number(p.pct) || 0, 0, 100) / 100) * ih;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = '#3ddbc9'; ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.lineTo(padL + (clamp(Number(curve[curve.length - 1].t) || 0, 0, dur) / dur) * iw, padT + ih);
+      ctx.lineTo(padL + (clamp(Number(curve[0].t) || 0, 0, dur) / dur) * iw, padT + ih);
+      ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+    }
+    (r.windows || []).forEach((win) => {
+      const t = ((Number(win.start) || 0) + (Number(win.end) || 0)) / 2;
+      const x = padL + (clamp(t, 0, dur) / dur) * iw;
+      const y = padT + ih - (clamp(Number(win.p_ai_pct) || 0, 0, 100) / 100) * ih;
+      const hot = Number(win.p_ai_pct) >= 60;
+      ctx.beginPath(); ctx.arc(x, y, hot ? 4.2 : 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = hot ? '#ff5f6d' : '#a78bfa'; ctx.fill();
+      ctx.strokeStyle = 'rgba(7,11,17,.8)'; ctx.lineWidth = 1.2; ctx.stroke();
+    });
+    // 底部时间刻度
+    ctx.fillStyle = 'rgba(120,141,164,.75)'; ctx.textAlign = 'center';
+    const ticks = dur > 60 ? 4 : dur > 20 ? 4 : 2;
+    for (let i = 0; i <= ticks; i++) {
+      const t = (dur * i) / ticks;
+      const x = padL + (t / dur) * iw;
+      ctx.fillText(t.toFixed(t < 10 ? 1 : 0) + 's', clamp(x, padL + 10, w - padR - 12), h - 8);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  // ------------------------------------------------------------------ //
+  // 标签切换 & 事件绑定
+  // ------------------------------------------------------------------ //
+  function switchTab(tab) {
+    const isLive = tab === 'live';
+    if (!isLive && state.running) stopLive(true);
+    $('tabLive').classList.toggle('active', isLive);
+    $('tabLive').setAttribute('aria-selected', String(isLive));
+    $('tabFile').classList.toggle('active', !isLive);
+    $('tabFile').setAttribute('aria-selected', String(!isLive));
+    $('panelLive').classList.toggle('hidden', !isLive);
+    $('panelFile').classList.toggle('hidden', isLive);
+    if (isLive) drawTrend();
+    else if (state.report) requestAnimationFrame(() => drawReportTimeline(state.report));
+  }
+
+  function bind() {
+    buildGauge();
+    updateRunningUI(false);
+    drawTrend();
+    $('tabLive').addEventListener('click', () => switchTab('live'));
+    $('tabFile').addEventListener('click', () => switchTab('file'));
+    $('btnStart').addEventListener('click', startLive);
+    $('btnStop').addEventListener('click', () => stopLive(false));
+    if ($('refreshMic')) $('refreshMic').addEventListener('click', loadInputs);
+    if ($('micSelect')) $('micSelect').addEventListener('change', (e) => { state.deviceId = e.target.value; });
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => { if (!state.running) loadInputs(); });
+    }
+
+    const dz = $('dropzone'), fi = $('fileInput');
+    if (dz && fi) {
+      dz.addEventListener('click', () => fi.click());
+      dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); } });
+      fi.addEventListener('change', () => { if (fi.files && fi.files[0]) pickFile(fi.files[0]); });
+      ['dragenter', 'dragover'].forEach((evt) => dz.addEventListener(evt, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.add('drag'); }));
+      ['dragleave', 'drop'].forEach((evt) => dz.addEventListener(evt, (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove('drag'); }));
+      dz.addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) pickFile(f); });
+    }
+    if ($('btnClearFile')) $('btnClearFile').addEventListener('click', resetFileUI);
+    if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', uploadAndAnalyze);
+
+    window.addEventListener('resize', () => { drawTrend(); if (state.report) drawReportTimeline(state.report); });
+    window.addEventListener('beforeunload', () => { if (state.running) stopLive(true); });
+    window.addEventListener('afterprint', () => { if (state.report) drawReportTimeline(state.report); });
+  }
+
+  async function loadStatus() {
+    try {
+      const resp = await fetch('/api/lite/status', { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const s = await resp.json();
+      const ready = s.models_ready || {};
+      const missing = Object.keys(ready).filter((k) => !ready[k]);
+      if ($('footVersion')) $('footVersion').textContent = 'v' + (s.version || '—');
+      const pill = $('envPill'), txt = $('envText');
+      if (missing.length) {
+        if (pill) pill.className = 'status-pill warn';
+        if (txt) txt.textContent = `缺少模型文件：${missing.join('、')} · v${s.version}`;
+      } else {
+        if (pill) pill.className = 'status-pill ok';
+        if (txt) txt.textContent = `${s.gpu || s.device || 'CPU'} · v${s.version}`;
+      }
+    } catch (e) {
+      const pill = $('envPill'), txt = $('envText');
+      if (pill) pill.className = 'status-pill warn';
+      if (txt) txt.textContent = '本地检测服务未连接';
+      setLiveStatus('无法连接本机检测服务，请确认声鉴仍在运行后刷新页面。', 'error');
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  function init() {
+    bind();
+    loadInputs();
+    loadStatus();
+  }
+})();

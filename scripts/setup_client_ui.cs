@@ -654,6 +654,7 @@ namespace VoiceTraceSetup
             _cmbProfile.Font = UiTheme.Font(9F, FontStyle.Regular);
             _cmbProfile.Items.Add("完整本地版（全部能力，推荐 12 GB+ 显存）");
             _cmbProfile.Items.Add("本地音频优先版（跳过画面 AI 模型，推荐 8 GB+ 显存或远程算力）");
+            _cmbProfile.Items.Add("极速轻量版（仅实时声音码表 + 音频文件报告，约 8 GB，CPU 可用）");
             _cmbProfile.SelectedIndexChanged += delegate
             {
                 if (_applyingPlan) return;
@@ -825,8 +826,8 @@ namespace VoiceTraceSetup
                     hw = new HardwareInfo();
                     hw.Reason = "硬件检测失败：" + ex.Message;
                     hw.RecommendedDir = @"D:\VoiceTrace";
-                    hw.RecommendedProfile = "audio";
-                    hw.RequiredFreeGb = 18;
+                    hw.RecommendedProfile = "lite";
+                    hw.RequiredFreeGb = 8;
                     hw.Drives = new List<DriveItem>();
                     hw.CpuName = "未知处理器";
                 }
@@ -868,7 +869,7 @@ namespace VoiceTraceSetup
             if (!String.IsNullOrEmpty(_opt.InstallDir)) _txtDir.Text = _opt.InstallDir;
             else _txtDir.Text = hw.RecommendedDir;
             string prof = String.IsNullOrEmpty(_opt.Profile) ? hw.RecommendedProfile : _opt.Profile;
-            _cmbProfile.SelectedIndex = (prof == "full") ? 0 : 1;
+            _cmbProfile.SelectedIndex = (prof == "full") ? 0 : (prof == "lite" ? 2 : 1);
             _applyingPlan = false;
 
             UpdatePlanText();
@@ -887,21 +888,31 @@ namespace VoiceTraceSetup
 
         private string GetSelectedProfile()
         {
-            return _cmbProfile.SelectedIndex == 0 ? "full" : "audio";
+            if (_cmbProfile.SelectedIndex == 0) return "full";
+            if (_cmbProfile.SelectedIndex == 2) return "lite";
+            return "audio";
         }
 
         private void UpdatePlanText()
         {
-            bool full = GetSelectedProfile() == "full";
-            if (full)
+            string profile = GetSelectedProfile();
+            if (profile == "full")
             {
                 _lblPlanDesc.Text = "完整本地版：安装全部语音、歌唱、修音、同曲鉴定与画面 AI 模型，支持视频全功能；建议 NVIDIA 12 GB+ 显存，磁盘至少 22 GB。";
                 _lblPlanEst.Text = "预计下载 11–13 GB · 首次安装约 10–40 分钟（取决于网速）· 中断后自动续传";
+                _chkShortcut.Text = "创建桌面快捷方式（以后双击「声鉴 VoiceTrace」图标启动）";
             }
-            else
+            else if (profile == "audio")
             {
                 _lblPlanDesc.Text = "本地音频优先版：保留语音 / 歌唱 / 修音 / 同曲鉴定与全部音频取证模型，跳过画面 AI 模型；无 NVIDIA 显卡时可用「算力设置」连接远程 GPU 节点。";
                 _lblPlanEst.Text = "预计下载 10–12 GB · 首次安装约 10–35 分钟（取决于网速）· 中断后自动续传";
+                _chkShortcut.Text = "创建桌面快捷方式（以后双击「声鉴 VoiceTrace」图标启动）";
+            }
+            else
+            {
+                _lblPlanDesc.Text = "极速轻量版：只保留实时声音码表（麦克风 / 虚拟跳线）与上传音频报告，安装快、占用小；仅双旗舰模型约 3.4 GB，软件与依赖约 1 GB，CPU 即可运行。";
+                _lblPlanEst.Text = "预计下载约 4.2 GB · 首次安装约 3–10 分钟（取决于网速）· 中断后自动续传";
+                _chkShortcut.Text = "创建桌面快捷方式（以后双击「声鉴 VoiceTrace 极速版」图标启动）";
             }
         }
 
@@ -952,8 +963,8 @@ namespace VoiceTraceSetup
                     else
                     {
                         bool existing = IsExistingTarget(full);
-                        bool fullProfile = GetSelectedProfile() == "full";
-                        double need = existing ? 3.0 : (fullProfile ? 22.0 : 18.0);
+                        string selProfile = GetSelectedProfile();
+                        double need = existing ? 3.0 : (selProfile == "full" ? 22.0 : (selProfile == "audio" ? 18.0 : 8.0));
                         DriveItem d = _hw != null ? _hw.FindDrive(full) : null;
                         string winDir = "";
                         try { winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows); } catch { }
@@ -973,13 +984,35 @@ namespace VoiceTraceSetup
                         {
                             _dirOk = true;
                             note = "磁盘 " + d.Root.TrimEnd('\\') + " 可用 " + d.FreeGb.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB · 需要至少 " + need.ToString("0") + " GB";
-                            if (existing) note += "（检测到已有安装，将自动补齐/修复）";
+                            if (existing)
+                            {
+                                string existingProf = "";
+                                try
+                                {
+                                    string infoFile = Path.Combine(full, @"data\install_info.txt");
+                                    if (File.Exists(infoFile))
+                                    {
+                                        foreach (string line in File.ReadAllLines(infoFile))
+                                            if (line.StartsWith("profile=", StringComparison.OrdinalIgnoreCase)) existingProf = line.Substring(8).Trim().ToLowerInvariant();
+                                    }
+                                }
+                                catch { }
+                                if (selProfile == "lite" && existingProf != "lite")
+                                {
+                                    note = "该目录已有其他版本；装极速版会切换此目录的启动模式，建议改用同盘的 VoiceTraceLite 目录";
+                                    col = UiTheme.Amber;
+                                }
+                                else
+                                {
+                                    note += "（检测到已有安装，将自动补齐/修复）";
+                                }
+                            }
                             if (full.IndexOf("Program Files", StringComparison.OrdinalIgnoreCase) >= 0)
                             {
                                 note += " · 系统程序目录可能需要管理员权限";
                                 col = UiTheme.Amber;
                             }
-                            else col = existing ? UiTheme.Cyan : UiTheme.Green;
+                            else if (col != UiTheme.Amber) col = existing ? UiTheme.Cyan : UiTheme.Green;
                         }
                         else
                         {

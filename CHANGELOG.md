@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.40.0] — 2026-12-30
+
+### 新增
+
+- **极速轻量版（`lite_app.py`、`static/lite.html`、`static/lite.css`、`static/lite.js`）**：面向「只想快速听一下像不像 AI」的独立轻量应用，只保留两项能力——① **实时声音码表**：麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟跳线输入，0.5 s 起每 0.25 s 刷新 `core/live_suspicion.py` 的 0–100 声学可疑度（纯 numpy，CPU 毫秒级），4.0375 s 窗后 AASIST4 + Spectra 双旗舰每 1.5 s 后台复核并接管主表盘；② **上传音频报告**：≤200 MB 文件，后台分析前 600 秒、最多 16 个 4.04 s 窗，输出整段 AI 概率、档位、双模型分、逐窗表、快速初筛曲线、可疑窗口与局限声明的可打印浅色 HTML 报告。独立前端（深空取证实验室风格）+ 独立 WS `/ws/mic` 协议；轻量版不导入完整版流水线。
+- **安装器第三方案「极速轻量版」（`scripts/setup_client.cs`、`scripts/setup_client_ui.cs`、`scripts/setup_windows.ps1`、`scripts/setup_doctor.cs`、`scripts/client_launcher.cs`）**：安装方案下拉新增「极速轻量版（仅实时声音码表 + 音频文件报告，约 8 GB，CPU 可用）」；无 NVIDIA 显卡或显存 < 8 GB 默认推荐轻量版，也可手动切换；磁盘不足自动推荐更轻方案；已有完整版/音频优先版时默认另装到同盘 `VoiceTraceLite` 目录不覆盖原安装。新增 `requirements-lite.txt`（Windows CPU 版 torch 2.9.1 + torchaudio + transformers + fastapi + uvicorn + soundfile + imageio-ffmpeg + requests 等），`setup_windows.ps1 -Profile lite` 使用该清单与轻量导入探针并跳过 MediaPipe；模型只下载 `core` 组（AASIST4 + Spectra，约 3.4 GB）；启动器读取 `data/install_info.txt` 的 `profile=lite` 启动 `uvicorn lite_app:app`，标题/通知显示「声鉴 VoiceTrace 极速版」，默认端口 8766 可与完整版 8765 并存，桌面快捷方式为「声鉴 VoiceTrace 极速版」。`build_oneclick_package.py` 纳入 `lite_app.py` 与 `requirements-lite.txt`。
+- **测试与验证**：新增 `tests/test_lite_app.py` 8 项；干净 CPU venv（仅轻量依赖，约 688 MB，36 s 安装）实测 `ai_aria.mp3` 97.95%（与 GPU 一致）、`real_libri_0.wav` 0.77%；Chrome 虚拟麦克风端到端 AI 假麦 99% / 真唱 1%；安装器真实静默安装与启动器启动验证见 [`docs/UPGRADE_PLAN_v1.40.md`](docs/UPGRADE_PLAN_v1.40.md)。
+
+### 修复
+
+- **全新 .venv 依赖阶段被探针 stderr 中断**：Windows PowerShell 5.1 的 `$ErrorActionPreference='Stop'` 下，尚未安装依赖的 `.venv` 执行 `& $venvPy -c $depProbe 2>$null` 失败会产生 NativeCommandError 直接终止整个 deps 阶段；`setup_windows.ps1` 新增 `Invoke-QuietProbe`（临时降级 stderr 为普通输出并返回退出码）统一执行导入/pip/ensurepip 探针。
+- **轻量依赖缺少 `requests`**：`scripts/setup_models.py` → `fast_download.py` 依赖 `requests`；已加入 `requirements-lite.txt` 与轻量导入探针（`setup_windows.ps1`、`setup_doctor.cs`）。
+
+### 边界
+
+- 极速轻量版不包含视频画面 AI、声画一致性、人声分离/修音/同曲鉴定、全部旁证模块、实时检测后的完整六维报告与 WAV 保存/剪辑；快速初筛是弱声学线索、不等同于双旗舰 AI 概率，不能替代完整版取证。
+- 不修改任何已有模型权重、评分公式、阈值、AV 五分量、综合 AI 概率与同曲判定。
+
 ## [1.39.0] — 2026-12-29
 
 ### 新增

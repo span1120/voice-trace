@@ -781,12 +781,21 @@ namespace VoiceTraceSetup
 
         public static bool VerifyVenvImports(string venvPy, string targetDir, out string detail, out bool cudaAvailable, out string gpuNote)
         {
+            return VerifyVenvImports(venvPy, targetDir, "full", out detail, out cudaAvailable, out gpuNote);
+        }
+
+        // v1.40：极速轻量版只装 CPU 版依赖与双旗舰模型，用独立的导入探针，不要求 librosa / demucs / cv2 等重模块
+        public static bool VerifyVenvImports(string venvPy, string targetDir, string profile, out string detail, out bool cudaAvailable, out string gpuNote)
+        {
             detail = "";
             cudaAvailable = false;
             gpuNote = "";
             if (!File.Exists(venvPy)) { detail = "未找到 " + venvPy; return false; }
-            string code = "import torch, torchvision, torchaudio, transformers, fastapi, uvicorn, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg, cv2, numpy, scipy, PIL; "
-                + "print('DEPS_OK torch=' + torch.__version__ + ' cuda=' + str(torch.cuda.is_available()))";
+            bool lite = string.Equals(profile, "lite", StringComparison.OrdinalIgnoreCase);
+            string code = lite
+                ? "import torch, torchaudio, transformers, huggingface_hub, safetensors, fastapi, uvicorn, soundfile, imageio_ffmpeg, websockets, numpy, requests; print('DEPS_OK torch=' + torch.__version__ + ' cuda=' + str(torch.cuda.is_available()))"
+                : "import torch, torchvision, torchaudio, transformers, fastapi, uvicorn, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg, cv2, numpy, scipy, PIL; "
+                  + "print('DEPS_OK torch=' + torch.__version__ + ' cuda=' + str(torch.cuda.is_available()))";
             string outp = HardwareDetector.RunCapture(venvPy, "-c \"" + code + "\"", 120000);
             if (outp == null) outp = "";
             if (outp.IndexOf("DEPS_OK", StringComparison.Ordinal) >= 0)
@@ -800,7 +809,8 @@ namespace VoiceTraceSetup
                         break;
                     }
                 }
-                if (cudaAvailable) gpuNote = "PyTorch CUDA 可用";
+                if (lite) gpuNote = "极速轻量版使用 CPU 版 PyTorch（安装体积最小）：实时码表为毫秒级，上传音频报告首次加载模型约 10–30 秒，之后每窗约 0.5–1.5 秒";
+                else if (cudaAvailable) gpuNote = "PyTorch CUDA 可用";
                 else gpuNote = "PyTorch CUDA 不可用：将以 CPU 方式运行（较慢）；如本机有 NVIDIA 显卡，请检查驱动或在「算力设置」连接远程 GPU 节点";
                 return true;
             }
