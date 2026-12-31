@@ -98,8 +98,9 @@ bash scripts/build_macos_app.sh
 
 ### GitHub Actions 自动构建
 
-- `.github/workflows/ci.yml` 新增 `macos-build` job：在 `macos-14` 上编译 Swift 两个目标并校验脚本；
-- `.github/workflows/macos-release.yml`：推送 `v*` 标签时在 `macos-14` 上构建 DMG / ZIP 并上传到对应的 GitHub Release。
+- `.github/workflows/ci.yml` 的 `macos-build` job：在 `macos-15-intel` 上交叉编译 arm64 的 Swift 两个目标、校验脚本，并执行一次完整试打包（`VoiceTrace.app` / DMG / ZIP / sha256）；
+- `.github/workflows/macos-release.yml`：推送 `v*` 标签时在 `macos-15-intel` 上交叉构建 arm64 DMG / ZIP 并上传到对应的 GitHub Release。
+- 说明：2026 年底 GitHub 托管 macOS arm64 runner 容量紧张（`macos-15` / `macos-latest` 长时间排队，`macos-14` 已退役），因此 CI 改用同代 Intel runner 交叉编译 arm64；产物仍是 Apple Silicon（arm64）应用，打包与代码签名流程一致。若 runner 池恢复，可把 `runs-on` 改回 `macos-15` 做原生编译验证。
 
 ### 后续正式签名与公证
 
@@ -112,7 +113,7 @@ bash scripts/build_macos_app.sh
 
 ## 已知边界与排错
 
-- 本机 CI 运行在 macOS 14，当前仓库作者环境为 Windows；Swift 壳与 Core Audio Tap 已在 GitHub Actions 编译与打包验证，但真机上的 TCC 授权、MPS 推理与全屏悬浮行为需要按以下清单在 Mac 上实测确认。
+- CI 运行在 GitHub Actions 的 macOS 15 Intel runner（交叉编译 arm64），当前仓库作者环境为 Windows；Swift 壳与 Core Audio Tap 已在 GitHub Actions 完成编译与 `VoiceTrace.app / DMG / ZIP` 试打包验证，但真机上的 TCC 授权、MPS 推理与全屏悬浮行为需要按以下清单在 Mac 上实测确认。
 - 若「监听应用声音」没有声音：核对「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」是否允许「声鉴音频助手」；目标应用是否正在输出声音（先播放再刷新列表）；蓝牙耳机 / 汇聚设备等切换过输出设备时重新选择应用。
 - 若检测引擎启动失败：打开菜单栏「打开数据目录」查看 `data/server.err.log`，或在首次安装日志中查看下载失败原因；安装可以重试并复用已下载内容。
 - 首次启动 MPS 推理可能比 CUDA 慢（部分算子回退 CPU 或模型首次编译），属正常现象；实时页面有 `device_label` 显示当前实际使用的设备。
@@ -122,4 +123,5 @@ bash scripts/build_macos_app.sh
 ## 验证记录
 
 - Windows / Linux CI 与本地：Python `compileall` 通过；单元测试 270 项通过；`node --check static/{app,lite,float}.js` 通过。
-- macOS CI：见 GitHub Actions `CI / macos-build` 与 `macOS Release` 工作流日志。
+- macOS CI（`macos-15-intel` 交叉编译 arm64）：`swift build -c release --arch arm64 --package-path mac` 通过（`VoiceTrace` 与 `VoiceTraceAudioHelper` 两个可执行文件）；`scripts/mac_bootstrap.py` / `core/mac_audio.py` / `core/device.py` 编译通过；`plutil -lint` 通过；`scripts/build_macos_app.sh` 完整试打包通过并生成 `VoiceTrace.app`、DMG、ZIP 与 sha256。
+- `macOS Release` 工作流在打 `v1.46.0` 标签后执行实际发布构建并把 DMG / ZIP / sha256 上传到 GitHub Release。

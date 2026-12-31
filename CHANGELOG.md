@@ -19,7 +19,7 @@
 ### 测试
 
 - Windows 本地：全套单元测试 **270 项通过**；`python -m compileall -q app.py lite_app.py core scripts tests`、`node --check static/{app,lite,float}.js` 通过。
-- Swift 主壳与 Core Audio 音频助手：由 GitHub Actions `macos-14` 编译验证；真机 TCC 授权、MPS 推理与实机交互需按 `docs/MACOS.md` 清单在 Apple Silicon Mac 上复核。
+- Swift 主壳与 Core Audio 音频助手：由 GitHub Actions `macos-15-intel` 交叉编译 arm64 验证，并完成 `VoiceTrace.app / DMG / ZIP` 完整试打包；真机 TCC 授权、MPS 推理与实机交互需按 `docs/MACOS.md` 清单在 Apple Silicon Mac 上复核。
 
 ## [1.45.0] — 2026-12-31
 
