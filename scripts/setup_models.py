@@ -3,7 +3,7 @@
 用法：
     .venv\\Scripts\\python.exe scripts\\setup_models.py            # 下载缺失文件
     .venv\\Scripts\\python.exe scripts\\setup_models.py --check    # 只检查本机是否就绪
-    .venv\\Scripts\\python.exe scripts\\setup_models.py mediapipe  # 只处理指定分组（core/extra/vision/music/sofia/mediapipe）
+    .venv\\Scripts\\python.exe scripts\\setup_models.py mediapipe  # 只处理指定分组（core/extra/vision/music/lite_review/sofia/mediapipe/demucs）
 
 v1.32 改进：
 - Hugging Face 大模型由 fast_download.py 自动探测可用镜像、分块并发、断点续传；
@@ -54,6 +54,20 @@ MEDIAPIPE_URLS = [
 MEDIAPIPE_REL = "models/mediapipe/face_landmarker.task"
 MEDIAPIPE_SIZE = 3758596
 
+# Demucs htdemucs 人声分离权重（极速轻量版上传歌曲按需复核 / 完整版歌曲路径共用）
+DEMUCS_DIR = ".cache/demucs_repo"
+DEMUCS_WEIGHT_NAME = "955717e8-8726e21a.th"
+DEMUCS_WEIGHT_REL = f"{DEMUCS_DIR}/{DEMUCS_WEIGHT_NAME}"
+DEMUCS_WEIGHT_SIZE = 84141911
+DEMUCS_WEIGHT_URLS = [
+    u.strip() for u in os.environ.get(
+        "VOICETRACE_DEMUCS_URLS",
+        "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th",
+    ).split(",") if u.strip()
+]
+DEMUCS_YAML_REL = f"{DEMUCS_DIR}/htdemucs.yaml"
+DEMUCS_YAML_TEXT = "models: ['955717e8']\n"
+
 # 发行版附带的小体积资源包（约 72 MB，含 SOFIA 4 个文件 + MediaPipe 模型）
 BOOTSTRAP_ZIP_URLS = [
     "https://gitee.com/span98/voice-trace/releases/download/v1.41.0/VoiceTrace-Bootstrap-Assets.zip",
@@ -83,7 +97,23 @@ def _missing_non_hf(groups: list[str] | None = None) -> list[str]:
     if "mediapipe" in groups:
         if not _exact_ok(ROOT / MEDIAPIPE_REL, MEDIAPIPE_SIZE):
             out.append(MEDIAPIPE_REL)
+    if "demucs" in groups:
+        if not _exact_ok(ROOT / DEMUCS_WEIGHT_REL, DEMUCS_WEIGHT_SIZE):
+            out.append(DEMUCS_WEIGHT_REL)
+        yaml_path = ROOT / DEMUCS_YAML_REL
+        try:
+            yaml_ok = yaml_path.exists() and yaml_path.read_text(encoding="utf-8").strip() == DEMUCS_YAML_TEXT.strip()
+        except Exception:  # noqa: BLE001
+            yaml_ok = False
+        if not yaml_ok:
+            out.append(DEMUCS_YAML_REL)
     return out
+
+
+def _write_demucs_yaml() -> None:
+    dest = ROOT / DEMUCS_YAML_REL
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(DEMUCS_YAML_TEXT, encoding="utf-8")
 
 
 def _valid_zip(path: Path) -> bool:
@@ -188,6 +218,24 @@ def bootstrap_assets(check_only: bool, groups: list[str] | None = None) -> list[
                     dest.unlink(missing_ok=True)
             except Exception as e:  # noqa: BLE001
                 print(f"FAIL {MEDIAPIPE_REL}: {type(e).__name__}: {e}", flush=True)
+    if "demucs" in groups:
+        dest = ROOT / DEMUCS_WEIGHT_REL
+        if not _exact_ok(dest, DEMUCS_WEIGHT_SIZE):
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                fd.fetch_url(DEMUCS_WEIGHT_URLS, dest, expected_size=DEMUCS_WEIGHT_SIZE,
+                             min_size=DEMUCS_WEIGHT_SIZE - 64, max_rounds=3)
+                if _exact_ok(dest, DEMUCS_WEIGHT_SIZE):
+                    print(f"OK   {DEMUCS_WEIGHT_REL} ({DEMUCS_WEIGHT_SIZE / 1048576:.1f} MB)", flush=True)
+                else:
+                    print(f"WARN {DEMUCS_WEIGHT_REL} 大小不符（{_size(dest)} != {DEMUCS_WEIGHT_SIZE}），已丢弃后重试", flush=True)
+                    dest.unlink(missing_ok=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"FAIL {DEMUCS_WEIGHT_REL}: {type(e).__name__}: {e}", flush=True)
+        try:
+            _write_demucs_yaml()
+        except Exception as e:  # noqa: BLE001
+            print(f"WARN 写入 {DEMUCS_YAML_REL} 失败：{type(e).__name__}: {e}", flush=True)
     return _missing_non_hf(groups)
 
 
@@ -286,7 +334,7 @@ def verify_local(selected: list[str]) -> list[str]:
     """最终本地核对，返回真实缺失/尺寸不符的列表。"""
     missing: list[str] = []
     for g in selected:
-        if g in ("core", "extra", "vision", "music"):
+        if g in fd.GROUPS:
             for repo, rel_dir, files in fd.GROUPS.get(g, []):
                 for fn in files:
                     key = f"{rel_dir}/{fn}"
@@ -297,13 +345,8 @@ def verify_local(selected: list[str]) -> list[str]:
                         entry = fd._manifest_get(key)  # noqa: SLF001
                         if entry and int(entry.get("size", -1)) != dest.stat().st_size:
                             missing.append(key)
-        elif g == "sofia":
-            for _, dst_rel, expected in SOFIA_FILES:
-                if not _exact_ok(ROOT / dst_rel, expected):
-                    missing.append(dst_rel)
-        elif g == "mediapipe":
-            if not _exact_ok(ROOT / MEDIAPIPE_REL, MEDIAPIPE_SIZE):
-                missing.append(MEDIAPIPE_REL)
+        elif g in ("sofia", "mediapipe", "demucs"):
+            missing += _missing_non_hf([g])
     return sorted(set(missing))
 
 
@@ -324,8 +367,8 @@ def main() -> int:
     fd.reset_progress(enabled=True)
 
     missing: list[str] = []
-    hf_groups = [g for g in SELECTED if g in ("core", "extra", "vision", "music")]
-    non_hf_groups = [g for g in ("sofia", "mediapipe") if g in SELECTED]
+    hf_groups = [g for g in SELECTED if g in fd.GROUPS]
+    non_hf_groups = [g for g in ("sofia", "mediapipe", "demucs") if g in SELECTED]
 
     # v1.37：引导资源包（SOFIA / MediaPipe）与 Hugging Face 权重并行获取
     boot_thread: threading.Thread | None = None

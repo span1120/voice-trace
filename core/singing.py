@@ -1,6 +1,7 @@
 """歌曲/歌声专项：Demucs 人声分离 + （可选）SOFIA RawNet2 合成歌声检测。"""
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import random
@@ -19,22 +20,46 @@ log = logging.getLogger("voicetrace.singing")
 os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
 
 _DEMUCS = None
+_DEMUCS_DEVICE: str | None = None
 _DEMUCS_LOCK = threading.Lock()
 _SOFIA = None
 _SOFIA_TRIED = False
 _SOFIA_LOCK = threading.Lock()
 
 
+def demucs_status() -> dict[str, Any]:
+    """检查本机是否已具备 Demucs 人声分离所需的 Python 模块与本地权重（不触发下载）。"""
+    has_module = False
+    try:
+        has_module = importlib.util.find_spec("demucs") is not None
+    except Exception:  # noqa: BLE001
+        has_module = False
+    repo = CACHE_DIR / "demucs_repo"
+    has_yaml = (repo / "htdemucs.yaml").exists()
+    has_weights = any(repo.glob("*.th")) if repo.exists() else False
+    missing: list[str] = []
+    if not has_module:
+        missing.append("Python 模块 demucs")
+    if not has_yaml or not has_weights:
+        missing.append("Demucs htdemucs 权重（.cache/demucs_repo）")
+    return {
+        "available": not missing,
+        "module": has_module,
+        "weights": bool(has_yaml and has_weights),
+        "missing": missing,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Demucs htdemucs 人声分离
 # --------------------------------------------------------------------------- #
-def _get_demucs():
-    global _DEMUCS
-    if _DEMUCS is not None:
+def _get_demucs(device: str | None = None):
+    global _DEMUCS, _DEMUCS_DEVICE
+    target = "cuda" if (device == "cuda" and torch.cuda.is_available()) or (device is None and torch.cuda.is_available()) else "cpu"
+    if _DEMUCS is not None and _DEMUCS_DEVICE == target:
         return _DEMUCS
     os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
     from demucs.api import Separator
-    device = "cuda" if torch.cuda.is_available() else "cpu"
     repo = CACHE_DIR / "demucs_repo"
     # 其他模型加载器（如 bf16 画面模型 / transformers）可能改动全局默认 dtype；Demucs 必须在
     # float32 下重建并推理，否则会报 “Input type (float) and bias type (BFloat16) should be the same”
@@ -43,13 +68,14 @@ def _get_demucs():
     try:
         torch.set_default_dtype(torch.float32)
         _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
-                            device=device, shifts=1, overlap=0.25, split=True, progress=False)
+                            device=target, shifts=1, overlap=0.25, split=True, progress=False)
     finally:
         torch.set_default_dtype(prev_dtype)
     try:
         _DEMUCS.model.to(dtype=torch.float32)
     except Exception:  # noqa: BLE001
         log.warning("demucs model float32 cast skipped", exc_info=True)
+    _DEMUCS_DEVICE = target
     return _DEMUCS
 
 
@@ -105,12 +131,19 @@ def separate_vocals(
     emit: Callable[[dict[str, Any]], None] | None = None,
     pct0: int = 17,
     pct1: int = 38,
+    device: str | None = None,
+    max_duration: float | None = None,
 ) -> dict[str, Any]:
-    """用 Demucs htdemucs 分离人声，返回 16 kHz 单声道人声与 44.1 kHz 全带人声（单声道）。"""
+    """用 Demucs htdemucs 分离人声，返回 16 kHz 单声道人声与 44.1 kHz 全带人声（单声道）。
+
+    device 可显式指定 ``cpu`` / ``cuda``（极速版按用户的 CPU/显卡偏好传入）；缺省沿用旧行为
+    （有 CUDA 用 CUDA）。max_duration 限制只解码并分离前 N 秒（极速版上传上限 10 分钟）。
+    """
     workdir = Path(workdir)
     emit = emit or (lambda e: None)
+    use_device = "cuda" if (device == "cuda" and torch.cuda.is_available()) else ("cpu" if device == "cpu" else ("cuda" if torch.cuda.is_available() else "cpu"))
     try:
-        wav = decode_audio(input_path, sr=44100, channels=2)  # (2, N)
+        wav = decode_audio(input_path, sr=44100, channels=2, max_duration=max_duration)  # (2, N)
     except Exception as e:  # noqa: BLE001
         return {"available": False, "error": f"人声分离前解码失败：{e}"}
     if wav.ndim == 1:
@@ -126,7 +159,7 @@ def separate_vocals(
     with _DEMUCS_LOCK:
         emit({"type": "progress", "stage": "separate", "pct": pct0 + 2, "label": "Demucs 加载 htdemucs 并分离人声…"})
         try:
-            sep = _get_demucs()
+            sep = _get_demucs(use_device)
         except Exception as e:  # noqa: BLE001
             log.exception("load demucs failed")
             return {"available": False, "error": f"Demucs 加载失败：{e}"}
@@ -147,8 +180,7 @@ def separate_vocals(
                 pass
 
         try:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            sep.update_parameter(device=device, callback=cb, progress=False)
+            sep.update_parameter(device=use_device, callback=cb, progress=False)
             t = torch.from_numpy(wav.astype(np.float32))
             # htdemucs 的 shifts=1 会在 0–0.5 s 内随机平移波形，不固定随机种子时同一文件两次分离结果不同，
             # 足以让下游模型分数浮动 3–6 个百分点。这里固定种子保证同一文件重复检测结果可复现。

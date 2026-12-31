@@ -424,7 +424,7 @@ if ($doVenv) {
 
 if ($doDeps) {
 if ($isLite) {
-    $depProbe = "import torch, torchaudio, transformers, huggingface_hub, safetensors, fastapi, uvicorn, soundfile, imageio_ffmpeg, websockets, numpy, requests; print('torch=' + torch.__version__)"
+    $depProbe = "import torch, torchaudio, transformers, huggingface_hub, safetensors, fastapi, uvicorn, soundfile, imageio_ffmpeg, websockets, numpy, requests, demucs, scipy; print('torch=' + torch.__version__)"
 } else {
     $depProbe = "import torch, fastapi, uvicorn, transformers, librosa, soundfile, demucs, torchcrepe, timm, sentence_transformers, imageio_ffmpeg"
 }

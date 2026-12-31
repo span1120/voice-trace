@@ -168,7 +168,7 @@
   const S = {
     running: false, starting: false,
     ws: null, stream: null, audioCtx: null, source: null, node: null, proc: null, gain: null,
-    deviceId: '', devices: [], labelsReady: false, devicesLoaded: false, labelsPending: false,
+    deviceId: '', devices: [], apps: [], appsSupported: false, appWs: null, labelsReady: false, devicesLoaded: false, labelsPending: false,
     stage: 'idle', targetPct: 0, displayPct: 0, hasScore: false,
     fastActive: false, fastPct: 0, modelPct: null, models: {}, rms: null, latency: null,
     currentKind: null, isLite: null, edition: '',
@@ -621,11 +621,39 @@
   const DEF_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h11M4 7l3-3M4 7l3 3M20 17H9M20 17l-3-3M20 17l-3 3"/></svg>';
   const CHECK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>';
 
+  const APP_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3M8 10.5h2l1.2-2.2 1.8 4 1.2-1.8H16"/></svg>';
+  function isAppSource(v) { return typeof v === 'string' && v.indexOf('app:') === 0; }
+  function appPidFromValue(v) { const m = /^app:(\d+)/.exec(String(v || '')); return m ? parseInt(m[1], 10) : 0; }
+  function appLabelFromValue(v) {
+    const s = String(v || ''); const i = s.indexOf('|');
+    if (i < 0) return '所选应用';
+    try { return decodeURIComponent(s.slice(i + 1)) || '所选应用'; } catch (e) { return s.slice(i + 1) || '所选应用'; }
+  }
+  function appOptionValue(a) {
+    const label = String((a && (a.label || a.name)) || '').slice(0, 120);
+    return `app:${a.pid}|${encodeURIComponent(label)}`;
+  }
+  function sameSource(a, b) {
+    if (a === b) return true;
+    if (isAppSource(a) && isAppSource(b)) return appPidFromValue(a) === appPidFromValue(b);
+    return false;
+  }
+  async function fetchAudioApps() {
+    try {
+      const resp = await fetch('/api/audio/apps', { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      return { supported: !!data.supported, reason: data.reason || '', apps: Array.isArray(data.apps) ? data.apps : [] };
+    } catch (e) {
+      return { supported: false, reason: '本地服务未连接', apps: [] };
+    }
+  }
   function deviceLabel(d, idx) {
     return (d && d.label) || `声音输入设备 ${idx + 1}（授权后显示名称）`;
   }
   function deviceDisplayName(id) {
     if (!id) return '系统默认输入（跟随 Windows）';
+    if (isAppSource(id)) return `应用 · ${appLabelFromValue(id)}`;
     const i = S.devices.findIndex((d) => d.deviceId === id);
     if (i >= 0) return deviceLabel(S.devices[i], i);
     return '已选择的输入设备（当前未连接）';
@@ -634,27 +662,45 @@
     const name = deviceDisplayName(S.deviceId);
     setText($('srcName'), name);
     const btn = $('btnSource');
-    btn.title = `当前输入源：${name} · 点击更换麦克风或虚拟跳线`;
+    btn.title = `当前输入源：${name} · 点击更换麦克风、虚拟跳线或应用声音`;
   }
   function saveDevice() {
     try { if (S.deviceId) localStorage.setItem(DEVICE_KEY, S.deviceId); else localStorage.removeItem(DEVICE_KEY); } catch (e) { /* ignore */ }
   }
+  function inputSummaryText() {
+    const parts = [];
+    if (S.devices.length) parts.push(`${S.devices.length} 个输入设备`);
+    if (S.appsSupported && S.apps.length) parts.push(`${S.apps.length} 个可监听应用`);
+    return parts.length ? `找到 ${parts.join(' · ')} · 声音只在本机处理` : '';
+  }
 
   async function refreshDevices(silent) {
     let inputs = [];
+    let appInfo = { supported: false, reason: '', apps: [] };
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) throw new Error('unsupported');
-      const all = await navigator.mediaDevices.enumerateDevices();
-      inputs = all.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default');
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        const all = await navigator.mediaDevices.enumerateDevices();
+        inputs = all.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default');
+      }
     } catch (e) { inputs = []; }
+    if (!S.preview) appInfo = await fetchAudioApps();
     if (S.preview && S.devices.some((d) => String(d.deviceId || '').startsWith('mock-'))) return; // 预览演示用
     S.devices = inputs;
+    S.apps = appInfo.apps;
+    S.appsSupported = !!appInfo.supported;
+    S.appsReason = appInfo.reason || '';
     S.devicesLoaded = true;
     S.labelsReady = inputs.some((d) => !!d.label);
-    if (S.deviceId && !inputs.some((d) => d.deviceId === S.deviceId)) {
-      // 设备已被拔掉或不可见：回到系统默认，避免反复 OverconstrainedError
-      S.deviceId = '';
-      saveDevice();
+    if (S.deviceId) {
+      if (isAppSource(S.deviceId)) {
+        const pid = appPidFromValue(S.deviceId);
+        if (!pid || (S.appsSupported && !S.apps.some((a) => a.pid === pid))) {
+          // 选中的应用已关闭：回到系统默认，避免反复连接失败
+          S.deviceId = ''; saveDevice();
+        }
+      } else if (!inputs.some((d) => d.deviceId === S.deviceId)) {
+        S.deviceId = ''; saveDevice();
+      }
     }
     updateSourceLabel();
     if (S.sheetOpen) renderSourceList();
@@ -689,6 +735,7 @@
     const list = $('sourceList');
     if (!list) return;
     const cur = S.deviceId;
+    const curAppPid = isAppSource(cur) ? appPidFromValue(cur) : 0;
     const items = S.devices.map((d, i) => {
       const nm = deviceLabel(d, i);
       return { d, i, nm, virtual: VIRTUAL_RE.test(nm), labeled: !!d.label };
@@ -701,6 +748,27 @@
       <span class="src-tag">默认</span>
       <span class="src-check">${cur === '' ? CHECK_SVG : ''}</span>
     </button>`;
+
+    if (S.appsSupported) {
+      html += `<div class="src-group">应用声音（直接监听，无需虚拟跳线）</div>`;
+      if (S.apps.length) {
+        S.apps.forEach((a) => {
+          const active = !!curAppPid && curAppPid === a.pid;
+          const nm = a.label || a.name || `应用 ${a.pid}`;
+          const stateTxt = a.active ? '正在发声' : (a.has_session ? '空闲，播放后自动接入' : '应用窗口，播放后自动接入');
+          const sub = `${a.name && a.name !== nm ? a.name + ' · ' : ''}${stateTxt} · 无需虚拟声卡、不占用麦克风`;
+          const tag = a.active ? '正在发声' : (a.has_session ? '空闲' : '应用');
+          html += `<button class="src-row app${a.active ? ' virtual' : ''}${active ? ' active' : ''}" type="button" data-dev="${esc(appOptionValue(a))}" role="option" aria-selected="${active}">
+            <span class="ico">${APP_SVG}</span>
+            <span class="meta"><span class="nm">${esc(nm)}</span><span class="sub">${esc(sub)}</span></span>
+            <span class="src-tag">${tag}</span>
+            <span class="src-check">${active ? CHECK_SVG : ''}</span>
+          </button>`;
+        });
+      } else {
+        html += `<div class="src-empty">未发现正在发声或打开窗口的应用 · 打开要监听的应用（播放器 / 浏览器 / 直播软件）后点「刷新设备」</div>`;
+      }
+    }
 
     const virtuals = items.filter((x) => x.virtual);
     const physicals = items.filter((x) => !x.virtual);
@@ -720,8 +788,8 @@
     if (physicals.length) {
       html += `<div class="src-group">麦克风与实体输入</div>` + physicals.map(rowHtml).join('');
     }
-    if (!items.length) {
-      const msg = S.labelsPending ? '正在读取输入设备…' : (S.permissionError ? S.permissionError : '未发现声音输入设备 · 点击右下角「刷新设备」');
+    if (!items.length && !S.apps.length) {
+      const msg = S.labelsPending ? '正在读取输入设备…' : (S.permissionError ? S.permissionError : '未发现声音输入设备或可监听应用 · 点击右下角「刷新设备」');
       html += `<div class="src-empty">${esc(msg)}</div>`;
     }
     list.innerHTML = html;
@@ -735,13 +803,12 @@
     sheet.classList.remove('hidden');
     renderSourceList();
     const foot = $('sourceFoot');
-    if (S.devices.length) setText(foot, `找到 ${S.devices.length} 个输入设备 · 声音只在本机处理`);
-    else setText(foot, S.labelsPending ? '正在读取设备名称…' : '声音只在本机处理，不上传云端');
-    if (!S.labelsReady && !S.running && !S.starting) {
-      ensurePermissionForLabels();
-    } else if (!S.devices.length && !S.labelsPending) {
-      refreshDevices(true).then(() => { if (S.sheetOpen) renderSourceList(); });
-    }
+    setText(foot, inputSummaryText() || '正在读取输入设备与应用列表…');
+    refreshDevices(true).then(() => {
+      if (!S.sheetOpen) return;
+      renderSourceList();
+      setText(foot, inputSummaryText() || '声音只在本机处理，不上传云端');
+    });
   }
   function closeSourceSheet() {
     if (!S.sheetOpen) return;
@@ -769,20 +836,10 @@
     S.refreshBusy = true;
     $('sourceRefresh').disabled = true;
     const foot = $('sourceFoot');
-    setText(foot, '正在重新扫描输入设备…');
-    if (!S.running && !S.starting && !S.labelsReady) {
-      S.labelsPending = false;
-      await ensurePermissionForLabels();
-    } else {
-      await refreshDevices(true);
-      if (S.sheetOpen) renderSourceList();
-    }
-    if (!S.labelsPending) {
-      renderSourceList();
-      if (S.permissionError && !S.labelsReady) setText(foot, S.permissionError);
-      else if (S.devices.length) setText(foot, `找到 ${S.devices.length} 个输入设备 · 声音只在本机处理`);
-      else setText(foot, '未发现输入设备 · 请检查系统声音设置');
-    }
+    setText(foot, '正在重新扫描输入设备与可监听应用…');
+    await refreshDevices(true);
+    if (S.sheetOpen) renderSourceList();
+    setText(foot, inputSummaryText() || '未发现输入设备或可监听应用 · 打开要监听的应用后点「刷新设备」');
     $('sourceRefresh').disabled = false;
     S.refreshBusy = false;
   }
@@ -857,6 +914,69 @@
     }
   }
 
+  function closeAppAudioSocket() {
+    const aws = S.appWs;
+    S.appWs = null;
+    if (!aws) return;
+    aws.onmessage = null; aws.onerror = null; aws.onclose = null;
+    try { aws.close(); } catch (e) { /* ignore */ }
+  }
+
+  // 应用声音来源：后端 Windows 进程回环抓到 16 kHz PCM，经 /ws/app-audio 推来，直接进入滚动缓存并转发 /ws/mic
+  function setupAppAudio(pid, label) {
+    return new Promise((resolve, reject) => {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      let aws;
+      try {
+        aws = new WebSocket(`${proto}//${location.host}/ws/app-audio?pid=${encodeURIComponent(pid)}`);
+      } catch (e) {
+        reject(new Error('无法连接应用声音通道'));
+        return;
+      }
+      aws.binaryType = 'arraybuffer';
+      S.appWs = aws;
+      let settled = false;
+      let timer = 0;
+      const failOnce = (message) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); closeAppAudioSocket();
+        reject(new Error(message || '无法监听该应用的声音'));
+      };
+      timer = setTimeout(() => failOnce('连接应用声音超时，请确认应用仍在运行后重试'), 9000);
+      aws.onmessage = (ev) => {
+        if (S.appWs !== aws) return;
+        if (typeof ev.data === 'string') {
+          let msg = null;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          if (!msg) return;
+          if (msg.type === 'app_audio_ready') {
+            if (!settled) { settled = true; clearTimeout(timer); resolve(); }
+            return;
+          }
+          if (msg.type === 'app_audio_error') {
+            if (!settled) failOnce(msg.message || '无法监听该应用的声音');
+            else if (S.running || S.starting) failLive(msg.message || '应用声音通道出错，请重新选择输入源');
+          }
+          return;
+        }
+        if (!S.running && !S.starting) return;
+        let f32;
+        try { f32 = new Float32Array(ev.data); } catch (e) { return; }
+        if (!f32.length) return;
+        pushRoll(f32);
+        sendBinary(f32);
+      };
+      aws.onerror = () => { /* onclose 统一处理 */ };
+      aws.onclose = () => {
+        if (S.appWs !== aws) return;
+        S.appWs = null;
+        if (!settled) failOnce('应用声音通道连接失败，请刷新输入源后重试');
+        else if (S.running || S.starting) failLive('应用声音通道已断开：被监听的应用可能已退出');
+      };
+      S.appLabel = label || appLabelFromValue(S.deviceId) || '应用声音';
+    });
+  }
+
   async function setupAudioGraph(stream) {
     let ctx;
     try { ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000, latencyHint: 'interactive' }); }
@@ -895,6 +1015,7 @@
   }
 
   function cleanupAudio() {
+    closeAppAudioSocket();
     try { if (S.node && S.node.port) S.node.port.onmessage = null; } catch (e) { /* ignore */ }
     try { if (S.node) S.node.disconnect(); } catch (e) { /* ignore */ }
     try { if (S.proc) { S.proc.onaudioprocess = null; S.proc.disconnect(); } } catch (e) { /* ignore */ }
@@ -927,7 +1048,7 @@
 
   function onFast(msg) {
     if (!S.running) return;
-    if (S.stage === 'starting') S.stage = 'fast';
+    if (S.stage === 'starting') { S.stage = 'fast'; refreshPrimary(); }
     S.fastCount += 1;
     S.fastActive = !!msg.active;
     const p = clamp(Number(msg.pct) || 0, 0, 100);
@@ -1027,8 +1148,13 @@
 
   async function startLive() {
     if (S.running || S.starting) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const appSource = isAppSource(S.deviceId);
+    if (!appSource && (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)) {
       failLive('当前环境不支持麦克风访问：请用系统浏览器或桌面悬浮窗打开');
+      return;
+    }
+    if (appSource && !appPidFromValue(S.deviceId)) {
+      failLive('所选应用无效，请重新选择输入源');
       return;
     }
     closeSourceSheet();
@@ -1060,31 +1186,47 @@
       failLive('无法连接实时检测服务');
       return;
     }
-    let stream;
-    try {
-      stream = await openStream(S.deviceId);
-    } catch (err) {
-      failLive(mediaErrorInfo(err));
-      return;
+    if (appSource) {
+      const pid = appPidFromValue(S.deviceId);
+      const label = appLabelFromValue(S.deviceId);
+      try {
+        await setupAppAudio(pid, label);
+      } catch (err) {
+        failLive(err && err.message ? err.message : '无法监听该应用的声音');
+        return;
+      }
+      if (!S.starting) { cleanupAudio(); closeSocketSilently(); return; }
+      const found = S.apps.find((a) => a.pid === pid);
+      if (found) { S.deviceId = appOptionValue(found); saveDevice(); }
+      updateSourceLabel();
+    } else {
+      let stream;
+      try {
+        stream = await openStream(S.deviceId);
+      } catch (err) {
+        failLive(mediaErrorInfo(err));
+        return;
+      }
+      if (!S.starting) { try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ } return; }
+      S.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      const settings = track && track.getSettings ? track.getSettings() : {};
+      if (settings.deviceId && settings.deviceId !== S.deviceId) {
+        S.deviceId = settings.deviceId; saveDevice(); updateSourceLabel();
+      }
+      try {
+        await setupAudioGraph(stream);
+      } catch (err) {
+        failLive('音频采集初始化失败：' + (err && err.message ? err.message : String(err)));
+        return;
+      }
+      if (!S.starting) { cleanupAudio(); closeSocketSilently(); return; }
     }
-    if (!S.starting) { try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ } return; }
-    S.stream = stream;
-    const track = stream.getAudioTracks()[0];
-    const settings = track && track.getSettings ? track.getSettings() : {};
-    if (settings.deviceId && settings.deviceId !== S.deviceId) {
-      S.deviceId = settings.deviceId; saveDevice(); updateSourceLabel();
-    }
-    try {
-      await setupAudioGraph(stream);
-    } catch (err) {
-      failLive('音频采集初始化失败：' + (err && err.message ? err.message : String(err)));
-      return;
-    }
-    if (!S.starting) { cleanupAudio(); closeSocketSilently(); return; }
     S.starting = false;
     S.running = true;
     document.body.classList.add('running');
-    S.stage = 'starting';
+    // 输入通道已就绪：若 mic_ready 已经先到（应用声音常见），这里直接进入初筛态，避免按钮卡在「正在接入…」
+    if (S.stage === 'starting') S.stage = 'fast';
     startTimer();
     updateButtons();
     refreshPrimary();
@@ -1148,7 +1290,7 @@
 
   function switchDevice(id) {
     closeSourceSheet();
-    if (id === S.deviceId) return;
+    if (sameSource(id, S.deviceId)) return;
     S.deviceId = id || '';
     saveDevice();
     updateSourceLabel();

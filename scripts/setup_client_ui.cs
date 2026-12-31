@@ -910,7 +910,7 @@ namespace VoiceTraceSetup
             }
             else
             {
-                _lblPlanDesc.Text = "极速轻量版：只保留实时声音码表（麦克风 / 虚拟跳线）与上传音频报告，安装快、占用小；仅双旗舰模型约 3.4 GB，软件与依赖约 1 GB，CPU 即可运行。";
+                _lblPlanDesc.Text = "极速轻量版：只保留实时声音码表（麦克风 / 虚拟跳线）与上传音视频报告，安装快、占用小；双旗舰 + 按需歌曲复核模型（SOFIA / AST-AudioSet / Demucs）约 3.8 GB，软件与依赖约 1 GB，CPU 即可运行。";
                 _lblPlanEst.Text = "预计下载约 4.2 GB · 首次安装约 3–10 分钟（取决于网速）· 中断后自动续传";
                 _chkShortcut.Text = "创建桌面快捷方式（以后双击「声鉴 VoiceTrace 极速版」图标启动）";
             }

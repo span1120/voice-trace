@@ -735,13 +735,13 @@ namespace VoiceTraceSetup
             AddStep("python", "准备 Python 3.12 运行环境", "已安装则复用；缺失时自动从国内镜像静默安装并校验", 4);
             AddStep("venv", "创建独立虚拟环境 (.venv)", "不污染系统 Python", 2);
             AddStep("deps", "安装并校验 Python 依赖",
-                lite ? "极速轻量版：CPU 版 PyTorch / FastAPI 等约 0.7 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检"
+                lite ? "极速轻量版：CPU 版 PyTorch / FastAPI / 歌曲复核 demucs + scipy 等约 0.8 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检"
                      : "PyTorch / FastAPI 等约 5 GB · uv 多连接并发安装 + pip 自动回退 + 导入自检",
                 lite ? 8 : 16);
             AddStep("ffmpeg", "准备并校验 FFmpeg 音视频工具", "优先复用依赖内置版本，多源回退", 3);
             int modelWeight = lite ? 22 : (27 + 8 + 3 + 2 + (_profile == "full" ? 7 : 0));
-            AddStep("models", lite ? "下载并校验双旗舰模型（AASIST4 + Spectra）" : "并行下载并校验全部检测模型",
-                lite ? "约 3.4 GB · 多文件同时下载 + 8 MB 分块并发 · 自动选最快镜像并支持断点续传"
+            AddStep("models", lite ? "下载并校验双旗舰与歌曲复核模型（AASIST4 + Spectra + SOFIA + AST + Demucs）" : "并行下载并校验全部检测模型",
+                lite ? "约 3.8 GB · 多文件同时下载 + 8 MB 分块并发 · 自动选最快镜像并支持断点续传"
                      : "多文件同时下载 + 8 MB 分块并发 · 约 5–6 GB · 自动选最快镜像并支持断点续传",
                 modelWeight);
             AddStep("finish", "创建快捷方式与最终全量自检", "校验文件、Python、依赖、FFmpeg 与全部所选模型", 2);
@@ -1321,8 +1321,8 @@ namespace VoiceTraceSetup
             List<string> groups = new List<string>();
             if (_profile == "lite")
             {
-                // 极速轻量版只下载 AASIST4 + Spectra 双旗舰（约 3.4 GB），其余模型一律跳过
-                groups.Add("core");
+                // 极速轻量版：双旗舰（约 3.4 GB）+ 按需歌曲复核（SOFIA、AST-AudioSet、Demucs 约 0.5 GB）；其余模型一律跳过
+                groups.Add("core"); groups.Add("lite_review"); groups.Add("sofia"); groups.Add("demucs");
             }
             else
             {
@@ -1332,8 +1332,8 @@ namespace VoiceTraceSetup
             }
             lock (_sync) { _modelsHasAggregate = false; _modelsProgressFraction = 0; }
             RunPhase(idx, "models", String.Join(",", groups.ToArray()));
-            VerifyModels(idx, groups.ToArray(), _profile == "lite" ? "双旗舰模型" : "全部检测模型");
-            SetDetail(idx, _profile == "lite" ? "双旗舰模型已并行下载并通过校验（AASIST4 + Spectra，共约 3.4 GB）" : "全部检测模型已并行下载并通过校验");
+            VerifyModels(idx, groups.ToArray(), _profile == "lite" ? "双旗舰与歌曲复核模型" : "全部检测模型");
+            SetDetail(idx, _profile == "lite" ? "双旗舰与歌曲复核模型已并行下载并通过校验（AASIST4 + Spectra + SOFIA + AST-AudioSet + Demucs，共约 3.8 GB）" : "全部检测模型已并行下载并通过校验");
         }
 
         private void VerifyModels(int idx, string[] groups, string label)
@@ -2631,7 +2631,9 @@ namespace VoiceTraceSetup
             string[] required = new string[]
             {
                 "app.py", "VERSION", @"core\config.py", @"core\updater.py", @"core\pipeline.py", @"core\same_song.py",
+                @"core\app_audio.py",
                 @"static\index.html", @"static\app.js", @"static\styles.css",
+                @"static\float.html", @"static\float.js", @"static\float.css",
                 @"scripts\setup_windows.ps1", @"scripts\setup_models.py", @"scripts\fast_download.py",
                 @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
             };
@@ -2640,7 +2642,10 @@ namespace VoiceTraceSetup
                 required = new string[]
                 {
                     "lite_app.py", "requirements-lite.txt", @"static\lite.html", @"static\lite.js", @"static\lite.css",
+                    @"static\float.html", @"static\float.js", @"static\float.css",
                     "VERSION", @"core\config.py", @"core\live_suspicion.py", @"core\lite_kind.py", @"core\models.py",
+                    @"core\app_audio.py",
+                    @"core\singing.py", @"core\dual_view.py", @"core\lite_review.py", @"core\sofia_runtime.py",
                     @"scripts\setup_windows.ps1", @"scripts\setup_models.py",
                     @".venv\Scripts\python.exe", @"tools\ffmpeg\bin\ffmpeg.exe", "声鉴VoiceTrace.exe"
                 };
@@ -2675,7 +2680,7 @@ namespace VoiceTraceSetup
             List<string> groups = new List<string>();
             if (_profile == "lite")
             {
-                groups.Add("core");
+                groups.Add("core"); groups.Add("lite_review"); groups.Add("sofia"); groups.Add("demucs");
             }
             else
             {
@@ -2684,7 +2689,7 @@ namespace VoiceTraceSetup
                 groups.Add("sofia"); groups.Add("mediapipe");
             }
             string groupArgs = String.Join(" ", groups.ToArray());
-            UpdateStep(idx, _profile == "lite" ? "最终自检：校验双旗舰模型文件完整性与校验和…" : "最终自检：校验全部所选模型文件完整性与校验和…", 0.55);
+            UpdateStep(idx, _profile == "lite" ? "最终自检：校验双旗舰与歌曲复核模型文件完整性与校验和…" : "最终自检：校验全部所选模型文件完整性与校验和…", 0.55);
             Log("---- 最终全量模型校验：" + groupArgs + " ----");
             string modelOut = RunChildProcess(idx, venvPy, "-u scripts\\setup_models.py " + groupArgs + " --check",
                 "最终模型完整性校验", 420000, false, delegate(string line)
@@ -2794,7 +2799,7 @@ namespace VoiceTraceSetup
                 Log("提示：最终检查发现 VC++ 运行库文件仍不完整（" + vcMissing + "）；PyTorch 导入已通过，如后续出现 DLL 错误请手动安装 vc_redist.x64.exe。");
 
             UpdateStep(idx, "全部环境、依赖与模型校验通过", 1.0);
-            _finishDetail = "全量自检通过（Python 3.12 / 依赖 / FFmpeg / " + (_profile == "lite" ? "双旗舰模型" : "全部所选模型") + "），" + shortcutDetail + "；以后双击桌面图标或 声鉴VoiceTrace.exe 即可启动";
+            _finishDetail = "全量自检通过（Python 3.12 / 依赖 / FFmpeg / " + (_profile == "lite" ? "双旗舰与歌曲复核模型" : "全部所选模型") + "），" + shortcutDetail + "；以后双击桌面图标或 声鉴VoiceTrace.exe 即可启动";
             SetDetail(idx, _finishDetail);
         }
 

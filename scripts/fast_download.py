@@ -8,7 +8,7 @@
   重跑时可直接校验跳过，避免误把截断/损坏文件当成完整文件。
 
 用法: python scripts/fast_download.py [group ...]
-Groups: core, extra, vision, music, all
+Groups: core, extra, vision, music, lite_review, all
 """
 from __future__ import annotations
 
@@ -92,6 +92,11 @@ GROUPS = {
     "music": [
         ("AI-Music-Detection/ai_music_detection_large_60s", "models/AI-Music-Detection-AST60s",
          ["config.json", "model.safetensors"]),
+    ],
+    # 极速轻量版歌曲按需复核（内容识别 AST-AudioSet；完整版已在 extra 组下载过同一模型）
+    "lite_review": [
+        ("MIT/ast-finetuned-audioset-10-10-0.4593", "models/AST-AudioSet",
+         ["config.json", "preprocessor_config.json", "model.safetensors"]),
     ],
 }
 

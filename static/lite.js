@@ -19,6 +19,11 @@
     proc: null,
     gain: null,
     deviceId: '',
+    apps: [],
+    appsSupported: false,
+    appWs: null,
+    sourceMode: 'device',
+    sourceLabel: '',
     startTs: 0,
     timerId: 0,
     stopping: false,
@@ -74,6 +79,39 @@
     if (!el) return;
     el.textContent = text;
     el.className = 'live-status' + (cls ? ' ' + cls : '');
+  }
+
+  // ------------------------------------------------------------------ //
+  // 输入源：麦克风 / 虚拟跳线  <->  应用声音（二选一，互不冲突）
+  // ------------------------------------------------------------------ //
+  function isAppSource(v) { return typeof v === 'string' && v.indexOf('app:') === 0; }
+  function appPidFromValue(v) { const m = /^app:(\d+)/.exec(String(v || '')); return m ? parseInt(m[1], 10) : 0; }
+  function appLabelFromValue(v) {
+    const s = String(v || '');
+    const i = s.indexOf('|');
+    if (i < 0) return '所选应用';
+    try { return decodeURIComponent(s.slice(i + 1)) || '所选应用'; } catch (e) { return s.slice(i + 1) || '所选应用'; }
+  }
+  function appOptionValue(a) {
+    const label = String((a && (a.label || a.name)) || '').slice(0, 120);
+    return `app:${a.pid}|${encodeURIComponent(label)}`;
+  }
+  function appOptionText(a) {
+    const base = a.label || a.name || `应用 ${a.pid}`;
+    const nm = (a.name && a.name !== base) ? ` · ${a.name}` : '';
+    if (a.active) return `${base}${nm} · 正在发声`;
+    if (a.has_session) return `${base}${nm} · 空闲（播放后接入）`;
+    return `${base}${nm}`;
+  }
+  async function fetchAudioApps() {
+    try {
+      const resp = await fetch('/api/audio/apps', { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      return { supported: !!data.supported, reason: data.reason || '', apps: Array.isArray(data.apps) ? data.apps : [] };
+    } catch (e) {
+      return { supported: false, reason: '本地检测服务未连接', apps: [] };
+    }
   }
 
   function updateClipCounts() {
@@ -525,14 +563,31 @@
       const all = await navigator.mediaDevices.enumerateDevices();
       devices = all.filter((d) => d.kind === 'audioinput');
     } catch (e) { devices = []; }
-    const opts = ['<option value="">系统默认输入（麦克风 / 已设为默认的虚拟跳线）</option>'];
-    devices.forEach((d, i) => {
+    const appInfo = await fetchAudioApps();
+    state.apps = appInfo.apps;
+    state.appsSupported = !!appInfo.supported;
+    state.appsReason = appInfo.reason || '';
+    let html = '<option value="">系统默认输入（麦克风 / 已设为默认的虚拟跳线）</option>';
+    const devHtml = devices.map((d, i) => {
       const label = d.label || `声音输入设备 ${i + 1}（授权后可显示名称）`;
-      opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}</option>`);
-    });
-    if (!devices.length) opts.push('<option value="" disabled>未发现声音输入设备</option>');
-    sel.innerHTML = opts.join('');
-    if (prev && devices.some((d) => d.deviceId === prev)) sel.value = prev;
+      return `<option value="${esc(d.deviceId)}">${esc(label)}</option>`;
+    }).join('');
+    if (devHtml) html += `<optgroup label="麦克风 / 虚拟跳线">${devHtml}</optgroup>`;
+    else html += '<option value="" disabled>未发现声音输入设备</option>';
+    const appHtml = state.apps.map((a) => `<option value="${esc(appOptionValue(a))}">${esc(appOptionText(a))}</option>`).join('');
+    if (appHtml) html += `<optgroup label="应用声音（直接监听该应用，无需虚拟跳线）">${appHtml}</optgroup>`;
+    sel.innerHTML = html;
+    const has = (v) => [...sel.options].some((o) => o.value === v);
+    if (prev && has(prev)) { sel.value = prev; state.deviceId = prev; }
+    else if (prev && isAppSource(prev)) {
+      // 同一应用标题变化（例如浏览器换页）时按 PID 继续选中；应用已关闭则回到系统默认
+      const pid = appPidFromValue(prev);
+      const hit = [...sel.options].find((o) => isAppSource(o.value) && appPidFromValue(o.value) === pid);
+      if (hit) { sel.value = hit.value; state.deviceId = hit.value; }
+      else { sel.value = ''; state.deviceId = ''; }
+    } else {
+      state.deviceId = sel.value;
+    }
   }
 
   function sendBinary(f32) {
@@ -680,13 +735,72 @@
     if ($('refreshMic')) $('refreshMic').disabled = busy;
   }
 
+  function closeAppAudio() {
+    const aws = state.appWs;
+    state.appWs = null;
+    if (!aws) return;
+    aws.onmessage = null; aws.onerror = null; aws.onclose = null;
+    try { aws.close(); } catch (e) { /* ignore */ }
+  }
+
+  function failAppAudio(message) {
+    const active = state.running || state.stopping;
+    teardownLive(true);
+    if (active) setLiveStatus(message || '应用声音通道出错，请刷新应用列表后重试。', 'error');
+  }
+
+  // 监听指定应用发到扬声器的声音（后端 Windows 进程回环采集，PCM 块原样转发给 /ws/mic）
+  function connectAppAudio(pid, label) {
+    if (!state.running || state.stopping) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let aws;
+    try {
+      aws = new WebSocket(`${proto}//${location.host}/ws/app-audio?pid=${encodeURIComponent(pid)}`);
+    } catch (e) {
+      failAppAudio('无法连接应用声音通道：' + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    aws.binaryType = 'arraybuffer';
+    state.appWs = aws;
+    aws.onmessage = (ev) => {
+      if (state.appWs !== aws) return;
+      if (typeof ev.data === 'string') {
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        if (!msg) return;
+        if (msg.type === 'app_audio_ready') {
+          setLiveStatus(`已接入应用「${label}」的声音，正在实时计算并录制切片：无需虚拟声卡；应用暂停播放时码表会自动回到静音等待。`);
+        } else if (msg.type === 'app_audio_error') {
+          failAppAudio(msg.message || '无法监听该应用的声音，请刷新应用列表后重试。');
+        }
+        return;
+      }
+      if (!state.running || state.stopping) return;
+      let f32;
+      try { f32 = new Float32Array(ev.data); } catch (e) { return; }
+      if (f32.length) sendBinary(f32);
+    };
+    aws.onclose = () => {
+      if (state.appWs !== aws) return;
+      state.appWs = null;
+      if (state.running && !state.stopping) {
+        teardownLive(true);
+        setLiveStatus('应用声音通道已断开：被监听的应用可能已退出。已完成的切片仍保留在表单中。', 'error');
+      }
+    };
+  }
+
   async function startLive() {
     if (state.running || state.stopping) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const selectedSource = $('micSelect') ? $('micSelect').value : '';
+    const appSource = isAppSource(selectedSource);
+    if (!appSource && (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)) {
       setLiveStatus('当前浏览器无法访问麦克风。请使用 Edge / Chrome 打开本机地址 http://127.0.0.1:8766（不要用局域网 IP）。', 'error');
       return;
     }
-    state.deviceId = $('micSelect') ? $('micSelect').value : '';
+    state.deviceId = selectedSource;
+    state.sourceMode = appSource ? 'app' : 'device';
+    state.sourceLabel = appSource ? appLabelFromValue(selectedSource) : '';
     state.running = true;
     state.stopping = false;
     state.sessionId = '';
@@ -694,7 +808,7 @@
     resetLiveUI();
     clearSparks();
     updateRunningUI(true, false);
-    setLiveStatus('正在请求麦克风权限…');
+    setLiveStatus(appSource ? `正在连接应用「${state.sourceLabel}」的声音…` : '正在请求麦克风权限…');
     try {
       // 1) WebSocket
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -707,7 +821,7 @@
         try { msg = JSON.parse(ev.data); } catch (e) { return; }
         if (msg.type === 'mic_ready') {
           state.sessionId = msg.session_id || '';
-          setLiveStatus('已连接，正在实时计算声音可疑度并录制切片；约 1.5 秒后自动显示当前是唱歌还是说话。');
+          if (state.sourceMode !== 'app') setLiveStatus('已连接，正在实时计算声音可疑度并录制切片；约 1.5 秒后自动显示当前是唱歌还是说话。');
         } else if (msg.type === 'mic_fast') handleFast(msg);
         else if (msg.type === 'mic_kind') handleKind(msg);
         else if (msg.type === 'mic_window') handleWindow(msg);
@@ -730,6 +844,20 @@
           setLiveStatus('实时检测连接已断开，采集已停止。请确认本地服务仍在运行后重试。', 'error');
         }
       };
+
+      // 1.5) 应用声音来源：不占用麦克风，直接转发后端抓到的 PCM 到 /ws/mic
+      if (appSource) {
+        const pid = appPidFromValue(state.deviceId);
+        if (!pid) {
+          teardownLive(true);
+          setLiveStatus('所选应用无效，请点击刷新按钮后重新选择应用。', 'error');
+          return;
+        }
+        startTimer();
+        if (ws.readyState === 1) connectAppAudio(pid, state.sourceLabel);
+        else ws.addEventListener('open', () => { if (state.running && !state.stopping) connectAppAudio(pid, state.sourceLabel); }, { once: true });
+        return;
+      }
 
       // 2) 麦克风 / 虚拟跳线（关闭浏览器端的降噪、回声消除与自动增益，避免污染声学线索）
       const baseAudio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 };
@@ -834,6 +962,7 @@
   function stopCaptureAudio() {
     if (state.modelTimer) { clearInterval(state.modelTimer); state.modelTimer = 0; }
     stopTimer();
+    closeAppAudio();
     try { if (state.node && state.node.port) state.node.port.onmessage = null; } catch (e) { /* ignore */ }
     try { if (state.node) state.node.disconnect(); } catch (e) { /* ignore */ }
     try { if (state.proc) { state.proc.onaudioprocess = null; state.proc.disconnect(); } } catch (e) { /* ignore */ }
@@ -982,7 +1111,7 @@
   }
 
   function stageLabel(stage) {
-    return ({ queued: '排队中', running: '分析中', decoding: '解码 / 提取声音', models: '双旗舰模型推理', done: '报告已生成', error: '分析失败' })[stage] || '分析中';
+    return ({ queued: '排队中', running: '分析中', decoding: '解码 / 提取声音', models: '双旗舰模型推理', review: '歌曲复核（人声分离）', done: '报告已生成', error: '分析失败' })[stage] || '分析中';
   }
 
   function uploadAndAnalyze() {
@@ -1084,15 +1213,19 @@
     state.report = r;
     const v = r.verdict || {};
     const models = r.models || {};
+    const review = r.review || {};
+    const reviewUsed = !!review.ran;
+    const hasSofia = !!models.sofia || (r.windows || []).some((w) => w.sofia_pct != null);
     const fs = r.fast_summary || {};
     const comps = fs.components || {};
     const flags = r.flags || [];
     const windows = r.windows || [];
     const engine = r.engine || {};
     const safeName = String(r.filename || 'audio').replace(/[\\/:*?"<>|]/g, '_');
-    const modelHtml = ['aasist4', 'spectra'].map((k) => {
+    const modelKeys = ['aasist4', 'spectra', 'sofia'].filter((k) => models[k]);
+    const modelHtml = modelKeys.map((k) => {
       const m = models[k] || {};
-      const label = m.label || (k === 'aasist4' ? 'AASIST4' : 'Spectra-AASIST3');
+      const label = m.label || ({ aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', sofia: 'SOFIA-RawNet2（歌声专项）' })[k];
       if (!m.available) return `<span class="rep-model">${esc(label)} <b>不可用</b></span>`;
       return `<span class="rep-model">${esc(label)} <b>${fmtPct(m.p_ai_pct)}</b></span>`;
     }).join('');
@@ -1102,15 +1235,71 @@
       ['periodicity', '周期过稳（基频自相关峰过高）', 20],
       ['prosody_regularity', '微韵律过稳（F0 抖动过小）', 10],
     ].map(([k, label, w]) => compBar(label, comps[k], w)).join('');
+    const pctCell = (x) => x == null ? '—' : Number(x).toFixed(1) + '%';
     const rows = windows.map((w) => `
       <tr class="${Number(w.p_ai_pct) >= 60 ? 'hot' : ''}">
         <td>${Number(w.start).toFixed(2)}–${Number(w.end).toFixed(2)} s</td>
         <td><b>${Number(w.p_ai_pct).toFixed(1)}%</b></td>
-        <td>${w.aasist4_pct == null ? '—' : Number(w.aasist4_pct).toFixed(1) + '%'}</td>
-        <td>${w.spectra_pct == null ? '—' : Number(w.spectra_pct).toFixed(1) + '%'}</td>
+        <td>${pctCell(w.aasist4_pct)}</td>
+        <td>${pctCell(w.spectra_pct)}</td>
+        ${hasSofia ? `<td>${pctCell(w.sofia_pct)}</td>` : ''}
         <td>${Number(w.fast_index || 0).toFixed(0)}</td>
       </tr>`).join('');
     const flagsHtml = flags.length ? `<ul class="rep-flags">${flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : '';
+
+    // 歌曲复核（按需启用）区块：展示触发原因与「原始混音 / 分离人声轨」两视角对照
+    let reviewHtml = '';
+    if (review && (review.triggered || review.attempted || review.ran)) {
+      const views = review.views || {};
+      let viewRows = '';
+      [['mix', '原始混音'], ['vocals', '分离人声轨']].forEach(([k, fallback]) => {
+        const vd = views[k];
+        if (!vd) return;
+        const vm = vd.models || {};
+        let adopted = '';
+        if (reviewUsed && review.mode === 'single-view-consensus' && k === 'vocals') adopted = ' <span class="badge">本次采用</span>';
+        else if (reviewUsed && review.mode === 'envelope' && k === 'vocals') adopted = ' <span class="badge">参与包络合并</span>';
+        viewRows += `<tr>
+          <td>${esc(vd.label || fallback)}${adopted}</td>
+          <td><b>${pctCell(vd.fused_p_ai_pct)}</b></td>
+          <td>${pctCell((vm.aasist4 || {}).p_fake_pct)}</td>
+          <td>${pctCell((vm.spectra || {}).p_fake_pct)}</td>
+          <td>${pctCell((vm.sofia || {}).p_fake_pct)}</td>
+        </tr>`;
+      });
+      let status;
+      if (reviewUsed) status = `已启用 · 本次采用：${esc(review.chosen_label || '')}（${esc(review.mode_label || '')}）`;
+      else if (review.attempted) status = `未完成：${esc(review.error || '未知原因')}（当前按原始混音给出结果）`;
+      else if (review.triggered) status = '已触发，等待执行';
+      else status = '未启用（按原始混音给出结果）';
+      const accomp = review.accompaniment || {};
+      let accompTxt = '';
+      if (reviewUsed && accomp.available) {
+        const ratio = accomp.accompaniment_ratio_pct != null ? `（约 ${Number(accomp.accompaniment_ratio_pct).toFixed(1)}%）` : '';
+        accompTxt = `<p class="rep-note">伴奏能量估计：<b>${esc(accomp.label || '')}</b>${ratio}${accomp.note ? '。' + esc(accomp.note) : ''}</p>`;
+      }
+      reviewHtml = `
+        <div class="rep-section rep-review">
+          <h3>歌曲复核 <small>按需启用：Demucs 人声分离 + SOFIA 歌声专项 + 双视角仲裁</small></h3>
+          <div class="rep-box">
+            <p class="rep-note"><b>触发：</b>${esc(review.reason_label || '未触发')}<br><b>状态：</b>${status}${(reviewUsed && review.note) ? '<br><b>双视角结论：</b>' + esc(review.note) : ''}</p>
+            ${accompTxt}
+          </div>
+          ${viewRows ? `<div class="rep-windows-wrap" style="margin-top:10px"><table class="rep-table">
+            <thead><tr><th>视角</th><th>视角融合</th><th>AASIST4</th><th>Spectra</th><th>SOFIA</th></tr></thead>
+            <tbody>${viewRows}</tbody>
+          </table></div>` : ''}
+        </div>`;
+    }
+
+    const weights = engine.fused_weights || { aasist4: 0.72, spectra: 0.28 };
+    const weightLabels = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', sofia: 'SOFIA' };
+    const weightsTxt = Object.keys(weights).filter((k) => Number(weights[k]) > 0).map((k) => `${weightLabels[k] || k}（权重 ${Math.round(Number(weights[k]) * 100)}%）`).join(' + ');
+    const methodHtml = reviewUsed
+      ? `歌曲复核权重：${esc(weightsTxt)}；未分离混音与分离人声轨分别打分后，按完整版双视角规则仲裁（门槛 ${Number(review.gate_threshold_pct || 55).toFixed(0)}%、单视角一致 / 主模型+歌声专项 / 冲突保守折中）。`
+      : '双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28），逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）；';
+    const heroSmall = reviewUsed ? `${esc(review.chosen_label || '歌曲复核')} · 融合 AI 倾向概率` : '双旗舰融合 AI 倾向概率（原始混音）';
+
     mount.innerHTML = `
       <section class="card report-card" id="reportCard">
         <div class="rep-top">
@@ -1127,7 +1316,7 @@
         <div class="rep-hero ${esc(v.key || '')}">
           <div class="rep-prob">
             <div class="num" style="color:${levelInfo(r.ai_probability_pct).color}">${Number(r.ai_probability_pct || 0).toFixed(1)}<span style="font-size:.45em;color:var(--muted)">%</span></div>
-            <small>双旗舰融合 AI 倾向概率</small>
+            <small>${heroSmall}</small>
           </div>
           <div class="rep-verdict ${esc(v.key || '')}">
             <span class="badge">${esc(v.label || '')}</span>
@@ -1136,6 +1325,7 @@
           </div>
         </div>
         ${flagsHtml}
+        ${reviewHtml}
         <div class="rep-section">
           <h3>快速声学初筛 <small>弱线索 · 仅作辅助，不等同于模型 AI 概率</small></h3>
           <div class="rep-grid2">
@@ -1150,17 +1340,17 @@
           </div>
         </div>
         <div class="rep-section">
-          <h3>逐窗结果 <small>${windows.length} 个 4.04 秒窗口 · AASIST4 + Spectra-AASIST3 融合</small></h3>
+          <h3>逐窗结果 <small>${windows.length} 个 4.04 秒窗口 · ${reviewUsed ? '按采用视角的融合权重' : 'AASIST4 + Spectra-AASIST3 融合'}</small></h3>
           <div class="rep-windows-wrap">
             <table class="rep-table">
-              <thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead>
+              <thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th>${hasSofia ? '<th>SOFIA</th>' : ''}<th>快速初筛</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>
         </div>
         <div class="rep-disclaimer">
           ${esc(r.disclaimer || '')}<br>
-          方法：双旗舰模型 AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28），逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）；音频最长分析前 10 分钟、最多 ${Number(engine.max_windows || 16)} 个窗口，超长时均匀抽样；上传的视频只提取声音检测，不分析画面。轻量版不含人声分离、修音、画面或同曲鉴定，不能替代完整版取证。
+          方法：${methodHtml}音频最长分析前 10 分钟、最多 ${Number(engine.max_windows || 16)} 个窗口，超长时均匀抽样；上传的视频只提取声音检测，不分析画面；实时码表不做人声分离；轻量版不含修音、画面或同曲鉴定，不能替代完整版取证。
         </div>
         <div class="rep-foot">
           <span>耗时 ${Number(r.elapsed_s || 0).toFixed(1)} 秒 · 本机完成</span>

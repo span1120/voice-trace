@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from core.audio_io import decode_audio, find_ffmpeg, probe_media, run_cmd, write_wav
+from core.app_audio import list_audio_apps as _list_audio_apps, serve_app_audio_ws as _serve_app_audio_ws
 from core.evidence_clips import EVIDENCE_CLIPS_VERSION, attach_evidence_clips, find_source_file
 from core.segment_review import SEGMENT_REVIEW_VERSION, build_segment_review
 from core.interaction_record import (
@@ -2572,6 +2573,21 @@ def _score_live_window(window: np.ndarray) -> dict[str, Any]:
 
 
 LIVE_MODEL_HOP_SECONDS = 1.5  # 双旗舰模型复核步长（后台异步，不阻塞音频接收与快速码表）
+
+
+@app.get("/api/audio/apps")
+def api_audio_apps():
+    return JSONResponse(_list_audio_apps())
+
+
+@app.websocket("/ws/app-audio")
+async def ws_app_audio(ws: WebSocket, pid: int = 0):
+    """按应用监听声音：浏览器连接后接收 16 kHz 单声道 Float32 PCM 块，再送入 /ws/mic 分析。"""
+    if not _ws_authed(ws):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    await _serve_app_audio_ws(ws, int(pid or 0))
 
 
 @app.websocket("/ws/mic")

@@ -2,6 +2,21 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.44.0] — 2026-12-31
+
+### 新增
+
+- **直接监听应用声音（无需虚拟声卡 / 跳线）**：新增 `core/app_audio.py`（纯 ctypes 调用 Windows Core Audio + `ActivateAudioInterfaceAsync(VAD\Process_Loopback)`，不新增第三方依赖），可枚举默认输出设备上的音频会话应用与可见窗口应用（标注「正在发声 / 空闲 / 应用窗口」），并按 PID（含子进程树）把指定应用发到扬声器的声音实时重采样为 16 kHz 单声道 Float32 流；目标应用暂时无声时按实时速度补静音，退出时明确报「被监听的应用程序已退出」。
+- **三端输入源统一改为二选一**：极速版实时页（`static/lite.*`）、完整版实时检测与录音后鉴定弹窗（`static/app.*`）、悬浮窗输入源面板（`static/float.*`）的「声音输入 / 麦克风 / 虚拟跳线」下拉与列表全部新增「应用声音（直接监听该应用，无需虚拟跳线）」分组；选择应用时跳过浏览器 `getUserMedia`，不占用麦克风、不需要 VB-CABLE / VoiceMeeter / OBS 虚拟声卡；选麦克风 / 虚拟跳线时行为完全不变，两者同一时刻只用其一，运行中直接切换会自动停旧起新；应用退出后给出提示并可刷新重选。
+- **后端接口**：`app.py` 与 `lite_app.py` 新增 `GET /api/audio/apps`（`supported / reason / apps[{pid,name,exe,title,label,state,active,has_session}]`）与 `WS /ws/app-audio?pid=<pid>`（先发 `app_audio_ready`，随后二进制 Float32 16 kHz 单声道块；失败发 `app_audio_error`）；前端收到 PCM 后仍转发到原 `/ws/mic`，实时打分、切片、真假表单、完整版报告与录音 WAV 载入流程不变。
+- **极速版上传按需歌曲复核**：`core/lite_review.py`、`core/dual_view.py` 接入极速版上传检测，检测到歌曲或双模型分歧较大时自动追加 Demucs 人声分离 + SOFIA + 双视角交叉取证，实时码表仍保持极速；安装器极速版模型组同步为 `core / lite_review / sofia / demucs`。
+
+### 测试
+
+- `tests/test_app_audio.py` 新增 10 项（系统支持判断、下拉值解析、应用列表合并去重/过滤、进程检查）；`tests.test_app_audio tests.test_lite_app tests.test_lite_review tests.test_float_clips tests.test_live_recording_api` 共 38 项通过。
+- Windows 进程回环实测：独立进程播放 440 Hz 音频，`/ws/app-audio` 收到 35 块共 35840 样本、主频 440.4 Hz；两个进程同时播放 440 Hz / 880 Hz 时只抓到目标进程的 440 Hz；无头 Chrome 实测极速版实时页、完整版实时检测、完整版录音后鉴定（载入 2.9 秒 WAV）、悬浮窗（CASE-05）选择应用后均能正常计时、出分与停止；目标进程退出时悬浮窗提示「被监听的应用程序已退出」。
+- 修复悬浮窗 `setupAppAudio` 的 WebSocket 协议前缀缺冒号与 `mic_ready` 先到导致按钮停在「正在接入…」的问题。
+
 ## [1.43.0] — 2026-12-30
 
 ### 新增

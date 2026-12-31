@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 实时检测悬浮窗</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/float.css?v=1.42.0">
+<link rel="stylesheet" href="/static/float.css?v=1.44.0">
 </head>
 <body class="float-body">
 <canvas id="fx" aria-hidden="true"></canvas>
@@ -100,11 +100,11 @@
 
         <!-- 控制甲板：输入源插座 → 仪表格 → 实体电源键 → 状态与配色 -->
         <div class="deck">
-          <button class="source-btn" id="btnSource" type="button" aria-haspopup="dialog" title="更换麦克风 / 虚拟跳线输入源">
+          <button class="source-btn" id="btnSource" type="button" aria-haspopup="dialog" title="更换输入源：麦克风 / 虚拟跳线 / 应用声音">
             <span class="src-ico" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
             </span>
-            <span class="src-txt"><small>INPUT JACK · 声音输入（麦克风 / 虚拟跳线）</small><b id="srcName">系统默认输入（跟随 Windows）</b></span>
+            <span class="src-txt"><small>INPUT JACK · 声音输入（麦克风 / 跳线 / 应用）</small><b id="srcName">系统默认输入（跟随 Windows）</b></span>
             <span class="src-change"><em>INPUT</em><i>▾</i></span>
           </button>
 
@@ -175,7 +175,7 @@
         <div><small>INPUT BAY · 输入舱</small><h3 id="sourceTitle">更换声音输入源</h3></div>
         <button id="sourceClose" type="button" aria-label="关闭输入源面板">✕</button>
       </div>
-      <p class="sheet-sub">支持实体麦克风、USB 麦、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟跳线。检测中切换会自动接入新输入源并重新开始本次检测。</p>
+      <p class="sheet-sub">支持实体麦克风、USB 麦、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟跳线；也可以直接选择「应用声音」监听某个应用发到扬声器的声音（无需虚拟声卡、不占用麦克风）。应用声音与麦克风 / 虚拟跳线二选一，检测中切换会自动接入新输入源并重新开始本次检测。</p>
       <div class="sheet-list" id="sourceList"></div>
       <div class="sheet-foot"><span id="sourceFoot">声音只在本机处理，不上传云端</span><button id="sourceRefresh" type="button">↻ 刷新设备</button></div>
     </div>
@@ -204,6 +204,6 @@
   </div>
 </div>
 
-<script src="/static/float.js?v=1.42.0"></script>
+<script src="/static/float.js?v=1.44.0"></script>
 </body>
 </html>

@@ -4,12 +4,16 @@
 1. 实时声音可疑度码表：麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟跳线输入；
    约 0.5 秒起每 0.25 秒给出轻量声学可疑度（CPU 毫秒级），4 秒后双旗舰模型
    （AASIST4 + Spectra-AASIST3）在后台异步复核并接管主表盘。
-2. 上传音频 / 视频文件：视频只提取声音、不分析画面；同样用双旗舰模型逐窗打分 + 轻量声学初筛，输出一份可打印 / 可下载 HTML 的报告。
+2. 上传音频 / 视频文件：视频只提取声音、不分析画面；默认用双旗舰模型逐窗打分 + 轻量声学初筛，
+   当内容识别为歌曲或原始混音上双旗舰分歧较大时，按需追加一次 Demucs 人声分离 + SOFIA 歌声专项 +
+   双视角仲裁（与完整版同一套规则），让上传报告尽量接近完整版；实时码表不做人声分离，保持极速。
+   输出一份可打印 / 可下载 HTML 的报告。
 
 实时检测与文件报告都可在界面顶部选择使用 CPU 或显卡计算（CUDA 可用时），选择会保存并在下次启动沿用。
 
-不引入视频画面、修音、同曲鉴定、Demucs、MediaPipe 等重模块；只依赖 core.live_suspicion 与
-core.models 中 AASIST4 / Spectra 两个模型。可直接由 `uvicorn lite_app:app` 启动。
+不引入视频画面、修音、同曲鉴定、MediaPipe 等重模块；常规运行只依赖 core.live_suspicion 与
+core.models 中 AASIST4 / Spectra 两个模型，歌曲复核按需导入 core.lite_review（Demucs / SOFIA）。
+可直接由 `uvicorn lite_app:app` 启动。
 """
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ from core.config import (
     STATIC_DIR,
     WIN_SAMPLES,
 )
+from core.app_audio import list_audio_apps as _list_audio_apps, serve_app_audio_ws as _serve_app_audio_ws
 from core.live_suspicion import (
     LIVE_FIRST_SCORE_SAMPLES,
     LIVE_HOP_SAMPLES,
@@ -65,6 +70,7 @@ from core.float_clips import (
     resolve_clip as float_resolve_clip,
     save_clip as float_save_clip,
 )
+from core import lite_review
 from core.models import ModelManager, calibrate_p_fake, sigmoid, slice_windows
 
 log = logging.getLogger("voicetrace.lite")
@@ -87,6 +93,9 @@ LITE_LIVE_FINAL_MIN_NEW_SECONDS = 0.75           # 停止时距上一窗至少�
 LITE_LIVE_MIN_PARTIAL_SECONDS = 1.20             # 不足 4 s 的录音至少 1.2 s 才补一窗（循环补齐）
 LITE_LIVE_KEEP_SESSIONS = 30                     # 仅保留最近 30 次实时检测的切片目录
 LITE_LIVE_KEEP_HOURS = 72                        # 超过 72 小时的实时切片自动清理
+LITE_REVIEW_DISAGREEMENT_PCT = 20.0              # 原始混音上 AASIST4 与 Spectra 相差 ≥20 个百分点 → 触发行人声分离复核
+LITE_REVIEW_MIN_SECONDS = 1.0                    # 不足 1 秒不做歌曲复核（证据太短）
+LITE_REVIEW_SINGING_MIN_CONF = 35.0              # 轻量唱歌识别置信度达到该值 → 触发复核
 LIVE_CLIP_RE = re.compile(r"^w_\d{4}\.wav$")
 LIVE_SESSION_RE = re.compile(r"^[0-9a-f]{12}$")
 
@@ -206,6 +215,7 @@ def _switch_device_pref(pref: str) -> dict[str, Any]:
     target = _resolve_device_pref(pref)
     with MODEL_LOCK:
         manager.set_device(target)
+        lite_review.reset_sofia_cache()
         load_errors: dict[str, str] = {}
         for key in ("aasist4", "spectra"):
             try:
@@ -219,6 +229,7 @@ def _switch_device_pref(pref: str) -> dict[str, Any]:
             detail = "；".join(f"{k}: {v}" for k, v in load_errors.items())
             try:
                 manager.set_device("cpu")
+                lite_review.reset_sofia_cache()
                 for key in ("aasist4", "spectra"):
                     try:
                         manager.available(key)
@@ -315,9 +326,13 @@ def _write_wav_pcm16(path: Path, samples: np.ndarray, sr: int = SR) -> None:
 # 模型辅助
 # --------------------------------------------------------------------------- #
 def _model_files_ready() -> dict[str, bool]:
+    assets = lite_review.review_assets()
     return {
         "aasist4": (ROOT / "models" / "AASIST4" / "model.safetensors").exists(),
         "spectra": (ROOT / "models" / "Spectra-AASIST3" / "model.safetensors").exists(),
+        "review_demucs": bool(assets.get("demucs", {}).get("available")),
+        "review_sofia": bool(assets.get("sofia")),
+        "review_audioset": bool(assets.get("audioset")),
     }
 
 
@@ -650,7 +665,62 @@ def _verdict_for(prob_pct: float) -> dict[str, str]:
     return {"key": "low", "label": "更倾向真实录音", "summary": "双旗舰模型更倾向真实录音，但任何检测工具都不能单独证明真人真唱。"}
 
 
-def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: bool, elapsed_s: float) -> dict[str, Any]:
+def _plan_vocal_review(audio: np.ndarray, model_res: dict[str, Any]) -> dict[str, Any]:
+    """判断一次上传是否需要额外的歌曲复核（内容为歌曲 / 双模型分歧大 / 更像唱歌）。"""
+    levels = model_res.get("model_levels") or {}
+    aas = levels.get("aasist4")
+    spec = levels.get("spectra")
+    if aas is None and model_res.get("aasist4"):
+        aas = float(np.mean(model_res["aasist4"]))
+    if spec is None and model_res.get("spectra"):
+        spec = float(np.mean(model_res["spectra"]))
+    disagreement = abs(float(aas) - float(spec)) if (aas is not None and spec is not None) else 0.0
+    content = lite_review.classify_content(manager, audio, lock=MODEL_LOCK)
+    try:
+        hk = classify_singing_speech(audio, SR)
+    except Exception:  # noqa: BLE001
+        hk = {"active": False, "kind": "unknown", "label": "待识别", "confidence": 0.0, "score": 50.0}
+    reasons: list[dict[str, str]] = []
+    if content.get("content_type") == "song":
+        src = "AST-AudioSet 内容识别" if content.get("source") == "audioset" else "内容识别"
+        reasons.append({"key": "content_song", "label": f"{src}判定为歌曲 / 演唱"})
+    if disagreement >= LITE_REVIEW_DISAGREEMENT_PCT:
+        reasons.append({
+            "key": "model_disagreement",
+            "label": f"双旗舰在原始混音上分歧较大（AASIST4 {float(aas):.1f}% vs Spectra {float(spec):.1f}%，相差 {disagreement:.1f} 个百分点）",
+        })
+    if hk.get("active") and hk.get("kind") == "singing" and float(hk.get("confidence") or 0.0) >= LITE_REVIEW_SINGING_MIN_CONF:
+        reasons.append({"key": "singing_heuristic", "label": f"轻量声学识别更像唱歌（置信度 {float(hk.get('confidence') or 0.0):.0f}）"})
+    # 纯音乐（AST 判定 music）与完整版一致：不按人声歌曲路径复核；除非轻量识别提示确实有歌声
+    if content.get("source") == "audioset" and content.get("content_type") == "music":
+        reasons = [r for r in reasons if r["key"] == "singing_heuristic"]
+    triggered = bool(reasons)
+    return {
+        "attempted": False,
+        "ran": False,
+        "triggered": triggered,
+        "stage": "pending" if triggered else "skipped",
+        "error": "",
+        "reason": reasons[0]["key"] if reasons else "not_needed",
+        "reason_label": "；".join(r["label"] for r in reasons) if reasons else "未检测到歌曲且双模型分歧不大，按原始混音结果给出",
+        "reasons": reasons,
+        "content": content,
+        "heuristic": {k: hk.get(k) for k in ("active", "kind", "label", "confidence", "score")},
+        "disagreement_pct": round(disagreement, 2),
+        "mix_levels": {"aasist4": None if aas is None else round(float(aas), 2), "spectra": None if spec is None else round(float(spec), 2)},
+    }
+
+
+def _analysis_result(
+    job_id: str,
+    filename: str,
+    audio: np.ndarray,
+    truncated: bool,
+    elapsed_s: float,
+    *,
+    source_path: Path | None = None,
+    progress: Any = None,
+) -> dict[str, Any]:
     n = len(audio)
     duration_s = round(n / SR, 2)
     starts = _lite_starts(audio)
@@ -678,6 +748,7 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
             "p_ai_pct": fused[i],
             "aasist4_pct": pa_list[i] if pa_list is not None else None,
             "spectra_pct": ps_list[i] if ps_list is not None else None,
+            "sofia_pct": None,
             "fast_index": float(fres["index"]),
             "fast_active": bool(fres["active"]),
         })
@@ -688,6 +759,90 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
         prob_pct = round(float(100.0 * sigmoid(_mean_logit)), 2)
     else:
         prob_pct = 0.0
+
+    flags: list[str] = []
+    if truncated:
+        flags.append(f"音频超过 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟，仅分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟。")
+    if not win_fast or not any(r.get("active") for r in win_fast):
+        flags.append("未检测到足够有效声音（可能音量过小或静音），结果仅供参考。")
+    if len(starts) < 3:
+        flags.append("音频较短（少于约 8 秒），证据有限，建议上传更完整的原文件。")
+    if model_res["errors"]:
+        flags.append("部分模型不可用：" + "；".join(model_res["errors"].keys()))
+
+    final_levels = dict(model_res["model_levels"])
+    review_info: dict[str, Any] = {
+        "attempted": False, "ran": False, "triggered": False, "stage": "skipped", "error": "",
+        "reason": "not_needed", "reason_label": "音频过短，未做歌曲复核",
+    }
+    review_weights: dict[str, float] | None = None
+    if duration_s >= LITE_REVIEW_MIN_SECONDS:
+        review_info = _plan_vocal_review(audio, model_res)
+        if review_info.get("triggered"):
+            assets = lite_review.review_assets()
+            review_info["assets"] = {
+                "demucs": bool(assets.get("demucs", {}).get("available")),
+                "sofia": bool(assets.get("sofia")),
+                "audioset": bool(assets.get("audioset")),
+            }
+            if source_path is None or not Path(source_path).exists():
+                review_info.update({"attempted": True, "ran": False, "stage": "no_source",
+                                    "error": "缺少原始上传文件，未执行人声分离复核"})
+            elif not assets.get("demucs", {}).get("available"):
+                missing = "、".join(assets.get("demucs", {}).get("missing") or ["Demucs"])
+                review_info.update({"attempted": True, "ran": False, "stage": "unavailable",
+                                    "error": f"缺少 {missing}"})
+                flags.append("检测到歌曲/双模型分歧较大，但本机缺少歌曲复核组件（Demucs），当前按原始混音给出结果。")
+            else:
+                review_info["attempted"] = True
+                workdir = LITE_JOBS_DIR / f"{job_id}_review_tmp"
+
+                def _emit_review(ev: dict[str, Any]) -> None:
+                    if progress:
+                        try:
+                            progress(int(ev.get("pct", 40) or 40), "review", str(ev.get("label") or "歌曲复核中…"))
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                try:
+                    if progress:
+                        progress(26, "review", "检测到歌曲 / 双模型分歧较大，正在启用人声分离复核…")
+                    rv_res = lite_review.review_upload(
+                        manager, Path(source_path), audio, starts, model_res, workdir,
+                        device=_active_device(), enable_sofia=bool(assets.get("sofia")),
+                        score_models_fn=_score_window_models, progress=_emit_review,
+                        max_duration=LITE_MAX_ANALYSIS_SECONDS, pct0=30, pct1=68,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("lite vocal review failed")
+                    rv_res = {"ran": False, "stage": "exception", "error": f"{type(exc).__name__}: {exc}"}
+                finally:
+                    try:
+                        shutil.rmtree(workdir, ignore_errors=True)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if rv_res.get("ran"):
+                    rv = rv_res["review"]
+                    review_info.update(rv)
+                    final_levels = dict(rv_res.get("levels") or final_levels)
+                    review_weights = dict(rv_res.get("weights") or {})
+                    prob_pct = float(rv_res["fused_pct"])
+                    win_rows = lite_review.build_rows(
+                        rv_res["outputs"], starts, lite_review.FUSION_WEIGHTS["song"], win_fast,
+                        sr=SR, win_samples=WIN_SAMPLES,
+                    )
+                    if rv.get("mode") == "single-view-consensus":
+                        flags.append("歌曲复核采用分离人声轨结果（单视角一致，需人工复核）。")
+                    elif rv.get("mode") == "conflict-consensus":
+                        flags.append("歌曲复核两视角冲突，已按完整版保守折中规则给出结果，建议人工复核。")
+                else:
+                    review_info.update({
+                        "attempted": True, "ran": False,
+                        "stage": str(rv_res.get("stage") or "failed"),
+                        "error": str(rv_res.get("error") or "歌曲复核未完成"),
+                    })
+                    flags.append(f"歌曲复核未完成（{review_info['error']}），当前按原始混音给出结果。")
+
     verdict = _verdict_for(prob_pct)
     active_fast = [r for r in win_fast if r.get("active")]
     comp_means: dict[str, float] = {}
@@ -695,17 +850,21 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
         vals = [float(r.get("components", {}).get(k, 0.0)) for r in active_fast]
         comp_means[k] = round(float(np.mean(vals)), 1) if vals else 0.0
     fast_mean = round(float(np.mean([float(r["index"]) for r in active_fast])), 1) if active_fast else 0.0
-    suspicious = sorted([w for w in win_rows if w["p_ai_pct"] >= 60.0], key=lambda w: w["p_ai_pct"], reverse=True)[:5]
-    model_levels = model_res["model_levels"]
-    flags: list[str] = []
-    if truncated:
-        flags.append(f"音频超过 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟，仅分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟。")
-    if not active_fast:
-        flags.append("未检测到足够有效声音（可能音量过小或静音），结果仅供参考。")
-    if len(starts) < 3:
-        flags.append("音频较短（少于约 8 秒），证据有限，建议上传更完整的原文件。")
-    if model_res["errors"]:
-        flags.append("部分模型不可用：" + "；".join(model_res["errors"].keys()))
+    suspicious = sorted([w for w in win_rows if float(w.get("p_ai_pct", 0.0)) >= 60.0], key=lambda w: float(w["p_ai_pct"]), reverse=True)[:5]
+
+    models_out: dict[str, Any] = {
+        "aasist4": {"label": "AASIST4", "p_ai_pct": round(float(final_levels.get("aasist4", 0.0)), 2), "available": pa_list is not None or "aasist4" in final_levels},
+        "spectra": {"label": "Spectra-AASIST3", "p_ai_pct": round(float(final_levels.get("spectra", 0.0)), 2), "available": ps_list is not None or "spectra" in final_levels},
+    }
+    if "sofia" in final_levels:
+        models_out["sofia"] = {"label": "SOFIA-RawNet2（歌声专项）", "p_ai_pct": round(float(final_levels.get("sofia", 0.0)), 2), "available": True}
+    review_used = bool(review_info.get("ran"))
+    fused_weights = review_weights if (review_used and review_weights) else {"aasist4": 0.72, "spectra": 0.28}
+    disclaimer = (
+        "本报告由本地双旗舰语音伪造检测模型与轻量声学初筛生成，仅作统计性取证参考，不构成司法鉴定或公开指控依据；"
+        "快速声学初筛是弱线索，不等同于模型 AI 概率。"
+        + ("本文件已追加 Demucs 人声分离、SOFIA 歌声专项与双视角复核（仅上传文件按需启用，实时码表不启用人声分离）。" if review_used else "歌曲复核仅在内容识别为歌曲或双模型分歧较大时启用，未启用时按原始混音给出结果。")
+    )
     return {
         "job_id": job_id,
         "filename": filename,
@@ -715,10 +874,7 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
         "truncated": truncated,
         "ai_probability_pct": prob_pct,
         "verdict": verdict,
-        "models": {
-            "aasist4": {"label": "AASIST4", "p_ai_pct": round(model_levels.get("aasist4", 0.0), 2), "available": pa_list is not None},
-            "spectra": {"label": "Spectra-AASIST3", "p_ai_pct": round(model_levels.get("spectra", 0.0), 2), "available": ps_list is not None},
-        },
+        "models": models_out,
         "window_count": len(win_rows),
         "windows": win_rows,
         "timeline": fast_curve,
@@ -730,6 +886,7 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
         },
         "suspicious_windows": suspicious,
         "flags": flags,
+        "review": review_info,
         "elapsed_s": round(elapsed_s, 2),
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "engine": {
@@ -739,12 +896,15 @@ def _analysis_result(job_id: str, filename: str, audio: np.ndarray, truncated: b
             "device_label": _active_device_label(),
             "device_pref": _device_pref,
             "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
-            "fused_weights": {"aasist4": 0.72, "spectra": 0.28},
+            "fused_weights": fused_weights,
+            "review_used": review_used,
+            "review_mode": review_info.get("mode") or "",
+            "review_trigger": review_info.get("reason") or "",
             "window_seconds": round(WIN_SAMPLES / SR, 4),
             "hop_seconds": 1.0,
             "max_windows": LITE_MAX_WINDOWS,
         },
-        "disclaimer": "本报告由本地双旗舰语音伪造检测模型与轻量声学初筛生成，仅作统计性取证参考，不构成司法鉴定或公开指控依据；快速声学初筛是弱线索，不等同于模型 AI 概率。",
+        "disclaimer": disclaimer,
     }
 
 
@@ -788,8 +948,11 @@ def _run_job(job_id: str, src_path: Path, filename: str) -> None:
             raise RuntimeError("有效音频不足 0.2 秒，请上传更完整的音频/视频文件")
         device_note = "显卡" if _active_device() == "cuda" else "CPU"
         _update_job(job_id, stage="models", progress=18, message=f"正在用双旗舰模型推理（{device_note}；首次加载约需数秒到数十秒）…")
-        # 提前把进度推到模型阶段；实际推理在同步函数中完成，结束后更新 90%
-        result = _analysis_result(job_id, filename, audio, truncated, 0.0)
+
+        def _job_progress(pct: int, stage: str = "review", message: str = "") -> None:
+            _update_job(job_id, stage=stage, progress=max(0, min(99, int(pct))), message=message)
+
+        result = _analysis_result(job_id, filename, audio, truncated, 0.0, source_path=src_path, progress=_job_progress)
         result["elapsed_s"] = round(time.time() - t0, 2)
         _update_job(job_id, status="done", stage="done", progress=100, message="报告已生成", result=result)
         try:
@@ -881,24 +1044,92 @@ def _render_lite_report_html(r: dict[str, Any]) -> str:
     for k, label in FAST_COMPONENT_LABELS.items():
         val = float(comps.get(k, 0.0))
         comp_html += f'<div class="comp"><div class="comp-head"><span>{_esc(label)}</span><b>{val:.0f}</b></div>{_bar(val, "#a78bfa")}<small>权重约 {comp_weights.get(k, 0)}% · 仅弱声学初筛</small></div>'
+
+    def _pct_txt(x: Any) -> str:
+        return "—" if x is None else f"{float(x):.1f}%"
+
+    models = r.get("models", {}) or {}
+    review = r.get("review") or {}
+    review_used = bool(review.get("ran"))
+    has_sofia = ("sofia" in models) or any(w.get("sofia_pct") is not None for w in win_rows)
+    sofia_th = "<th>SOFIA</th>" if has_sofia else ""
     win_html = ""
     for w in win_rows:
-        pa = "—" if w.get("aasist4_pct") is None else f'{w["aasist4_pct"]:.1f}%'
-        ps = "—" if w.get("spectra_pct") is None else f'{w["spectra_pct"]:.1f}%'
+        pa = _pct_txt(w.get("aasist4_pct"))
+        ps = _pct_txt(w.get("spectra_pct"))
+        sof = f'<td>{_pct_txt(w.get("sofia_pct"))}</td>' if has_sofia else ""
         cls = "hot" if float(w.get("p_ai_pct", 0)) >= 60 else ""
         win_html += (
-            f'<tr class="{cls}"><td>{w["start"]:.2f}–{w["end"]:.2f} s</td><td><b>{float(w["p_ai_pct"]):.1f}%</b></td>'
-            f'<td>{pa}</td><td>{ps}</td><td>{float(w.get("fast_index", 0)):.0f}</td></tr>'
+            f'<tr class="{cls}"><td>{float(w["start"]):.2f}–{float(w["end"]):.2f} s</td><td><b>{float(w["p_ai_pct"]):.1f}%</b></td>'
+            f'<td>{pa}</td><td>{ps}</td>{sof}<td>{float(w.get("fast_index", 0)):.0f}</td></tr>'
         )
     flags_html = "".join(f"<li>{_esc(x)}</li>" for x in (r.get("flags") or [])) or "<li>无</li>"
-    models = r.get("models", {})
+
     model_html = ""
-    for key, label in (("aasist4", "AASIST4"), ("spectra", "Spectra-AASIST3")):
-        m = models.get(key, {})
+    for key, label in (("aasist4", "AASIST4"), ("spectra", "Spectra-AASIST3"), ("sofia", "SOFIA-RawNet2（歌声专项）")):
+        m = models.get(key)
+        if not m:
+            continue
         if m.get("available"):
             model_html += f'<div class="model-row"><span>{_esc(label)}</span><b>{float(m.get("p_ai_pct", 0)):.1f}%</b>{_bar(m.get("p_ai_pct", 0), "#34d399")}</div>'
         else:
             model_html += f'<div class="model-row"><span>{_esc(label)}</span><b>不可用</b></div>'
+
+    # 歌曲复核区块：触发原因 + 两个视角（原始混音 / 分离人声轨）对照
+    review_html = ""
+    if review:
+        rv_views = review.get("views") or {}
+        rows_view = ""
+        for key, fallback in (("mix", "原始混音"), ("vocals", "分离人声轨")):
+            vd = rv_views.get(key) or {}
+            if not vd:
+                continue
+            vm = vd.get("models") or {}
+            adopted = ""
+            if review_used and review.get("mode") == "single-view-consensus" and key == "vocals":
+                adopted = " <span class=\"badge\">本次采用</span>"
+            elif review_used and review.get("mode") == "envelope" and key == "vocals":
+                adopted = " <span class=\"badge\">参与包络合并</span>"
+            rows_view += (
+                f'<tr><td>{_esc(vd.get("label") or fallback)}{adopted}</td>'
+                f'<td><b>{_pct_txt(vd.get("fused_p_ai_pct"))}</b></td>'
+                f'<td>{_pct_txt((vm.get("aasist4") or {}).get("p_fake_pct"))}</td>'
+                f'<td>{_pct_txt((vm.get("spectra") or {}).get("p_fake_pct"))}</td>'
+                f'<td>{_pct_txt((vm.get("sofia") or {}).get("p_fake_pct"))}</td></tr>'
+            )
+        if review_used:
+            status = f"已启用 · 本次采用：{_esc(review.get('chosen_label') or '')}（{_esc(review.get('mode_label') or '')}）"
+        elif review.get("attempted"):
+            status = f"未完成：{_esc(review.get('error') or '未知原因')}（当前按原始混音给出结果）"
+        elif review.get("triggered"):
+            status = "已触发，等待执行"
+        else:
+            status = "未启用（按原始混音给出结果）"
+        accomp = review.get("accompaniment") or {}
+        accomp_txt = ""
+        if review_used and accomp.get("available"):
+            accomp_txt = f"<p style=\"margin:8px 0 0\">伴奏能量估计：<b>{_esc(accomp.get('label') or '')}</b>{('（约 ' + f'{float(accomp.get("accompaniment_ratio_pct")):.1f}%') if accomp.get('accompaniment_ratio_pct') is not None else ''}）。{_esc(accomp.get('note') or '')}</p>"
+        review_html = (
+            "<h2>歌曲复核（按需启用：Demucs 人声分离 + SOFIA + 双视角）</h2>"
+            f"<div class=\"note\"><b>触发：</b>{_esc(review.get('reason_label') or '未触发')}<br><b>状态：</b>{status}"
+            + (f"<br><b>双视角结论：</b>{_esc(review.get('note') or '')}" if review_used and review.get('note') else "")
+            + accomp_txt
+            + "</div>"
+            + (f"<table style=\"margin-top:10px\"><thead><tr><th>视角</th><th>视角融合</th><th>AASIST4</th><th>Spectra</th><th>SOFIA</th></tr></thead><tbody>{rows_view}</tbody></table>" if rows_view else "")
+        )
+
+    weights = (r.get("engine") or {}).get("fused_weights") or {"aasist4": 0.72, "spectra": 0.28}
+    w_labels = {"aasist4": "AASIST4", "spectra": "Spectra-AASIST3", "sofia": "SOFIA"}
+    weights_txt = " + ".join(f"{w_labels.get(k, k)}（权重 {float(w) * 100:.0f}%）" for k, w in weights.items() if float(w) > 0)
+    if review_used:
+        method_line = (
+            f"歌曲复核权重：{weights_txt}；未分离混音与分离人声轨分别打分后，按完整版双视角规则仲裁"
+            f"（门槛 {float(review.get('gate_threshold_pct') or 55):.0f}%、单视角一致 / 主模型+歌声专项 / 冲突保守折中）。"
+        )
+        hero_small = _esc((review.get("chosen_label") or "歌曲复核") + " · 融合 AI 倾向概率")
+    else:
+        method_line = "双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）。"
+        hero_small = "双旗舰融合 AI 倾向概率（原始混音）"
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace 极速轻量版 · 音频检测报告</title>
@@ -909,7 +1140,7 @@ h1{{font-size:22px;margin:0 0 4px}}h2{{font-size:16px;margin:24px 0 10px;border-
 .meta{{color:#64748b;font-size:12px;margin-bottom:18px}}.hero{{display:flex;gap:20px;align-items:center;padding:18px 20px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px}}
 .hero .big{{font-size:42px;font-weight:800;color:#0f766e;line-height:1}}.hero small{{color:#475569}}
 .badge{{display:inline-block;padding:4px 10px;border-radius:99px;background:#ccfbf1;color:#0f766e;font-weight:700;font-size:13px}}
-.model-row{{display:grid;grid-template-columns:130px 74px 1fr;gap:10px;align-items:center;margin:8px 0}}
+.model-row{{display:grid;grid-template-columns:190px 74px 1fr;gap:10px;align-items:center;margin:8px 0}}
 .bar{{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden}}.bar i{{display:block;height:100%;border-radius:99px}}
 .comp{{margin:10px 0}}.comp-head{{display:flex;justify-content:space-between;font-size:13px}}.comp small{{color:#94a3b8;font-size:11px}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{border-bottom:1px solid #e2e8f0;padding:7px 8px;text-align:left}}th{{background:#f8fafc;color:#475569}}
@@ -918,13 +1149,14 @@ tr.hot td{{background:#fff1f2}}ul{{margin:8px 0;padding-left:22px;color:#334155}
 </style></head><body><div class="wrap">
 <h1>声鉴 VoiceTrace 极速轻量版 · 音频检测报告</h1>
 <div class="meta">文件：{_esc(r.get("filename"))} ｜ 时长：{float(r.get("duration_s", 0)):.2f} s ｜ 采样率：16 kHz 单声道 ｜ 生成时间：{_esc(r.get("created_at"))} ｜ v{_esc((r.get("engine") or {}).get("version", APP_VERSION))} · {_esc((r.get("engine") or {}).get("gpu", ""))}</div>
-<div class="hero"><div><div class="big">{float(r.get("ai_probability_pct", 0)):.1f}%</div><small>双旗舰融合 AI 倾向概率</small></div><div><div class="badge">{_esc(v.get("label"))}</div><p style="margin:8px 0 0">{_esc(v.get("summary"))}</p></div></div>
-<h2>双旗舰模型分量</h2>{model_html}
+<div class="hero"><div><div class="big">{float(r.get("ai_probability_pct", 0)):.1f}%</div><small>{hero_small}</small></div><div><div class="badge">{_esc(v.get("label"))}</div><p style="margin:8px 0 0">{_esc(v.get("summary"))}</p></div></div>
+<h2>模型分量</h2>{model_html}
+{review_html}
 <h2>快速声学初筛（弱线索，仅作辅助）</h2><div class="note">平均可疑度 <b>{float((r.get("fast_summary") or {}).get("mean_index", 0)):.1f}</b> / 100 · 有效窗口 {(r.get("fast_summary") or {}).get("active_windows", 0)} 个。快速初筛只是 0.75 s 短窗声学统计，不等同于模型 AI 概率。</div>{comp_html}
 <h2>逐窗结果（{len(win_rows)} 个 4.04 s 窗口）</h2>
-<table><thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th><th>快速初筛</th></tr></thead><tbody>{win_html}</tbody></table>
+<table><thead><tr><th>时间范围</th><th>融合 AI 倾向</th><th>AASIST4</th><th>Spectra</th>{sofia_th}<th>快速初筛</th></tr></thead><tbody>{win_html}</tbody></table>
 <h2>提示</h2><ul>{flags_html}</ul>
-<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>双旗舰模型：AASIST4（权重 0.72）+ Spectra-AASIST3（权重 0.28）；逐窗校准概率取对数几率加权，整段为各窗融合对数几率的均值再过 sigmoid（与完整版语音融合口径一致）。音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；上传的视频只提取声音检测，不分析画面；轻量版不含人声分离、修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
+<h2>方法与局限</h2><div class="note">{_esc(r.get("disclaimer"))}<br>{method_line}音频最长分析前 {LITE_MAX_ANALYSIS_SECONDS // 60} 分钟、最多 {LITE_MAX_WINDOWS} 个窗口（长音频均匀抽样）；上传的视频只提取声音检测，不分析画面；实时码表不做人声分离；轻量版不含修音 / 画面 / 同曲鉴定模块，不能替代完整版取证。</div>
 </div></body></html>"""
 
 
@@ -943,6 +1175,20 @@ def api_lite_report_html(job_id: str):
     if not job or job.get("status") != "done" or not job.get("result"):
         return JSONResponse({"detail": "报告尚未生成"}, status_code=404)
     return HTMLResponse(_render_lite_report_html(job["result"]))
+
+
+# --------------------------------------------------------------------------- #
+# 按应用监听声音（Windows 进程回环：不需要安装虚拟声卡）
+# --------------------------------------------------------------------------- #
+@app.get("/api/audio/apps")
+def api_audio_apps():
+    return JSONResponse(_list_audio_apps())
+
+
+@app.websocket("/ws/app-audio")
+async def ws_app_audio(ws: WebSocket, pid: int = 0):
+    await ws.accept()
+    await _serve_app_audio_ws(ws, int(pid or 0))
 
 
 # --------------------------------------------------------------------------- #

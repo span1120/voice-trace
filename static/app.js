@@ -98,8 +98,8 @@ const remoteNodeLabel = () => {
 const micPrivacyHint = () => isRemoteCompute()
   ? '当前为远程算力模式：实时麦克风仍需本机算力，请上传文件检测，或在「算力设置」中切回本机算力。'
   : isPublicMode()
-  ? '点击「开始实时检测」后请允许浏览器使用所选的麦克风或虚拟通道。音频会发送到本站 GPU 服务器实时分析，任务目录中的临时录音按站点保留策略自动删除。'
-  : '点击「开始实时检测」后请允许浏览器使用所选的麦克风或虚拟通道。音频只在本机处理；本次录音会保存在本机任务目录，可在结果页保存 WAV 或剪辑另存为。';
+  ? '点击「开始实时检测」后：麦克风 / 虚拟通道会请求浏览器采集权限；选择「应用声音」则无需权限、无需虚拟声卡。音频会发送到本站 GPU 服务器实时分析，任务目录中的临时录音按站点保留策略自动删除。'
+  : '点击「开始实时检测」后：麦克风 / 虚拟通道会请求浏览器采集权限；选择「应用声音」则无需权限、无需虚拟声卡，直接监听该应用发到扬声器的声音。音频只在本机处理；本次录音会保存在本机任务目录，可在结果页保存 WAV 或剪辑另存为。';
 const MODEL_SHORT = { aasist4: 'AASIST4', spectra: 'Spectra-AASIST3', ast_spoof: 'AST-ASVspoof5（淘汰）', sofia: 'SOFIA-RawNet2', ast_music: 'AST-Music-60s' };
 const MODEL_DEFAULT_CARDS = {
   aasist4: { name: 'AASIST4', role_label: '主判别器 · 语音伪造检测', release: '2026-12', params: '581 M', backbone: 'W2V-BERT 2.0 + AASIST 图注意力', benchmark: '15 个公开测试集汇总 EER 4.05%', license: 'CC BY-NC 4.0' },
@@ -1000,7 +1000,7 @@ function renderHome() {
     }).join('')}
   </section>
 
-  <div class="footer-note">${icon('alert', 18)}<div><b>科学边界：</b>声鉴给出的是统计性取证判断，不是 100% 的法庭鉴定结论。AASIST4 / Spectra 在说话人语音上很强，但现有语音伪造模型对<b>歌曲、强伴奏、重混响、未知新生成器</b>仍可能漏判或误判；我们用人声分离、歌声专项模型、多模型分歧检测和置信度把这些不确定性显式标出来，而不是藏起来。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合（不是唇语识别，不做换脸或身份认定），并只在高置信时对综合分做上限 ±0.40 logit 的保守调整。</div></div>`;
+  <div class="footer-note">${icon('alert', 18)}<div><b>科学边界：</b>声鉴给出的是统计性取证判断，不是 100% 的法庭鉴定结论。AASIST4 / Spectra 在说话人语音上很强，但现有语音伪造模型对<b>歌曲、强伴奏、重混响、未知新生成器</b>仍可能漏判或误判；我们用人声分离、歌声专项模型、多模型分歧检测和置信度把这些不确定性显式标出来，而不是藏起来。视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；若均匀抽帧预检未发现可见人脸，则自动跳过画面检测与声画一致性，仅检测声音且不因此加减分；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合（不是唇语识别，不做换脸或身份认定），并只在高置信时对综合分做上限 ±0.40 logit 的保守调整。</div></div>`;
   bindHome();
 }
 function bindHome() {
@@ -2711,6 +2711,13 @@ function renderResult(r) {
       <div class="panel ev-col real"><div class="ev-col-head"><div class="badge">${icon('shield', 16)}</div><h3>支持「真实画面」的反证</h3><span>${vReasonsAgainst.length} 条</span></div>${reasonList(vReasonsAgainst, '本次没有观察到明确的反向证据。')}</div>
     </div>
     <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 画面检测的局限与复核建议</h3><ul>${(vEx.caveats || []).map((x) => `<li>${esc(x)}</li>`).join('') || '<li>无额外限制。</li>'}</ul></div>` : '';
+  const visualSkipBlock = (!vis.available && vis.verdict === 'no_face') ? `
+    <div class="section-head"><div><div class="eyebrow">VISUAL FORENSICS · SKIPPED</div><h2>视频画面 AI 检测：已跳过</h2><p>${esc(vis.summary || vis.reason || '抽帧预检未检测到可见人脸，已跳过画面检测。')}</p></div><div class="sh-side"><span class="chip neutral">${esc(vis.label || '不适用：未检测到可见人脸')}</span></div></div>
+    <div class="limits-panel" style="margin-top:14px"><h3>${icon('alert', 16)} 为什么跳过视频部分</h3><ul>
+      <li>视频均匀抽样帧未检出可见人脸，说明本片段可能是歌词/界面录屏、风景、纯音乐封面或人物不可见；这类素材不需要做画面 AI 检测，也不做声画口型一致性分析。</li>
+      <li>本次仅检测声音；画面无脸不会给综合评分加减分，也不会输出“画面 AI 概率”。若原视频确实有人脸（例如侧脸、遮挡、小脸），请换用未裁剪、清晰可见脸的片段重试。</li>
+    </ul></div>` : '';
+  const visualSection = visualBlock || visualSkipBlock;
 
   // ===== 声画跨模态一致性（有可见人脸的视频） =====
   const av = r.av_sync || {};
@@ -3113,7 +3120,7 @@ function renderResult(r) {
   if (content.content_type === 'song') chips.push(`<span class="chip neutral">${icon('music', 12)} 歌曲 / 演唱</span>`);
   if (content.used_vocals) chips.push(`<span class="chip cyan">已分离人声轨</span>`);
   if (noVoice) chips.push(`<span class="chip neutral">纯音乐 / 非人声</span>`);
-  if (isVideo) chips.push(`<span class="chip blue">视频 · 音轨 + 逐帧画面</span>`);
+  if (isVideo) chips.push(vis.verdict === 'no_face' ? `<span class="chip neutral">视频 · 无可见人脸，仅检测声音</span>` : `<span class="chip blue">视频 · 音轨 + 逐帧画面</span>`);
   if (pitch.available) chips.push(`<span class="chip ${pTone}">修音 ${pScore == null ? '—' : pScore.toFixed(0)} / 100 · ${esc(pitch.label || '')}</span>`);
   if (ph.available && ph.applicable) chips.push(`<span class="chip ${phTone}">生理约束 ${Number(ph.score || 0).toFixed(0)} / 100 · ${esc(ph.label || '')}</span>`);
   if (ar.available && ar.applicable) chips.push(`<span class="chip ${arTone}">咬字动力学 ${Number(ar.score || 0).toFixed(0)} / 100 · ${esc(ar.label || '')}</span>`);
@@ -3260,7 +3267,7 @@ function renderResult(r) {
   if (decisionBlock) navItems.push(['sec-decision', '决策明细']);
   if (timelineBlock) navItems.push(['sec-timeline', '模型曲线']);
   if (hasAudioBlocks) navItems.push(['sec-audio', '声学专项']);
-  if (visualBlock || avBlock) navItems.push(['sec-av', '画面与声画']);
+  if (visualSection || avBlock) navItems.push(['sec-av', '画面与声画']);
   if (models.length || dualViewPanel || musicGenPanel) navItems.push(['sec-models', '多模型']);
   if (dimsHtml) navItems.push(['sec-dims', '多维取证']);
   navItems.push(['sec-spectrum', '频谱与元数据']);
@@ -3347,7 +3354,7 @@ function renderResult(r) {
   </div>
 
   <div id="sec-av">
-  ${visualBlock}
+  ${visualSection}
 
   ${avBlock}
   </div>
@@ -3375,7 +3382,7 @@ function renderResult(r) {
   ${(!noVoice && rowsHtml) ? `<div id="sec-windows"><div class="section-head"><div><div class="eyebrow">WINDOW-BY-WINDOW</div><h2>逐窗口证据表</h2><p>共 ${timeline.length} 个窗口（4.04 s 窗、${hopTxt} 步长）；点击任意一行可把回放指针跳到该窗口。高亮行表示融合 AI 概率 ≥78%。<br><span class="tl-note">融合 logit = logit(融合 P(AI))，&gt;0 倾向 AI；模型列下方灰字为原始输出：AASIST4 / Spectra 是 bona fide logit（越低越像伪造），SOFIA 是合成 log-odds（越高越像 AI）。</span></p></div></div>
   <section class="panel panel-pad reveal"><div class="seg-table-wrap"><table class="seg-table"><thead><tr><th>#</th><th>时间窗</th><th>融合 AI 概率</th><th>融合 logit</th>${models.map((m) => `<th>${esc(m.name)}</th>`).join('')}<th>判定标记</th></tr></thead><tbody id="segTableBody">${rowsHtml}</tbody></table></div></section></div>` : ''}
 
-  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。<b>清唱 / 无伴奏只说明少了伴奏掩蔽，不等于真唱：部分 AI 可直接生成干声、去除伴奏或重新渲染人声，请勿把“清唱 / 无伴奏”当真人证据。战术性破绽也不等于真唱：部分 AI 会故意漏出破音、走音、沙哑、喘息或小瑕疵伪装真人，个别局部不完美只作观察，不能作为真人或真唱的证据。</b>视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
+  <div class="footer-note">${icon('shield', 18)}<div><b>报告说明：</b>这是由 声鉴 VoiceTrace ${esc(r.engine?.version || '1.0.0')} 生成的统计性取证报告，不构成法律、人事或行政处分的唯一依据。若需更高把握，请保存未剪辑原始文件（而非微信/平台转码版），在安静环境下提供更长、更清晰的片段复测，并由人工复核重点时间窗。<b>清唱 / 无伴奏只说明少了伴奏掩蔽，不等于真唱：部分 AI 可直接生成干声、去除伴奏或重新渲染人声，请勿把“清唱 / 无伴奏”当真人证据。战术性破绽也不等于真唱：部分 AI 会故意漏出破音、走音、沙哑、喘息或小瑕疵伪装真人，个别局部不完美只作观察，不能作为真人或真唱的证据。</b>视频文件会同时做音轨伪造检测、逐帧画面 AI 检测与声画跨模态一致性分析：画面检测判断「画面是否 AI 生成」；若均匀抽帧预检未发现可见人脸，则自动跳过画面检测与声画一致性，仅检测声音且不因此加减分；声画一致性只在能稳定检出人脸时分析 2D 口型/表情关键点与声音的时序耦合，不是唇语识别，不做换脸或身份认定，也不单凭声画不一致就断言 AI 假唱。</div></div>`;
 
   // 动效：环形分数、sparkline、时间轴
   requestAnimationFrame(() => {
@@ -6118,6 +6125,7 @@ function closeMicSession(keepStatus = false) {
   m.sending = false; m.active = false;
   if (m.gaugeRaf) { cancelAnimationFrame(m.gaugeRaf); m.gaugeRaf = 0; }
   if (m.timer) { clearInterval(m.timer); m.timer = null; }
+  closeMicAppSocket(m);
   if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
   if (m.src) { try { m.src.disconnect(); } catch (e) {} }
   if (m.ctx) { try { m.ctx.close(); } catch (e) {} }
@@ -6131,7 +6139,7 @@ function resetMicUI() {
   state.mic = {
     ws: null, stream: null, ctx: null, proc: null, src: null, active: false, sending: false, finalizing: false,
     startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, chunks: [], total: 0, sampleRate: 48000,
-    deviceLabel: '', rawMode: true, localRecording: null,
+    deviceLabel: '', rawMode: true, localRecording: null, appWs: null, appPid: 0,
     fastTrace: [], fastCount: 0, fastPct: 0, rawPct: 0, fastActive: false, silentStreak: 0, gotFirstFast: false, gotFirstModel: false,
     modelPct: null, modelLatency: null, modelAt: 0, primaryMode: 'fast', currentMode: '',
     targetPct: 0, needlePct: 0, needleVel: 0, peakPct: 0, hasData: false, lastShownPct: -1, lastShownVerdict: '',
@@ -6341,37 +6349,123 @@ async function startMic() {
   const m = state.mic; if (!m || m.active) return;
   maybeRequestNotifyPermission();
   $('#micStartBtn').disabled = true;
-  micSetStatus('正在加载模型并请求音频输入设备权限（可选实体麦克风 / 虚拟声卡 / 跳线）…');
-  try { await fetch('/api/warmup', { method: 'POST' }); } catch (e) {}
   const sel = $('#micDevice');
   const deviceId = sel ? sel.value : 'default';
   const raw = $('#micRawMode') ? $('#micRawMode').checked : true;
-  let stream;
-  try {
-    stream = await requestAudioInputStream(deviceId, raw);
-  } catch (e) {
+  const isApp = isAppSourceValue(deviceId);
+  const appPid = isApp ? appPidFromValue(deviceId) : 0;
+  const appLabel = isApp ? appSourceLabel(deviceId) : '';
+  micSetStatus(isApp
+    ? `正在加载模型并准备监听应用「${appLabel}」的声音（无需虚拟声卡、不占用麦克风）…`
+    : '正在加载模型并请求音频输入设备权限（可选实体麦克风 / 虚拟声卡 / 跳线）…');
+  try { await fetch('/api/warmup', { method: 'POST' }); } catch (e) {}
+  if (isApp) {
+    if (!appPid) {
+      if (state.mic === m) { $('#micStartBtn').disabled = false; micSetStatus('所选应用无效，请点「刷新设备」后重新选择应用。', true); }
+      return;
+    }
     if (state.mic !== m) return;
-    $('#micStartBtn').disabled = false;
-    micSetStatus(audioInputErrorMessage(e, '实时检测'), true);
-    return;
+    m.appPid = appPid; m.deviceLabel = appLabel || '应用声音'; m.rawMode = raw;
+  } else {
+    let stream;
+    try {
+      stream = await requestAudioInputStream(deviceId, raw);
+    } catch (e) {
+      if (state.mic !== m) return;
+      $('#micStartBtn').disabled = false;
+      micSetStatus(audioInputErrorMessage(e, '实时检测'), true);
+      return;
+    }
+    if (state.mic !== m || $('#micModal').classList.contains('hidden')) {
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+      return;
+    }
+    m.stream = stream; m.rawMode = raw;
+    const track = stream.getAudioTracks()[0];
+    m.deviceLabel = (track && track.label) || (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/\s*·.*$/, '') : '音频输入设备');
+    refreshMicDevices(false).catch(() => {});
   }
-  if (state.mic !== m || $('#micModal').classList.contains('hidden')) {
-    try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
-    return;
-  }
-  m.stream = stream; m.rawMode = raw;
-  const track = stream.getAudioTracks()[0];
-  m.deviceLabel = (track && track.label) || (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/\s*·.*$/, '') : '音频输入设备');
-  refreshMicDevices(false).catch(() => {});
-  micSetStatus(isPublicMode() ? '正在连接实时推理通道…' : '正在连接本机实时推理通道…');
+  micSetStatus(isApp ? `正在连接实时推理通道并接入应用「${m.deviceLabel}」…` : (isPublicMode() ? '正在连接实时推理通道…' : '正在连接本机实时推理通道…'));
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   let ws;
   try { ws = new WebSocket(`${proto}://${location.host}/ws/mic`); } catch (e) { micSetStatus('无法连接实时推理服务', true); closeMicSession(); return; }
   m.ws = ws;
-  ws.onopen = () => { try { beginCapture(); } catch (e) { micSetStatus(`音频采集启动失败：${e.message || e}`, true); closeMicSession(); } };
+  ws.onopen = () => {
+    try {
+      if (m.appPid) beginAppCapture(m.appPid, m.deviceLabel);
+      else beginCapture();
+    } catch (e) { micSetStatus(`音频采集启动失败：${e.message || e}`, true); closeMicSession(); }
+  };
   ws.onmessage = (ev) => handleMicMessage(ev);
   ws.onerror = () => { if (state.mic && !state.mic.finalizing) { micSetStatus('实时通道连接失败，请关闭后重试', true); micSetButtons('error'); } };
   ws.onclose = () => { const mm = state.mic; if (mm && mm.active) { mm.sending = false; } };
+}
+function closeMicAppSocket(m) {
+  const aws = m && m.appWs;
+  if (!aws) return;
+  m.appWs = null;
+  aws.onmessage = null; aws.onerror = null; aws.onclose = null;
+  try { aws.close(); } catch (e) { /* ignore */ }
+}
+// 应用声音来源：不占用麦克风、不打开浏览器音频设备；把后端进程回环抓到的 16 kHz PCM 直接送入 /ws/mic
+function beginAppCapture(pid, label) {
+  const m = state.mic; if (!m) return;
+  m.active = true; m.sending = true; m.startedAt = Date.now(); m.sampleRate = 16000; m.inRate = 16000;
+  micSetButtons('active');
+  startMicGaugeLoop();
+  micSetStatus(`正在连接应用「${label}」的声音…`);
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  let aws;
+  try {
+    aws = new WebSocket(`${proto}://${location.host}/ws/app-audio?pid=${encodeURIComponent(pid)}`);
+  } catch (e) {
+    m.sending = false;
+    micSetStatus('无法连接应用声音通道：' + (e && e.message ? e.message : String(e)), true);
+    return;
+  }
+  aws.binaryType = 'arraybuffer';
+  m.appWs = aws;
+  aws.onmessage = (ev) => {
+    const mm = state.mic;
+    if (!mm || mm.appWs !== aws) return;
+    if (typeof ev.data === 'string') {
+      let msg = null;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (!msg) return;
+      if (msg.type === 'app_audio_ready') {
+        if (mm.active) micSetStatus(`已通过应用「${label}」开始采集（无需虚拟声卡、不占用麦克风）· 声音接入即计算：约 0.5 秒起每 0.25 秒刷新一次快速可疑度；4 秒后双旗舰模型复核接管主表盘。应用暂停播放时会自动按静音处理。`);
+      } else if (msg.type === 'app_audio_error') {
+        mm.sending = false;
+        micSetStatus(msg.message || '无法监听该应用的声音，请刷新设备后重试。', true);
+        closeMicAppSocket(mm);
+      }
+      return;
+    }
+    if (!mm.active || !mm.sending) return;
+    let chunk;
+    try { chunk = new Float32Array(ev.data); } catch (e) { return; }
+    if (!chunk.length) return;
+    mm.chunks.push(chunk); mm.total += chunk.length;
+    let sum = 0; const step = Math.max(1, Math.floor(chunk.length / 512));
+    for (let i = 0; i < chunk.length; i += step) { const v = chunk[i]; sum += v * v; }
+    const rms = Math.sqrt(sum / Math.ceil(chunk.length / step));
+    const level = clamp(Math.pow(rms * 7.5, 0.72), 0.02, 1);
+    mm.audioLevel = mm.audioLevel ? mm.audioLevel * 0.72 + level * 0.28 : level;
+    const bar = $('#micLevelBar'); if (bar) bar.style.transform = `scaleX(${level.toFixed(3)})`;
+    if (!mm.ws || mm.ws.readyState !== 1) return;
+    try { mm.ws.send(chunk.buffer); } catch (e) { /* ignore */ }
+  };
+  aws.onclose = () => {
+    const mm = state.mic;
+    if (!mm || mm.appWs !== aws) return;
+    mm.appWs = null;
+    if (mm.active && !mm.finalizing) {
+      mm.sending = false;
+      micSetStatus('应用声音通道已断开：被监听的应用可能已退出。本次已采集的声音仍可点击「停止并生成完整报告」。', true);
+    }
+  };
+  const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  m.timer = setInterval(tick, 300); tick();
 }
 function beginCapture() {
   const m = state.mic; if (!m) return;
@@ -6419,6 +6513,7 @@ function stopMic() {
   const m = state.mic; if (!m || !m.active || m.finalizing) return;
   m.sending = false; m.finalizing = true; m.active = false;
   const chunks = m.chunks.slice(); const total = m.total; const sampleRate = m.sampleRate || 48000; const deviceLabel = m.deviceLabel || '音频输入设备';
+  closeMicAppSocket(m);
   if (m.proc) { try { m.proc.disconnect(); } catch (e) {} m.proc.onaudioprocess = null; }
   if (m.src) { try { m.src.disconnect(); } catch (e) {} }
   if (m.stream) m.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
@@ -6459,7 +6554,7 @@ function handleMicMessage(ev) {
     if (!m.gotFirstFast) {
       m.gotFirstFast = true;
       if (m.fastActive) micSetStatus('快速码表正在实时计算：越可疑指针越向右摆；约 4 秒后双旗舰模型复核接管主表盘，继续说话可保持更新。');
-      else micSetStatus('已采集到音频，但当前声音过小或没有有效人声；请确认所选麦克风 / 虚拟通道与输入音量。');
+      else micSetStatus('已采集到音频，但当前声音过小或没有有效人声；请确认所选麦克风 / 虚拟通道 / 应用声音与输入音量。');
     }
     if (m.modelPct == null) {
       m.primaryMode = 'fast';
@@ -6642,15 +6737,48 @@ const MIC_DEVICE_STORE = 'vt_mic_device_v1';
 function recIsVirtualDeviceLabel(label = '') {
   return /(stereo\s*mix|立体声混音|what\s*u\s*hear|loopback|virtual|cable|voicemeeter|voice\s*meeter|obs|blackhole|soundflower|跳线|虚拟|内录|混音)/i.test(label);
 }
+/* 输入源二选一：麦克风/虚拟跳线设备  <->  应用声音（Windows 进程回环直接监听，无需虚拟声卡） */
+const APP_SOURCE_PREFIX = 'app:';
+function isAppSourceValue(v) { return typeof v === 'string' && v.indexOf(APP_SOURCE_PREFIX) === 0; }
+function appPidFromValue(v) { const m = /^app:(\d+)/.exec(String(v || '')); return m ? parseInt(m[1], 10) : 0; }
+function appSourceLabel(v) {
+  const s = String(v || ''); const i = s.indexOf('|');
+  if (i < 0) return '所选应用';
+  try { return decodeURIComponent(s.slice(i + 1)) || '所选应用'; } catch (e) { return s.slice(i + 1) || '所选应用'; }
+}
+function appOptionValue(a) {
+  const label = String((a && (a.label || a.name)) || '').slice(0, 120);
+  return `${APP_SOURCE_PREFIX}${a.pid}|${encodeURIComponent(label)}`;
+}
+function appOptionText(a) {
+  const base = a.label || a.name || `应用 ${a.pid}`;
+  const nm = (a.name && a.name !== base) ? ` · ${a.name}` : '';
+  if (a.active) return `${base}${nm} · 正在发声`;
+  if (a.has_session) return `${base}${nm} · 空闲（播放后接入）`;
+  return `${base}${nm}`;
+}
+async function fetchAudioAppsList() {
+  try {
+    const resp = await fetch('/api/audio/apps', { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    return { supported: !!data.supported, reason: data.reason || '', apps: Array.isArray(data.apps) ? data.apps : [] };
+  } catch (e) {
+    return { supported: false, reason: '本地服务未连接', apps: [] };
+  }
+}
 async function refreshAudioDeviceSelect(sel, hint, storeKey, showToast = false, actionName = '检测') {
   if (!sel) return;
+  const appPromise = fetchAudioAppsList();
   if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
     sel.innerHTML = '<option value="default">系统默认输入设备</option>';
     if (hint) hint.textContent = '当前浏览器不支持枚举音频输入设备，请使用 Edge / Chrome 并通过 localhost 或 HTTPS 打开。';
+    await appPromise;
     return;
   }
   let devices = [];
   try { devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput'); } catch (e) {}
+  const appInfo = await appPromise;
   const seen = new Set();
   const inputs = [];
   devices.forEach((d) => {
@@ -6663,6 +6791,7 @@ async function refreshAudioDeviceSelect(sel, hint, storeKey, showToast = false, 
   const prev = sel.value || stored || 'default';
   const opts = ['<option value="default">系统默认输入设备（跟随 Windows 默认麦克风）</option>'];
   let unnamed = 0, virtualNames = [];
+  const devOpts = [];
   inputs.forEach((d, i) => {
     if (d.deviceId === 'default' || d.deviceId === 'communications') return;
     const rawLabel = (d.label || '').trim();
@@ -6670,18 +6799,33 @@ async function refreshAudioDeviceSelect(sel, hint, storeKey, showToast = false, 
     const label = rawLabel || `输入设备 ${i + 1}（授权后可显示名称）`;
     const isVirt = recIsVirtualDeviceLabel(rawLabel);
     if (isVirt) virtualNames.push(label);
-    opts.push(`<option value="${esc(d.deviceId)}">${esc(label)}${isVirt ? '  · 虚拟通道/跳线' : ''}${!rawLabel ? ' · 未授权' : ''}</option>`);
+    devOpts.push(`<option value="${esc(d.deviceId)}">${esc(label)}${isVirt ? '  · 虚拟通道/跳线' : ''}${!rawLabel ? ' · 未授权' : ''}</option>`);
   });
+  if (devOpts.length) opts.push(`<optgroup label="麦克风 / 虚拟跳线">${devOpts.join('')}</optgroup>`);
+  if (appInfo.supported && appInfo.apps.length) {
+    const appOpts = appInfo.apps.map((a) => `<option value="${esc(appOptionValue(a))}">${esc(appOptionText(a))}</option>`).join('');
+    opts.push(`<optgroup label="应用声音（直接监听该应用，无需虚拟跳线）">${appOpts}</optgroup>`);
+  }
   sel.innerHTML = opts.join('');
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  else sel.value = 'default';
+  else if (isAppSourceValue(prev)) {
+    // 同一应用标题变化（例如浏览器换页）时按 PID 继续选中；应用已关闭则回到系统默认
+    const pid = appPidFromValue(prev);
+    const hit = [...sel.options].find((o) => isAppSourceValue(o.value) && appPidFromValue(o.value) === pid);
+    sel.value = hit ? hit.value : 'default';
+  } else sel.value = 'default';
+  const appNote = appInfo.supported
+    ? (appInfo.apps.length
+      ? ' 也可在「应用声音」分组里直接选择某个应用（无需虚拟声卡、不占用麦克风）。'
+      : ' 未发现带窗口或正在发声的应用；打开要监听的应用后点「刷新设备」即可在「应用声音」分组选择。')
+    : '';
   if (hint) {
-    if (!inputs.length) hint.textContent = '没有检测到可用输入设备。请先在系统「声音设置 → 更多声音设置 → 录制」中启用麦克风/立体声混音，或安装虚拟声卡（VB-CABLE / VoiceMeeter / OBS Virtual Audio 等）后点「刷新设备」。';
-    else if (unnamed > 0) hint.textContent = '设备名称暂未显示：首次使用时请点开始并在浏览器弹窗中允许麦克风权限；授权后设备名称会自动显示，可关闭后重新打开本窗口选择。';
-    else if (virtualNames.length) hint.textContent = `已发现虚拟通道/跳线：${virtualNames.slice(0, 3).join('、')}${virtualNames.length > 3 ? ' 等' : ''}。${actionName}电脑内部播放、直播或 AI 翻唱软件声音时，请选择对应虚拟输入设备，并保持「保真原声模式」开启。`;
-    else hint.textContent = `已读取 ${inputs.length} 个输入设备。如需${actionName}电脑内部播放、直播或虚拟声卡跳线，请先在 Windows「声音设置 → 更多声音设置 → 录制」启用「立体声混音」或虚拟声卡，再点「刷新设备」。`;
+    if (!inputs.length) hint.textContent = '没有检测到可用输入设备。请先在系统「声音设置 → 更多声音设置 → 录制」中启用麦克风/立体声混音，或安装虚拟声卡（VB-CABLE / VoiceMeeter / OBS Virtual Audio 等）后点「刷新设备」。' + appNote;
+    else if (unnamed > 0) hint.textContent = '设备名称暂未显示：首次使用时请点开始并在浏览器弹窗中允许麦克风权限；授权后设备名称会自动显示，可关闭后重新打开本窗口选择。' + appNote;
+    else if (virtualNames.length) hint.textContent = `已发现虚拟通道/跳线：${virtualNames.slice(0, 3).join('、')}${virtualNames.length > 3 ? ' 等' : ''}。${actionName}电脑内部播放、直播或 AI 翻唱软件声音时，请选择对应虚拟输入设备，并保持「保真原声模式」开启。` + appNote;
+    else hint.textContent = `已读取 ${inputs.length} 个输入设备。如需${actionName}电脑内部播放、直播或虚拟声卡跳线，请先在 Windows「声音设置 → 更多声音设置 → 录制」启用「立体声混音」或虚拟声卡，再点「刷新设备」。` + appNote;
   }
-  if (showToast) toast('已刷新音频输入设备', 'ok');
+  if (showToast) toast(appInfo.supported && appInfo.apps.length ? `已刷新音频输入设备与应用声音（${appInfo.apps.length} 个应用）` : '已刷新音频输入设备', 'ok');
 }
 function refreshRecDevices(showToast = false) {
   return refreshAudioDeviceSelect($('#recDevice'), $('#recDeviceHint'), REC_DEVICE_STORE, showToast, '录制');
@@ -6736,9 +6880,17 @@ function openRecorder() {
   resetRecorderUI();
   refreshRecDevices(false);
 }
+function closeRecorderAppSocket(r) {
+  const aws = r && r.appWs;
+  if (!aws) return;
+  r.appWs = null; r.appConnecting = false;
+  aws.onmessage = null; aws.onerror = null; aws.onclose = null;
+  try { aws.close(); } catch (e) { /* ignore */ }
+}
 function closeRecorderSession() {
   const r = recState; if (!r) return;
   r.active = false;
+  closeRecorderAppSocket(r);
   if (r.timer) { clearInterval(r.timer); r.timer = null; }
   if (r.maxTimer) { clearTimeout(r.maxTimer); r.maxTimer = null; }
   if (r.proc) { try { r.proc.disconnect(); } catch (e) {} r.proc.onaudioprocess = null; }
@@ -6750,7 +6902,7 @@ function closeRecorderSession() {
 }
 function resetRecorderUI() {
   closeRecorderSession();
-  recState = { stream: null, ctx: null, src: null, proc: null, mute: null, chunks: [], total: 0, sampleRate: 48000, startedAt: 0, timer: null, maxTimer: null, active: false, finalizing: false, deviceLabel: '' };
+  recState = { stream: null, ctx: null, src: null, proc: null, mute: null, chunks: [], total: 0, sampleRate: 48000, startedAt: 0, timer: null, maxTimer: null, active: false, finalizing: false, deviceLabel: '', appWs: null, appConnecting: false };
   const timer = $('#recTimer'); if (timer) timer.textContent = '00:00';
   const bar = $('#recLevelBar'); if (bar) bar.style.transform = 'scaleX(0.02)';
   const label = $('#recStateLabel'); if (label) label.textContent = '准备就绪';
@@ -6766,13 +6918,100 @@ function recUpdateTimer() {
   const el = $('#recTimer'); if (el) el.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   if (s >= REC_MAX_SECONDS) { stopRecorder(true); }
 }
+function activateRecorderUI(r, statusText) {
+  const startBtn = $('#recStartBtn'), stop = $('#recStopBtn');
+  r.active = true; r.appConnecting = false; r.startedAt = Date.now();
+  if (startBtn) { startBtn.classList.add('hidden'); startBtn.disabled = false; }
+  if (stop) { stop.classList.remove('hidden'); stop.disabled = false; stop.textContent = '结束录制并载入检测台'; }
+  const label = $('#recStateLabel'); if (label) label.textContent = '● 正在录音';
+  const modal = $('#recModal'); if (modal) modal.classList.add('is-recording');
+  recSetStatus(statusText);
+  recUpdateTimer();
+  if (r.timer) clearInterval(r.timer);
+  r.timer = setInterval(recUpdateTimer, 250);
+  if (r.maxTimer) clearTimeout(r.maxTimer);
+  r.maxTimer = setTimeout(() => { if (recState && recState.active) stopRecorder(true); }, (REC_MAX_SECONDS + 2) * 1000);
+}
+function startRecorderFromApp(r, value) {
+  const startBtn = $('#recStartBtn');
+  const pid = appPidFromValue(value);
+  const label = appSourceLabel(value) || '应用声音';
+  if (!pid) {
+    if (startBtn) startBtn.disabled = false;
+    recSetStatus('所选应用无效，请点「刷新设备」后重新选择应用。', true);
+    return;
+  }
+  r.appConnecting = true; r.deviceLabel = label; r.sampleRate = 16000; r.chunks = []; r.total = 0;
+  if (startBtn) startBtn.disabled = true;
+  recSetStatus(`正在连接应用「${label}」的声音（无需虚拟声卡、不占用麦克风）…`);
+  refreshRecDevices(false).catch(() => {});
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  let aws;
+  try {
+    aws = new WebSocket(`${proto}://${location.host}/ws/app-audio?pid=${encodeURIComponent(pid)}`);
+  } catch (e) {
+    r.appConnecting = false;
+    if (startBtn) startBtn.disabled = false;
+    recSetStatus('无法连接应用声音通道：' + (e && e.message ? e.message : String(e)), true);
+    return;
+  }
+  aws.binaryType = 'arraybuffer';
+  r.appWs = aws;
+  aws.onmessage = (ev) => {
+    const rr = recState;
+    if (!rr || rr !== r || rr.appWs !== aws) return;
+    if (typeof ev.data === 'string') {
+      let msg = null;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (!msg) return;
+      if (msg.type === 'app_audio_ready') {
+        if (rr.active) return;
+        activateRecorderUI(rr, `正在直接录制应用「${label}」发到扬声器的声音。结束后点击「结束录制并载入检测台」，文件会自动载入首页，由你选择内容类型后再开始鉴定。`);
+      } else if (msg.type === 'app_audio_error') {
+        const wasActive = rr.active;
+        closeRecorderAppSocket(rr);
+        if (wasActive) {
+          stopRecorder(false);
+        } else {
+          const sb = $('#recStartBtn'); if (sb) sb.disabled = false;
+          recSetStatus(msg.message || '无法监听该应用的声音，请刷新设备后重试。', true);
+        }
+      }
+      return;
+    }
+    if (!rr.active) return;
+    let chunk;
+    try { chunk = new Float32Array(ev.data); } catch (e) { return; }
+    if (!chunk.length) return;
+    rr.chunks.push(chunk); rr.total += chunk.length;
+    let sum = 0; const step = Math.max(1, Math.floor(chunk.length / 512));
+    for (let i = 0; i < chunk.length; i += step) { const v = chunk[i]; sum += v * v; }
+    const rms = Math.sqrt(sum / Math.ceil(chunk.length / step));
+    const level = clamp(Math.pow(rms * 7.5, 0.72), 0.02, 1);
+    const bar = $('#recLevelBar'); if (bar) bar.style.transform = `scaleX(${level.toFixed(3)})`;
+  };
+  aws.onclose = () => {
+    const rr = recState;
+    if (!rr || rr !== r || rr.appWs !== aws) return;
+    rr.appWs = null;
+    if (rr.active) {
+      stopRecorder(false);
+    } else if (rr.appConnecting) {
+      rr.appConnecting = false;
+      const sb = $('#recStartBtn'); if (sb) sb.disabled = false;
+      recSetStatus('应用声音通道连接失败，请刷新设备后重试。', true);
+    }
+  };
+}
 async function startRecorder() {
   const r = recState; if (!r || r.active || r.finalizing) return;
   const startBtn = $('#recStartBtn'), sel = $('#recDevice');
-  startBtn.disabled = true;
-  recSetStatus('正在请求音频输入设备权限并打开通道…');
   const deviceId = sel ? sel.value : 'default';
   const raw = $('#recRawMode') ? $('#recRawMode').checked : true;
+  // 二选一：应用声音直接走后端进程回环，不请求麦克风权限、不打开浏览器采集设备
+  if (isAppSourceValue(deviceId)) { startRecorderFromApp(r, deviceId); return; }
+  startBtn.disabled = true;
+  recSetStatus('正在请求音频输入设备权限并打开通道…');
   let stream;
   try {
     stream = await requestAudioInputStream(deviceId, raw);
@@ -6785,7 +7024,6 @@ async function startRecorder() {
     try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
     return;
   }
-  // 授权后重新枚举一次，让设备名称与真实选择同步显示
   try {
     const trackLabel = (stream.getAudioTracks()[0] && stream.getAudioTracks()[0].label) || '';
     r.deviceLabel = trackLabel || (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/\s*·.*$/, '') : '音频输入设备');
@@ -6823,15 +7061,7 @@ async function startRecorder() {
     closeRecorderSession(); startBtn.disabled = false;
     recSetStatus(`音频采集初始化失败：${e.message || e}。请换一个输入设备或用 Edge / Chrome 重试。`, true); return;
   }
-  r.active = true; r.startedAt = Date.now();
-  startBtn.classList.add('hidden');
-  const stop = $('#recStopBtn'); if (stop) { stop.classList.remove('hidden'); stop.disabled = false; stop.textContent = '结束录制并载入检测台'; }
-  const label = $('#recStateLabel'); if (label) label.textContent = '● 正在录音';
-  $('#recModal').classList.add('is-recording');
-  recSetStatus(`正在通过「${r.deviceLabel}」录制。结束后点击「结束录制并载入检测台」，文件会自动载入首页，由你选择内容类型后再开始鉴定。`);
-  recUpdateTimer();
-  r.timer = setInterval(recUpdateTimer, 250);
-  r.maxTimer = setTimeout(() => { if (recState && recState.active) stopRecorder(true); }, (REC_MAX_SECONDS + 2) * 1000);
+  activateRecorderUI(r, `正在通过「${r.deviceLabel}」录制。结束后点击「结束录制并载入检测台」，文件会自动载入首页，由你选择内容类型后再开始鉴定。`);
 }
 function encodeWav16(chunks, total, sampleRate) {
   const buf = new ArrayBuffer(44 + total * 2);
@@ -6853,6 +7083,7 @@ function encodeWav16(chunks, total, sampleRate) {
 function stopRecorder(auto = false) {
   const r = recState; if (!r || !r.active || r.finalizing) return;
   r.active = false; r.finalizing = true;
+  closeRecorderAppSocket(r);
   if (r.timer) { clearInterval(r.timer); r.timer = null; }
   if (r.maxTimer) { clearTimeout(r.maxTimer); r.maxTimer = null; }
   if (r.proc) { try { r.proc.disconnect(); } catch (e) {} r.proc.onaudioprocess = null; }

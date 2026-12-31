@@ -327,44 +327,53 @@ class VisionManager:
                 out["faces"]["error"] = f"{type(e).__name__}: {e}"
         return out
 
+    def _ensure_cascade(self):
+        import cv2
+        if self._cascade is None:
+            xml = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+            cascade_path = str(xml)
+            # OpenCV 的 FileStorage 在 Windows 上打不开含中文的路径（便携版目录即如此），
+            # 文件存在时先复制到 ASCII 临时目录再加载，避免人脸区域复核被静默跳过。
+            if xml.exists() and not str(xml).isascii():
+                dst = Path(tempfile.gettempdir()) / "voicetrace_haarcascade_frontalface_default.xml"
+                try:
+                    if (not dst.exists()) or dst.stat().st_size != xml.stat().st_size:
+                        dst.write_bytes(xml.read_bytes())
+                    if dst.exists() and str(dst).isascii():
+                        cascade_path = str(dst)
+                except Exception as e:  # noqa: BLE001
+                    log.info("haar cascade temp copy failed: %s", e)
+            self._cascade = cv2.CascadeClassifier(cascade_path)
+            if self._cascade.empty():
+                raise RuntimeError("Haar 级联文件无法载入")
+        return self._cascade
+
+    def detect_faces_strict(self, frames: list[Image.Image]) -> tuple[list[list[int] | None], list[list[float] | None]]:
+        """人脸检测；检测器不可用时抛出异常（与“正常检测但无人脸”区分开）。"""
+        import cv2
+        cascade = self._ensure_cascade()
+        boxes: list[list[int] | None] = []
+        norm: list[list[float] | None] = []
+        for img in frames:
+            arr = np.asarray(img)
+            gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+            scale = 1.0
+            if max(gray.shape[:2]) > 960:
+                scale = 960.0 / max(gray.shape[:2])
+                gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            det = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(40, 40))
+            if det is None or len(det) == 0:
+                boxes.append(None); norm.append(None); continue
+            det = sorted(det, key=lambda r: r[2] * r[3], reverse=True)
+            x, y, w, h = [int(v / scale) for v in det[0]]
+            boxes.append([x, y, w, h])
+            norm.append([round(x / img.width, 4), round(y / img.height, 4),
+                         round(w / img.width, 4), round(h / img.height, 4)])
+        return boxes, norm
+
     def _detect_faces(self, frames: list[Image.Image]) -> tuple[list[list[int] | None], list[list[float] | None]]:
         try:
-            import cv2
-            if self._cascade is None:
-                xml = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-                cascade_path = str(xml)
-                # OpenCV 的 FileStorage 在 Windows 上打不开含中文的路径（便携版目录即如此），
-                # 文件存在时先复制到 ASCII 临时目录再加载，避免人脸区域复核被静默跳过。
-                if xml.exists() and not str(xml).isascii():
-                    dst = Path(tempfile.gettempdir()) / "voicetrace_haarcascade_frontalface_default.xml"
-                    try:
-                        if (not dst.exists()) or dst.stat().st_size != xml.stat().st_size:
-                            dst.write_bytes(xml.read_bytes())
-                        if dst.exists() and str(dst).isascii():
-                            cascade_path = str(dst)
-                    except Exception as e:  # noqa: BLE001
-                        log.info("haar cascade temp copy failed: %s", e)
-                self._cascade = cv2.CascadeClassifier(cascade_path)
-                if self._cascade.empty():
-                    raise RuntimeError("Haar 级联文件无法载入")
-            boxes: list[list[int] | None] = []
-            norm: list[list[float] | None] = []
-            for img in frames:
-                arr = np.asarray(img)
-                gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
-                scale = 1.0
-                if max(gray.shape[:2]) > 960:
-                    scale = 960.0 / max(gray.shape[:2])
-                    gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-                det = self._cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(40, 40))
-                if det is None or len(det) == 0:
-                    boxes.append(None); norm.append(None); continue
-                det = sorted(det, key=lambda r: r[2] * r[3], reverse=True)
-                x, y, w, h = [int(v / scale) for v in det[0]]
-                boxes.append([x, y, w, h])
-                norm.append([round(x / img.width, 4), round(y / img.height, 4),
-                             round(w / img.width, 4), round(h / img.height, 4)])
-            return boxes, norm
+            return self.detect_faces_strict(frames)
         except Exception as e:  # noqa: BLE001
             log.info("face detector unavailable: %s", e)
             return [None] * len(frames), [None] * len(frames)
@@ -615,6 +624,64 @@ def visual_unavailable(reason: str, elapsed: float = 0.0, info: dict[str, Any] |
     return _unavailable_visual(reason, elapsed, info)
 
 
+def visual_no_face(reason: str, elapsed: float, info: dict[str, Any] | None = None,
+                   probed: int = 0, method: str = "") -> dict[str, Any]:
+    """视频抽帧预检没有任何可见人脸时，跳过画面检测的专用结果。"""
+    out = _unavailable_visual(reason, elapsed, info)
+    out.update({
+        "verdict": "no_face",
+        "label": "不适用：未检测到可见人脸",
+        "headline": "未检测到可见人脸，已跳过视频画面检测",
+        "summary": reason,
+        "skipped": True,
+        "skip_reason": "no_face",
+        "faces": {
+            "available": True, "frames_with_face": 0, "ratio": 0.0,
+            "face_ai_mean": None, "face_ai_max": None,
+            "method": "MediaPipe FaceLandmarker 人脸预检（未检出）" if method == "mediapipe"
+                      else "OpenCV Haar 人脸预检（未检出）",
+        },
+        "face_probe": {"probed_frames": int(probed), "frames_with_face": 0, "method": method},
+    })
+    return out
+
+
+def _probe_face_presence(frames: list[Image.Image], times: list[float],
+                         mgr: VisionManager) -> dict[str, Any]:
+    """在运行昂贵的画面 AI 模型之前先做一次人脸存在性预检。
+
+    优先用 MediaPipe FaceLandmarker（对侧脸/舞台光更稳），失败时回退 OpenCV Haar。
+    返回 available=False 表示检测器不可用——此时不跳过画面检测，按原流程继续。
+    """
+    n = len(frames)
+    try:
+        from .av_sync import _ENGINE_LOCK, _get_face_engine
+        engine = _get_face_engine()
+        if engine is not None:
+            count = 0
+            with _ENGINE_LOCK:
+                engine.new_session()
+                for i, img in enumerate(frames):
+                    rgb = np.ascontiguousarray(np.asarray(img.convert("RGB"), dtype=np.uint8))
+                    ts_ms = int(round(float(times[i] if i < len(times) else 0.0) * 1000.0))
+                    res = engine.detect(rgb, ts_ms)
+                    if getattr(res, "face_landmarks", None):
+                        count += 1
+            return {"available": True, "face_found": count > 0, "frames_with_face": count,
+                    "probed": n, "method": "mediapipe"}
+    except Exception as e:  # noqa: BLE001
+        log.info("mediapipe face probe unavailable, fallback to haar: %s", e)
+    try:
+        boxes, _norm = mgr.detect_faces_strict(frames)
+        count = int(sum(1 for b in boxes if b is not None))
+        return {"available": True, "face_found": count > 0, "frames_with_face": count,
+                "probed": n, "method": "haar"}
+    except Exception as e:  # noqa: BLE001
+        log.info("haar face probe unavailable: %s", e)
+        return {"available": False, "face_found": None, "frames_with_face": 0,
+                "probed": n, "method": "unavailable"}
+
+
 def analyze_video_visual(
     video_path: str | Path,
     workdir: str | Path,
@@ -630,16 +697,26 @@ def analyze_video_visual(
     workdir = Path(workdir)
     if not info.get("is_video") and not info.get("has_video"):
         return _unavailable_visual("音频文件没有视频轨道，画面检测不适用。", time.time() - t0, info)
-    if not mgr.status().get("available"):
-        errs = mgr.status().get("errors", {})
-        return _unavailable_visual("视觉模型尚未就绪（" + ("; ".join(f"{k}: {v}" for k, v in errs.items()) or "权重未加载") + "）。",
-                                   time.time() - t0, info)
     try:
         frames, times, _fps_used = extract_sampled_frames(video_path, workdir, info.get("duration"), max_frames=max_frames)
     except Exception as e:  # noqa: BLE001
         log.exception("extract frames failed")
         return _unavailable_visual(f"视频抽帧失败：{type(e).__name__}: {e}", time.time() - t0, info)
     n = len(frames)
+    # 先做人脸预检：整段抽样帧都没有可见人脸时，按规则跳过画面检测，也不加载图像模型
+    probe = _probe_face_presence(frames, times, mgr)
+    if probe.get("available") and not probe.get("face_found"):
+        reason = (
+            f"均匀抽取的 {n} 帧中均未检测到可见人脸，按规则跳过视频画面检测；"
+            "本片段只做声音检测，不输出画面 AI 概率，也不会因“画面无脸”加减分。"
+        )
+        return visual_no_face(reason, time.time() - t0, info, probed=n, method=str(probe.get("method") or ""))
+    if not mgr.status().get("available"):
+        mgr.warmup()
+    if not mgr.status().get("available"):
+        errs = mgr.status().get("errors", {})
+        return _unavailable_visual("视觉模型尚未就绪（" + ("; ".join(f"{k}: {v}" for k, v in errs.items()) or "权重未加载") + "）。",
+                                   time.time() - t0, info)
     try:
         raw = mgr.score_frames(frames, use_faces=True)
     except Exception as e:  # noqa: BLE001
