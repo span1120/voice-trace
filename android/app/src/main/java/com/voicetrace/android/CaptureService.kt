@@ -42,9 +42,9 @@ class CaptureService : Service() {
     private var overlayListener: ((LiveUpdate) -> Unit)? = null
     private val modelExec = Executors.newSingleThreadExecutor { r -> Thread(r, "vt-model") }
     @Volatile private var modelBusy = false
-    @Volatile private var lastModelAt = 0L
-    @Volatile private var lastModelPct: Double? = null
     @Volatile private var lastUpdate: LiveUpdate? = null
+    private val stabilizer = LiveScoreStabilizer()
+    private val stabilizerLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
@@ -100,8 +100,8 @@ class CaptureService : Service() {
 
     private fun buildNotification(src: CaptureSource): Notification {
         val text = when (src) {
-            CaptureSource.MIC -> "正在监听手机麦克风 · 可疑度 ≥60% 报警"
-            CaptureSource.PLAYBACK -> "正在内录设备播放声音 · 可疑度 ≥60% 报警"
+            CaptureSource.MIC -> "正在监听手机麦克风 · 可疑度 ≥70% 报警"
+            CaptureSource.PLAYBACK -> "正在内录设备播放声音 · 可疑度 ≥70% 报警"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_wave)
@@ -123,8 +123,7 @@ class CaptureService : Service() {
         captureThread = null
         stopFlag = false
         CaptureController.running = true
-        lastModelAt = 0L
-        lastModelPct = null
+        synchronized(stabilizerLock) { stabilizer.reset() }
 
         if (src == CaptureSource.PLAYBACK) {
             if (Build.VERSION.SDK_INT < 29) {
@@ -214,7 +213,11 @@ class CaptureService : Service() {
             CaptureController.broadcastJson(JSONObject()
                 .put("type", "mic_ready")
                 .put("session_id", "android-${src.key}")
-                .put("source", src.key))
+                .put("source", src.key)
+                .put("alarm_on_pct", 70)
+                .put("alarm_off_pct", 60)
+                .put("alarm_recent_windows", 3)
+                .put("singing_confirm_windows", 7))
             // initial idle fast frame so the UI leaves "connecting"
             CaptureController.broadcastJson(JSONObject()
                 .put("type", "mic_fast").put("pct", 0.0).put("active", false)
@@ -228,9 +231,8 @@ class CaptureService : Service() {
             val modelRing = FloatRing(ModelEngine.WIN)
             var totalSamples = 0L
             var nextLiveEval = LiveSuspicion.FIRST.toLong()
-            var firstModelDone = false
             var lastModelSubmitAt = 0L
-            var firstEval = true
+            var silentLive = 0
             val byteBuf = ByteBuffer.allocate(1600 * 4).order(ByteOrder.LITTLE_ENDIAN)
 
             while (!stopFlag) {
@@ -264,30 +266,48 @@ class CaptureService : Service() {
                     val t0 = SystemClock.uptimeMillis()
                     val r = LiveSuspicion.analyze(snap)
                     val lat = (SystemClock.uptimeMillis() - t0).toInt()
-                    firstEval = false
                     nextLiveEval = totalSamples + LiveSuspicion.HOP
+                    // The fast acoustic heuristic is NOT P(AI). On Android we only use it to
+                    // gate model submissions and show input level; the main meter always shows
+                    // the on-device flagship model result (same scale as desktop v1.53).
                     val fastJson = JSONObject()
                         .put("type", "mic_fast")
-                        .put("pct", if (r.active) r.index else 0.0)
+                        .put("pct", 0.0)
                         .put("active", r.active)
                         .put("rms_db", r.rmsDb)
                         .put("latency_ms", lat)
                         .put("voiced", r.voiced)
+                        .put("model_only", true)
                     CaptureController.broadcastJson(fastJson)
-                    val now = SystemClock.elapsedRealtime()
-                    val useModel = lastModelPct != null && now - lastModelAt < 5000
-                    val displayPct = if (useModel) lastModelPct!! else if (r.active) r.index else 0.0
                     val level = ((r.rmsDb + 58.0) / 46.0).coerceIn(0.0, 1.0)
-                    val upd = LiveUpdate(displayPct, level, r.active, if (useModel) "model" else "fast",
-                        if (!r.active) "环境过静 · 等待声音" else LiveSuspicion.level(displayPct))
-                    lastUpdate = upd
-                    CaptureController.broadcastLive(upd)
+                    if (r.active) silentLive = 0 else silentLive++
+                    if (silentLive >= 8) {
+                        synchronized(stabilizerLock) { stabilizer.reset() }
+                        val upd = LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音")
+                        lastUpdate = upd
+                        CaptureController.broadcastLive(upd)
+                    } else {
+                        val prev = lastUpdate
+                        if (prev != null && prev.stage == "model") {
+                            val upd = LiveUpdate(prev.pct, level, r.active, "model", prev.text)
+                            lastUpdate = upd
+                            CaptureController.broadcastLive(upd)
+                        } else {
+                            val txt = if (!r.active) "环境过静 · 等待声音"
+                            else if (ModelEngine.anyModelFilePresent()) "端侧模型分析中 · 等待首窗"
+                            else "内置模型部署中 · 请稍候"
+                            val upd = LiveUpdate(0.0, level, r.active, "fast", txt)
+                            lastUpdate = upd
+                            CaptureController.broadcastLive(upd)
+                        }
+                    }
 
-                    // dual flagship + SOFIA review every ~2 s when there is sound
-                    if (modelRing.size >= ModelEngine.WIN && !modelBusy && ModelEngine.hasAnyModel()) {
-                        val due = !firstModelDone || totalSamples - lastModelSubmitAt >= 32000
+                    // Dual flagship + SOFIA review on a 0.75 s cadence. Only one inference runs
+                    // at a time; when the phone is slower than real time, the next job simply uses
+                    // the freshest 4.04 s window once the previous one finishes (no growing backlog).
+                    if (modelRing.size >= ModelEngine.WIN && !modelBusy && ModelEngine.anyModelFilePresent()) {
+                        val due = lastModelSubmitAt == 0L || totalSamples - lastModelSubmitAt >= 12000
                         if (due && r.active) {
-                            firstModelDone = true
                             lastModelSubmitAt = totalSamples
                             val win = modelRing.last(ModelEngine.WIN)
                             modelBusy = true
@@ -298,21 +318,28 @@ class CaptureService : Service() {
                                     val mlat = (SystemClock.uptimeMillis() - m0).toInt()
                                     val modelP = sc.fusedP ?: sc.sofiaP
                                     if (modelP != null) {
-                                        val pct = modelP * 100.0
-                                        lastModelPct = pct
-                                        lastModelAt = SystemClock.elapsedRealtime()
+                                        val rawPct = (modelP * 100.0).coerceIn(0.0, 100.0)
+                                        val out = synchronized(stabilizerLock) { stabilizer.update(rawPct, true) }
                                         val models = JSONObject()
                                         sc.aasist4P?.let { models.put("aasist4", Math.round(it * 1000.0) / 10.0) }
                                         sc.spectraP?.let { models.put("spectra", Math.round(it * 1000.0) / 10.0) }
                                         val j = JSONObject()
                                             .put("type", "mic_window")
-                                            .put("p_ai", Math.round(pct * 10.0) / 10.0)
+                                            .put("p_ai", out.pAi)
+                                            .put("p_window", out.pWindow ?: rawPct)
+                                            .put("alarm", out.alarm)
+                                            .put("pending", out.pending)
                                             .put("models", models)
                                             .put("latency_ms", mlat)
                                             .put("source", src.key)
                                         CaptureController.broadcastJson(j)
-                                        val mu = LiveUpdate(Math.round(pct * 10.0) / 10.0,
-                                            lastUpdate?.audioLevel ?: 0.5, true, "model", LiveSuspicion.level(pct))
+                                        val statusText = when {
+                                            out.pending -> "复核确认中 · 暂不报警"
+                                            out.alarm -> if (out.pAi >= 80.0) "高度可疑" else "可疑偏高"
+                                            else -> LiveScoreStabilizer.level(out.pAi)
+                                        }
+                                        val mu = LiveUpdate(out.pAi,
+                                            lastUpdate?.audioLevel ?: 0.5, true, "model", statusText)
                                         lastUpdate = mu
                                         CaptureController.broadcastLive(mu)
                                     }
@@ -363,7 +390,7 @@ class CaptureService : Service() {
         val listener: (LiveUpdate) -> Unit = { upd ->
             mainHandler.post {
                 overlayView?.setTarget(upd.pct, upd.audioLevel)
-                if (upd.pct >= 60.0) {
+                if (upd.pct >= 70.0) {
                     // subtle one-shot haptic when crossing alarm threshold
                 }
             }

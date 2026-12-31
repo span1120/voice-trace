@@ -144,7 +144,7 @@ object AnalysisJobs {
             val verdict = when {
                 mode == "dsp_only" -> "仅声学初筛（未安装双旗舰模型）"
                 overallPct >= 80 -> "高度可疑 · AI 倾向显著"
-                overallPct >= 60 -> "可疑偏高 · 建议结合原文件复核"
+                overallPct >= 70 -> "可疑偏高 · 建议结合原文件复核"
                 overallPct >= 40 -> "存在疑点 · 建议补充证据"
                 else -> "暂未见明显 AI 倾向"
             }
@@ -153,7 +153,7 @@ object AnalysisJobs {
             evidence.put(JSONObject().put("id", "flagships").put("title", "双旗舰声学模型")
                 .put("value", if (hasFlagship) "${round1(overallPct)}%" else "未安装")
                 .put("tone", toneOf(overallPct, hasFlagship))
-                .put("detail", if (hasFlagship) "AASIST4（W2V-BERT 2.0）与 Spectra-AASIST3（XLS-R）INT8 端侧校准融合。阈值/温度与桌面版一致：${ModelEngine.AASIST4_THRESHOLD}/${ModelEngine.AASIST4_T}、${ModelEngine.SPECTRA_THRESHOLD}/${ModelEngine.SPECTRA_T}。" else "模型包尚未导入，当前为轻量声学初筛，不等同于双旗舰 P(AI)。"))
+                .put("detail", if (hasFlagship) "AASIST4（W2V-BERT 2.0）与 Spectra-AASIST3（XLS-R）INT8 端侧校准融合。阈值/温度与桌面版一致：${ModelEngine.AASIST4_THRESHOLD}/${ModelEngine.AASIST4_T}、${ModelEngine.SPECTRA_THRESHOLD}/${ModelEngine.SPECTRA_T}。" else "内置模型尚未就绪（首次启动会自动部署，或安装包模型被清理）；请到「模型」页查看部署状态。"))
             if (aPct != null) evidence.put(JSONObject().put("id", "aasist4").put("title", "AASIST4 · 主判别器")
                 .put("value", "${round1(aPct)}%").put("tone", toneOf(aPct, true))
                 .put("detail", "W2V-BERT 2.0 层加权编码 + ConvNeXt/HS-GAL 图注意力；均值 logit ${round3(aSumLogit / max(1, aCount))}。"))
@@ -266,8 +266,8 @@ object AnalysisJobs {
 
     private fun toneOf(pct: Double, available: Boolean): String = when {
         !available -> "muted"
-        pct >= 60 -> "warn"
-        pct >= 40 -> "mid"
+        pct >= 70 -> "warn"
+        pct >= 50 -> "mid"
         else -> "ok"
     }
 

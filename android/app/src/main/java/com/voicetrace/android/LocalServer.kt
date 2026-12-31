@@ -128,9 +128,9 @@ object LocalServer {
                 path == "/api/health" && method == "GET" -> {
                     sendJson(output, 200, JSONObject()
                         .put("edition", "full")
-                        .put("version", "1.43.0-android")
+                        .put("version", "1.53.0-android")
                         .put("android", true)
-                        .put("models", ModelEngine.hasFlagship()))
+                        .put("models", ModelEngine.flagshipFilesPresent()))
                     return
                 }
                 path == "/api/float/clips" && method == "GET" -> {
@@ -215,9 +215,15 @@ object LocalServer {
                         arr.put(JSONObject().put("key", m.key).put("label", m.label).put("file", m.file)
                             .put("installed", m.installed).put("bytes", m.bytes))
                     }
+                    val st = ModelEngine.status()
+                    val readyCount = st.count { it.installed }
                     sendJson(output, 200, JSONObject().put("models", arr)
                         .put("dir", AppPaths.modelsDir.absolutePath)
-                        .put("flagship_ready", ModelEngine.hasFlagship()))
+                        .put("flagship_ready", ModelEngine.flagshipFilesPresent())
+                        .put("bundled_total", st.size)
+                        .put("ready_count", readyCount)
+                        .put("preparing", ModelEngine.provisioning)
+                        .put("preparing_message", ModelEngine.provisioningMessage))
                     return
                 }
                 method == "OPTIONS" -> {

@@ -1,6 +1,7 @@
 package com.voicetrace.android
 
 import android.app.Application
+import android.content.res.AssetManager
 import android.util.Log
 import java.io.File
 
@@ -9,31 +10,64 @@ class VTApp : Application() {
         super.onCreate()
         instance = this
         AppPaths.init(this)
-        // Boot sequence on one worker thread: first copy the bundled SOFIA model (if needed),
-        // then start the local HTTP server so the WebView never reads model state before the copy finishes.
+        // Start the local UI server immediately so the app opens at once; the three
+        // bundled INT8 models are provisioned from APK assets on this worker thread.
         Thread({
-            try {
-                val bundled = File(AppPaths.modelsDir, "sofia_int8.onnx")
-                if (!bundled.exists()) {
-                    assets.open("models/sofia_int8.onnx").use { input ->
-                        val tmp = File(AppPaths.modelsDir, "sofia_int8.onnx.tmp")
-                        tmp.outputStream().use { out -> input.copyTo(out) }
-                        if (!tmp.renameTo(bundled)) {
-                            // Some filesystems refuse rename over an existing path; fall back to a direct copy.
-                            tmp.copyTo(bundled, overwrite = true)
-                            tmp.delete()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("VTApp", "bundled model copy skipped: ${e.message}")
-            }
             try {
                 LocalServer.start(this)
             } catch (e: Exception) {
                 Log.e("VTApp", "local server failed", e)
             }
+            provisionBundledModels()
+            try {
+                // Preload sessions in the background; the capture thread never blocks on this.
+                ModelEngine.reload()
+            } catch (e: Throwable) {
+                Log.w("VTApp", "model preload failed: ${e.message}")
+            }
         }, "vt-boot").start()
+    }
+
+    private fun provisionBundledModels() {
+        val bundled = listOf(
+            "sofia_int8.onnx" to "SOFIA 歌声专项",
+            "spectra_int8.onnx" to "Spectra-AASIST3",
+            "aasist4_int8.onnx" to "AASIST4 旗舰",
+        )
+        val missing = bundled.filter { (name, _) -> !File(AppPaths.modelsDir, name).exists() }
+        if (missing.isEmpty()) {
+            ModelEngine.provisioning = false
+            ModelEngine.provisioningMessage = ""
+            return
+        }
+        ModelEngine.provisioning = true
+        try {
+            val am = assets
+            missing.forEachIndexed { idx, (name, label) ->
+                ModelEngine.provisioningMessage = "正在部署内置模型（${idx + 1}/${missing.size}）：$label"
+                copyAssetModel(am, name)
+            }
+            ModelEngine.provisioningMessage = "内置模型部署完成，正在加载引擎…"
+        } catch (e: Exception) {
+            ModelEngine.provisioningMessage = "内置模型部署失败：${e.message}"
+            Log.e("VTApp", "bundled model copy failed", e)
+        } finally {
+            ModelEngine.provisioning = false
+        }
+    }
+
+    private fun copyAssetModel(am: AssetManager, name: String) {
+        val target = File(AppPaths.modelsDir, name)
+        val tmp = File(AppPaths.modelsDir, "$name.tmp")
+        try { if (tmp.exists()) tmp.delete() } catch (_: Exception) {}
+        am.open("models/$name").use { input ->
+            tmp.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        if (target.length() < 1_000_000L) throw IllegalStateException("$name 写入不完整")
     }
 
     companion object {

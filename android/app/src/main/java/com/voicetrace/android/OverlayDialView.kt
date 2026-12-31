@@ -36,6 +36,7 @@ class OverlayDialView(
     private var running = false
     private var lastUpdateAt = 0L
     private var alarmPhase = 0f
+    private var alarm = false
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
@@ -85,7 +86,9 @@ class OverlayDialView(
             val k = 1.0 - exp(-dt * 7.0)
             shownPct += (targetPct - shownPct) * k
             shownLevel += (targetLevel - shownLevel) * k
-            if (shownPct >= 60.0) alarmPhase = ((now % 900) / 900f)
+            if (!alarm && shownPct >= 70.0) alarm = true
+            else if (alarm && shownPct < 60.0) alarm = false
+            if (alarm) alarmPhase = ((now % 900) / 900f)
             invalidate()
             postOnAnimation(this)
         }
@@ -104,7 +107,6 @@ class OverlayDialView(
         val cy = h * 0.54f
         val r = min(w, h) * 0.34f
         val pct = shownPct
-        val alarm = pct >= 60.0
         val critical = pct >= 80.0
         val redMix = ((pct - 35.0) / 55.0).coerceIn(0.0, 1.0).toFloat()
         val accent = blend(0xFF39E6D0.toInt(), 0xFFFF3B30.toInt(), redMix)
@@ -132,7 +134,7 @@ class OverlayDialView(
             val inner = r + stroke * 0.72f
             val outer = inner + if (i % 5 == 0) dp(8f) else dp(4f)
             tickPaint.strokeWidth = if (i % 5 == 0) dp(2.2f) else dp(1.2f)
-            tickPaint.color = if (i >= 12) Color.argb(220, 255, 86, 70) else Color.argb(170, 120, 190, 200)
+            tickPaint.color = if (i >= 14) Color.argb(220, 255, 86, 70) else Color.argb(170, 120, 190, 200)
             canvas.drawLine(cx + cos(a).toFloat() * inner, cy + sin(a).toFloat() * inner,
                 cx + cos(a).toFloat() * outer, cy + sin(a).toFloat() * outer, tickPaint)
         }
@@ -175,7 +177,7 @@ class OverlayDialView(
         val srcText = if (CaptureController.source == CaptureSource.PLAYBACK) "PLAYBACK · 系统播放" else "MIC · 麦克风"
         canvas.drawText(srcText, cx, cy - r * 0.52f, smallPaint)
 
-        // Yellow warning triangle only when >= 60
+        // Yellow warning triangle only when alarm (>= 70%, releases below 60%)
         if (alarm) {
             val pulse = 0.72f + 0.28f * (sin(alarmPhase * 2 * Math.PI).toFloat() * 0.5f + 0.5f)
             val tx = cx + r * 0.78f

@@ -28,6 +28,9 @@ object ModelEngine {
 
     data class ModelFileInfo(val key: String, val label: String, val file: String, val installed: Boolean, val bytes: Long)
 
+    @Volatile var provisioning: Boolean = false
+    @Volatile var provisioningMessage: String = ""
+
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     private var aasist4: OrtSession? = null
     private var spectra: OrtSession? = null
@@ -75,6 +78,15 @@ object ModelEngine {
         ensureLoaded()
         return aasist4 != null || spectra != null
     }
+
+    /** True when at least one flagship ONNX file exists on disk; does not load models. */
+    fun flagshipFilesPresent(modelsDir: File = AppPaths.modelsDir): Boolean =
+        File(modelsDir, "aasist4_int8.onnx").length() > 1_000_000L ||
+            File(modelsDir, "spectra_int8.onnx").length() > 1_000_000L
+
+    /** True when any model file is present; safe to call from the capture thread. */
+    fun anyModelFilePresent(modelsDir: File = AppPaths.modelsDir): Boolean =
+        flagshipFilesPresent(modelsDir) || File(modelsDir, "sofia_int8.onnx").length() > 1_000_000L
 
     fun hasAnyModel(): Boolean {
         ensureLoaded()

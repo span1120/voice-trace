@@ -16,7 +16,8 @@
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const pad2 = (n) => String(Math.max(0, Math.round(Number(n) || 0))).padStart(2, '0');
-  const ALARM_PCT = 60;   // 可疑度达到 60% 即触发报警（黄色三角警示 + 红光 + 闪烁）
+  const ALARM_PCT = 70;   // 可疑度达到 70% 即触发报警（黄色三角警示 + 红光 + 闪烁）
+  const ALARM_OFF_PCT = 60; // 已报警后回落到 60% 以下解除
   const CRIT_PCT = 80;    // 80% 以上进入强警报态，闪烁与红光加强
   const ROLL_SR = 16000, ROLL_MAX_SECONDS = 180, ROLL_MAX = ROLL_SR * ROLL_MAX_SECONDS; // 最近 3 分钟滚动音频缓存
   const WAVE_SPAN = 6144; // 屏幕波形取最近 0.384 秒真实采样
@@ -295,7 +296,7 @@
     if (sparks.length > 90) return;
     const half = rigW * (0.22 + Math.random() * 0.20);
     const side = Math.random() < 0.5 ? -1 : 1;
-    const warm = S.targetPct >= 60 && Math.random() < 0.32;
+    const warm = S.targetPct >= ALARM_PCT && Math.random() < 0.32;
     sparks.push({
       x: W / 2 + side * half,
       y: rigTop + rigH * (0.60 + Math.random() * 0.33),
@@ -374,16 +375,18 @@
 
   function levelInfo(v) {
     v = clamp(Number(v) || 0, 0, 100);
-    if (v >= 80) return { label: '高度可疑', color: '#FF7C8A' };
-    if (v >= 60) return { label: '可疑偏高', color: '#FFB36B' };
-    if (v >= 40) return { label: '需要留意', color: '#FFD27A' };
-    if (v >= 20) return { label: '可疑度偏低', color: '#7CE8DB' };
+    if (v >= CRIT_PCT) return { label: '高度可疑', color: '#FF7C8A' };
+    if (v >= ALARM_PCT) return { label: '可疑偏高', color: '#FFB36B' };
+    if (v >= 50) return { label: '需要留意', color: '#FFD27A' };
+    if (v >= 30) return { label: '可疑度偏低', color: '#7CE8DB' };
     return { label: '暂未见异常', color: '#8EEFC9' };
   }
   function zoneText(v) {
-    if (v >= 70) return '已越过 60% 报警线 · 70–100 高疑区间';
-    if (v >= ALARM_PCT) return '已越过 60% 报警线 · 60–70 可疑区间';
-    if (v >= 50) return '高于 50% 真假分界 · 尚未达到 60% 报警线';
+    const on = Math.round(ALARM_PCT);
+    const crit = Math.max(on + 10, CRIT_PCT);
+    if (v >= crit) return `已越过 ${on}% 报警线 · ${crit}–100 高疑区间`;
+    if (v >= ALARM_PCT) return `已越过 ${on}% 报警线 · ${on}–${crit} 可疑区间`;
+    if (v >= 50) return `高于 50% 真假分界 · 尚未达到 ${on}% 报警线`;
     if (v >= 30) return '低于 50% 真假分界 · 30–50 证据不足区间';
     return '低于 50% 真假分界 · 更倾向真实';
   }
@@ -461,7 +464,15 @@
 
   function applyDynamicText() {
     if (S.stage === 'fast') {
-      if (S.fastActive) {
+      if (ANDROID) {
+        if (S.fastActive) {
+          setVerdict('端侧模型分析中', '#FFE1A6');
+          setSub('端侧双旗舰复核中 · 首窗需约 4 秒音频，请稍候');
+        } else {
+          setVerdict('环境过静', '#C9DCEC');
+          setSub('未检测到有效人声 · 请确认输入源与音量');
+        }
+      } else if (S.fastActive) {
         const info = levelInfo(S.targetPct);
         setVerdict(info.label, info.color);
         setSub('快速声学初筛 · 4 秒后双旗舰复核');
@@ -484,7 +495,9 @@
         sb = '正在请求输入设备权限并连接实时服务…'; ls = '正在接入输入源'; lv = 'LINKING';
         break;
       case 'fast':
-        eb = '声学初筛 · FAST SCAN'; ls = S.fastActive ? '快速初筛 · 速度优先' : '环境过静 · 等待人声';
+        eb = ANDROID ? 'AI 倾向 · ANALYZING' : '声学初筛 · FAST SCAN';
+        ls = ANDROID ? (S.fastActive ? '端侧双旗舰复核中 · 等待首窗' : '环境过静 · 等待人声')
+          : (S.fastActive ? '快速初筛 · 速度优先' : '环境过静 · 等待人声');
         lv = formatLive();
         break;
       case 'model':
@@ -510,7 +523,7 @@
     setLiveSub(ls);
     setLive(lv);
     const isLive = (S.stage === 'fast' || S.stage === 'model');
-    document.body.classList.toggle('hot', isLive && S.targetPct >= 60 && (S.stage === 'model' || S.fastActive));
+    document.body.classList.toggle('hot', isLive && S.targetPct >= ALARM_PCT && (S.stage === 'model' || (!ANDROID && S.fastActive)));
     document.body.classList.toggle('stopped', S.stage === 'stopped');
     updateButtons();
     updateMicroUI();
@@ -529,13 +542,14 @@
     if (S.stage === 'model' && S.modelPct != null) {
       txt = `AASIST4 ${fmt1(S.models.aasist4)} · SPECTRA ${fmt1(S.models.spectra)} → 融合 ${S.modelPct.toFixed(1)} · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'fast' || S.stage === 'starting') {
-      txt = `AASIST4 — · SPECTRA — → 融合 待复核 · 输入 ${rmsTxt()}`;
+      txt = ANDROID ? `AASIST4 — · SPECTRA — → 双旗舰复核中 · 输入 ${rmsTxt()}`
+        : `AASIST4 — · SPECTRA — → 融合 待复核 · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'stopped' && S.modelCount > 0) {
       txt = `本次复核 ${S.modelCount} 窗 · 真唱 ${pad2(S.counts.real)} / 假唱 ${pad2(S.counts.fake)} · 结果保存在网页端`;
     } else if (S.stage === 'error') {
       txt = '实时检测已中止 · 请检查输入源或本地服务';
     } else {
-      txt = 'AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音';
+      txt = 'AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 70% 触发报警 · 等待声音';
     }
     setText(el, txt);
     el.title = txt;
@@ -1000,12 +1014,32 @@
       if (S.currentKind) { S.currentKind = null; updateKindUI(); }
     } else if (!S.currentKind) updateKindUI();
 
+    if (ANDROID) {
+      // 安卓端主码表只显示端侧双旗舰模型分，快速声学启发式仅用于判断有没有人声，
+      // 不把启发式分数当成 P(AI) 显示（与桌面 v1.53 口径一致）。
+      if (S.stage !== 'model') {
+        S.targetPct = 0; S.hasScore = false;
+        setLiveSub(S.fastActive ? '端侧双旗舰复核中 · 等待首窗' : '环境过静 · 等待人声');
+        applyDynamicText();
+        setEyebrow('AI 倾向 · ANALYZING');
+        document.body.classList.remove('hot');
+      } else if (!msg.active && S.silentStreak >= 8) {
+        S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = false;
+        S.currentKind = null; updateKindUI();
+        setEyebrow('AI 倾向 · ANALYZING');
+        applyDynamicText(); setLiveSub('环境过静 · 等待人声');
+        document.body.classList.remove('hot');
+      }
+      updateMicroUI();
+      return;
+    }
+
     if (S.stage !== 'model') {
       S.targetPct = msg.active ? p : 0;
       S.hasScore = true;
       applyDynamicText();
       setLiveSub(S.fastActive ? '快速初筛 · 速度优先' : '环境过静 · 等待人声');
-      document.body.classList.toggle('hot', S.fastActive && S.targetPct >= 60);
+      document.body.classList.toggle('hot', S.fastActive && S.targetPct >= ALARM_PCT);
     } else {
       if (!msg.active && S.silentStreak >= 8) {
         S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = true;
@@ -1056,7 +1090,7 @@
     setEyebrow('AI 倾向 · LIVE FUSION');
     applyDynamicText();
     setLiveSub(`双旗舰复核中 · ${S.modelCount} 窗`);
-    document.body.classList.toggle('hot', S.targetPct >= 60);
+    document.body.classList.toggle('hot', S.targetPct >= ALARM_PCT);
     updateMicroUI();
     updateFooter();
   }
@@ -1075,7 +1109,7 @@
       if (msg.session_id) S.isLite = true;
       if (S.stage === 'starting') { S.stage = 'fast'; S.fastActive = false; S.hasScore = false; S.targetPct = 0; }
       refreshPrimary();
-      if (ANDROID && S.running) setLiveSub('原生采集已接通 · 等待首个声学窗口');
+      if (ANDROID && S.running) setLiveSub('端侧双旗舰复核中 · 等待首窗');
     } else if (msg.type === 'mic_fast') onFast(msg);
     else if (msg.type === 'mic_kind') onKind(msg);
     else if (msg.type === 'mic_window') onWindow(msg);
@@ -1741,7 +1775,7 @@
   }, 300);
 
   // ------------------------------------------------------------------ //
-  // 热度警报：可疑度达到 60% 即报警，越高整体配色越红 + 黄色三角警示闪烁
+  // 热度警报：可疑度达到 70% 即报警，越高整体配色越红 + 黄色三角警示闪烁
   // ------------------------------------------------------------------ //
   function applyHeat(heat) {
     const q = Math.round(clamp(heat, 0, 1) * 100) / 100;
@@ -1768,7 +1802,7 @@
     if (badge) {
       badge.classList.toggle('on', on);
       badge.classList.toggle('crit', crit);
-      badge.title = on ? `警报：可疑度 ${pctNow.toFixed(1)}% · 已触发 60% 报警线` : '警报：可疑度达到 60% 时触发';
+      badge.title = on ? `警报：可疑度 ${pctNow.toFixed(1)}% · 已触发 ${ALARM_PCT}% 报警线` : `警报：可疑度达到 ${ALARM_PCT}% 时触发`;
     }
   }
 
@@ -1781,7 +1815,7 @@
     x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
     return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
   }
-  // 指针码表：弧线刻度 -122°…+122°，60%（+24.4°）起进入红区
+  // 指针码表：弧线刻度 -122°…+122°，70%（+48.8°）起进入红区
   function buildDialSvg() {
     const svg = $('dialSvg');
     if (!svg) return;
@@ -1794,12 +1828,13 @@
     let h = '';
     h += `<path class="d-arc" d="${arc(-122, 122, 38)}"/>`;
     h += `<path class="d-inner" d="${arc(-122, 122, 29.5)}"/>`;
-    h += `<path class="d-red" d="${arc(24.4, 122, 38)}"/>`;
+    const redStart = -122 + clamp(ALARM_PCT, 0, 100) / 100 * 244;
+    h += `<path class="d-red" d="${arc(redStart, 122, 38)}"/>`;
     for (let i = 0; i <= 20; i++) {
       const a = -122 + i / 20 * 244;
       const major = i % 5 === 0;
       const p1 = pol(a, major ? 32.8 : 35.2), p2 = pol(a, 39.3);
-      const cls = 'd-tick' + (major ? '' : ' minor') + (i >= 12 ? ' hot' : '');
+      const cls = 'd-tick' + (major ? '' : ' minor') + ((i / 20 * 100) >= ALARM_PCT - 0.001 ? ' hot' : '');
       h += `<line class="${cls}" x1="${p1[0].toFixed(2)}" y1="${p1[1].toFixed(2)}" x2="${p2[0].toFixed(2)}" y2="${p2[1].toFixed(2)}"/>`;
     }
     svg.innerHTML = h;
@@ -2097,10 +2132,18 @@
     const jack = $('btnSource') && $('btnSource').querySelector('small');
     if (jack) jack.textContent = 'INPUT JACK · 声音输入通道（手机麦克风 / 设备播放内录）';
     const ml = $('microLine');
-    if (ml) ml.textContent = '端侧离线双旗舰 · 手机麦克风 / 设备播放内录 · 60% 触发报警';
-    if ($('btnOverlay')) $('btnOverlay').addEventListener('click', () => {
-      if (!(S.running && !S.starting)) { showToast('请先开始实时检测，再开启悬浮码表', 'warn'); return; }
+    if (ml) ml.textContent = '端侧离线双旗舰 · 手机麦克风 / 设备播放内录 · 70% 触发报警';
+    const launchOverlayFromUi = () => {
+      if (!(S.running && !S.starting)) {
+        showToast('请先点下方「开始检测」，再开启悬浮码表', 'warn');
+        const tb = $('btnToggle');
+        if (tb && tb.scrollIntoView) { try { tb.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* ignore */ } }
+        return;
+      }
       try { NativeBridge.launchOverlay(); } catch (e) { showToast('无法开启悬浮码表：' + (e && e.message ? e.message : e), 'warn'); }
+    };
+    ['btnOverlay', 'btnOverlayFab'].forEach((id) => {
+      if ($(id)) $(id).addEventListener('click', launchOverlayFromUi);
     });
     document.querySelectorAll('.android-dock [data-page]').forEach((b) => {
       b.addEventListener('click', () => {

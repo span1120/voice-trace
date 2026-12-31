@@ -152,9 +152,9 @@ object LiveSuspicion {
 
     fun level(index: Double): String = when {
         index >= 80.0 -> "高度可疑"
-        index >= 60.0 -> "可疑偏高"
-        index >= 40.0 -> "需要留意"
-        index >= 20.0 -> "可疑度偏低"
+        index >= 70.0 -> "可疑偏高"
+        index >= 50.0 -> "需要留意"
+        index >= 30.0 -> "可疑度偏低"
         else -> "暂未见异常"
     }
 }

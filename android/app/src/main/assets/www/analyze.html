@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 文件鉴定</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.43.0">
+<link rel="stylesheet" href="/static/android.css?v=1.53.0">
 </head>
 <body class="page-body">
 <div class="page-wrap">
@@ -141,7 +141,7 @@
   function toneClass(t) { return ['warn', 'ok', 'mid', 'info', 'muted'].includes(t) ? t : 'info'; }
   function renderReport(d) {
     const p = Number(d.p_ai) || 0;
-    const color = p >= 80 ? '#FF4050' : (p >= 60 ? '#FF7A45' : (p >= 40 ? '#FFB23E' : '#3DE2FF'));
+    const color = p >= 80 ? '#FF4050' : (p >= 70 ? '#FF7A45' : (p >= 50 ? '#FFB23E' : '#3DE2FF'));
     const models = d.models || {};
     const aOn = models.aasist4 && models.aasist4.available, sOn = models.spectra && models.spectra.available, sofOn = models.sofia && models.sofia.available;
     const modeLabel = d.mode === 'dual_flagship_int8' ? '双旗舰 INT8 端侧融合' : (d.mode === 'flagship_partial_int8' ? '单旗舰 INT8 端侧复核' : (d.mode === 'sofia_only' ? '仅 SOFIA 旁证' : '仅声学初筛（未安装双旗舰）'));
@@ -156,12 +156,12 @@
       if (w.aasist4_pct != null) sub.push('A' + Math.round(w.aasist4_pct));
       if (w.spectra_pct != null) sub.push('S' + Math.round(w.spectra_pct));
       if (w.sofia_pct != null) sub.push('F' + Math.round(w.sofia_pct));
-      winHtml += `<div class="win-cell${v >= 60 ? ' hi' : ''}"><div class="t">W${String(i + 1).padStart(2, '0')} · ${Number(w.t_s).toFixed(1)}s</div><div class="p">${v == null ? '—' : Number(v).toFixed(1) + '%'}</div><div class="fmt">${esc(sub.join(' / ') || 'DSP')}</div></div>`;
+      winHtml += `<div class="win-cell${v >= 70 ? ' hi' : ''}"><div class="t">W${String(i + 1).padStart(2, '0')} · ${Number(w.t_s).toFixed(1)}s</div><div class="p">${v == null ? '—' : Number(v).toFixed(1) + '%'}</div><div class="fmt">${esc(sub.join(' / ') || 'DSP')}</div></div>`;
     });
     const modelBits = [];
-    if (aOn) modelBits.push(`<span class="tag ${models.aasist4.p_fake_pct >= 60 ? 'warn' : 'info'}">AASIST4 ${Number(models.aasist4.p_fake_pct).toFixed(1)}% · logit ${Number(models.aasist4.score_mean).toFixed(2)}</span>`);
-    if (sOn) modelBits.push(`<span class="tag ${models.spectra.p_fake_pct >= 60 ? 'warn' : 'info'}">Spectra ${Number(models.spectra.p_fake_pct).toFixed(1)}% · logit ${Number(models.spectra.score_mean).toFixed(2)}</span>`);
-    if (sofOn) modelBits.push(`<span class="tag ${models.sofia.p_fake_pct >= 60 ? 'warn' : 'mid'}">SOFIA ${Number(models.sofia.p_fake_pct).toFixed(1)}%</span>`);
+    if (aOn) modelBits.push(`<span class="tag ${models.aasist4.p_fake_pct >= 70 ? 'warn' : 'info'}">AASIST4 ${Number(models.aasist4.p_fake_pct).toFixed(1)}% · logit ${Number(models.aasist4.score_mean).toFixed(2)}</span>`);
+    if (sOn) modelBits.push(`<span class="tag ${models.spectra.p_fake_pct >= 70 ? 'warn' : 'info'}">Spectra ${Number(models.spectra.p_fake_pct).toFixed(1)}% · logit ${Number(models.spectra.score_mean).toFixed(2)}</span>`);
+    if (sofOn) modelBits.push(`<span class="tag ${models.sofia.p_fake_pct >= 70 ? 'warn' : 'mid'}">SOFIA ${Number(models.sofia.p_fake_pct).toFixed(1)}%</span>`);
     const modeTag = d.mode === 'dsp_only' ? '<span class="tag warn">仅声学初筛 · 请导入双旗舰模型包</span>' : `<span class="tag ok">${esc(modeLabel)}</span>`;
     $('report').innerHTML = `
       <section class="panel">
@@ -170,7 +170,7 @@
           <div class="score-ring" style="--v:${Math.max(0, Math.min(100, p)).toFixed(1)};--c:${color}"><div class="val">${p.toFixed(1)}<small>%</small></div></div>
           <div class="score-info">
             <div class="verdict">${esc(d.verdict || '')}</div>
-            <div class="sub">综合 AI 倾向概率（0–100%），由端侧模型与声学旁证给出。60% 为报警线，80% 为高危线；数值是技术参考，不是对个人的定性。</div>
+            <div class="sub">综合 AI 倾向概率（0–100%），由端侧模型与声学旁证给出。70% 为报警线，80% 为高危线；数值是技术参考，不是对个人的定性。</div>
             <div style="margin-top:8px">${modeTag}${modelBits.join('')}</div>
           </div>
         </div>

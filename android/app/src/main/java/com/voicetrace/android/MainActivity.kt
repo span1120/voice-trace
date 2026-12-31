@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
                 .put("playbackSupported", Build.VERSION.SDK_INT >= 29)
                 .put("running", CaptureController.running)
                 .put("source", CaptureController.source.key)
-                .put("version", "1.43.0").toString()
+                .put("version", "1.53.0").toString()
 
         @JavascriptInterface
         fun toast(message: String) { runOnUiThread { toast(message) } }
