@@ -16,7 +16,8 @@
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const pad2 = (n) => String(Math.max(0, Math.round(Number(n) || 0))).padStart(2, '0');
-  const ALARM_PCT = 60;   // 可疑度达到 60% 即触发报警（黄色三角警示 + 红光 + 闪烁）
+  let ALARM_PCT = 70;     // 可疑度达到 70% 即触发报警（黄色三角警示 + 红光 + 闪烁），由后端 mic_ready 同步
+  let ALARM_OFF_PCT = 60; // 已报警后回落到 60% 以下解除（迟滞区间 60–70）
   const CRIT_PCT = 80;    // 80% 以上进入强警报态，闪烁与红光加强
   const ROLL_SR = 16000, ROLL_MAX_SECONDS = 180, ROLL_MAX = ROLL_SR * ROLL_MAX_SECONDS; // 最近 3 分钟滚动音频缓存
   const WAVE_SPAN = 6144; // 屏幕波形取最近 0.384 秒真实采样
@@ -292,7 +293,7 @@
     if (sparks.length > 90) return;
     const half = rigW * (0.22 + Math.random() * 0.20);
     const side = Math.random() < 0.5 ? -1 : 1;
-    const warm = S.targetPct >= 60 && Math.random() < 0.32;
+    const warm = S.targetPct >= ALARM_OFF_PCT && Math.random() < 0.32;
     sparks.push({
       x: W / 2 + side * half,
       y: rigTop + rigH * (0.60 + Math.random() * 0.33),
@@ -371,16 +372,19 @@
 
   function levelInfo(v) {
     v = clamp(Number(v) || 0, 0, 100);
-    if (v >= 80) return { label: '高度可疑', color: '#FF7C8A' };
-    if (v >= 60) return { label: '可疑偏高', color: '#FFB36B' };
-    if (v >= 40) return { label: '需要留意', color: '#FFD27A' };
-    if (v >= 20) return { label: '可疑度偏低', color: '#7CE8DB' };
+    if (v >= CRIT_PCT) return { label: '高度可疑', color: '#FF7C8A' };
+    if (v >= ALARM_PCT) return { label: '可疑偏高', color: '#FFB36B' };
+    if (v >= 50) return { label: '需要留意', color: '#FFD27A' };
+    if (v >= 30) return { label: '可疑度偏低', color: '#7CE8DB' };
     return { label: '暂未见异常', color: '#8EEFC9' };
   }
   function zoneText(v) {
-    if (v >= 70) return '已越过 60% 报警线 · 70–100 高疑区间';
-    if (v >= ALARM_PCT) return '已越过 60% 报警线 · 60–70 可疑区间';
-    if (v >= 50) return '高于 50% 真假分界 · 尚未达到 60% 报警线';
+    const on = Math.round(ALARM_PCT);
+    const off = Math.round(ALARM_OFF_PCT);
+    const crit = Math.max(on + 10, CRIT_PCT);
+    if (v >= crit) return `已越过 ${on}% 报警线 · ${crit}–100 高疑区间`;
+    if (v >= ALARM_PCT) return `已越过 ${on}% 报警线 · ${on}–${crit} 可疑区间`;
+    if (v >= 50) return `高于 50% 真假分界 · 尚未达到 ${on}% 报警线`;
     if (v >= 30) return '低于 50% 真假分界 · 30–50 证据不足区间';
     return '低于 50% 真假分界 · 更倾向真实';
   }
@@ -461,7 +465,7 @@
     if (S.stage === 'fast') {
       if (S.fastActive) {
         setVerdict('分析中…', '#BFD4E6');
-        setSub('双旗舰模型分析中 · 约 4 秒后给出首个 AI 倾向结果');
+        setSub('双旗舰模型分析中 · 约 5–6 秒后给出首个 AI 倾向结果');
       } else {
         setVerdict('环境过静', '#C9DCEC');
         setSub('未检测到有效人声 · 请确认输入源与音量');
@@ -470,7 +474,7 @@
       const info = levelInfo(S.targetPct);
       setVerdict(info.label, info.color);
       let z = zoneText(S.targetPct);
-      if (S.alarm && S.targetPct < ALARM_PCT) z = '报警保持中 · 稳定分回落至 50–60 仍延续警示，低于 50 解除';
+      if (S.alarm && S.targetPct < ALARM_PCT) z = `报警保持中 · 稳定分回落至 ${Math.round(ALARM_OFF_PCT)}–${Math.round(ALARM_PCT)}% 仍延续警示，低于 ${Math.round(ALARM_OFF_PCT)}% 解除`;
       else if (S.scoreWindows > 1) z += ` · ${S.scoreWindows} 窗稳定`;
       if (S.separated) z += ' · 人声分离复核';
       setSub(z);
@@ -534,13 +538,13 @@
       const stab = S.scoreWindows > 1 ? `稳定 ${S.modelPct.toFixed(1)}` : `融合 ${S.modelPct.toFixed(1)}`;
       txt = `AASIST4 ${fmt1(S.models.aasist4)} · SPECTRA ${fmt1(S.models.spectra)} → ${stab}${extra} · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'fast' || S.stage === 'starting') {
-      txt = `双旗舰分析中 · 约 4 秒出首个结果 · 输入 ${rmsTxt()}`;
+      txt = `双旗舰分析中 · 约 5–6 秒出首个结果 · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'stopped' && S.modelCount > 0) {
       txt = `本次复核 ${S.modelCount} 窗 · 真唱 ${pad2(S.counts.real)} / 假唱 ${pad2(S.counts.fake)} · 结果保存在网页端`;
     } else if (S.stage === 'error') {
       txt = '实时检测已中止 · 请检查输入源或本地服务';
     } else {
-      txt = 'AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音';
+      txt = `AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · ${Math.round(ALARM_PCT)}% 触发报警 · 等待声音`;
     }
     setText(el, txt);
     el.title = txt;
@@ -1200,6 +1204,9 @@
     if (msg.type === 'mic_ready') {
       if (msg.session_id) S.isLite = true;
       S.liveSep = msg.live_separation === true;
+      if (Number.isFinite(Number(msg.alarm_on_pct))) ALARM_PCT = clamp(Number(msg.alarm_on_pct), 50, 95);
+      if (Number.isFinite(Number(msg.alarm_off_pct))) ALARM_OFF_PCT = clamp(Number(msg.alarm_off_pct), 40, ALARM_PCT - 1);
+      syncAlarmScale();
       if (S.stage === 'starting') { S.stage = 'fast'; S.fastActive = false; S.hasScore = false; S.targetPct = 0; }
       refreshPrimary();
     } else if (msg.type === 'mic_fast') onFast(msg);
@@ -1776,7 +1783,7 @@
   }, 300);
 
   // ------------------------------------------------------------------ //
-  // 热度警报：可疑度达到 60% 即报警，越高整体配色越红 + 黄色三角警示闪烁
+  // 热度警报：可疑度达到 70%（后端下发 alarm_on_pct）即报警，越高整体配色越红 + 黄色三角警示闪烁
   // ------------------------------------------------------------------ //
   function applyHeat(heat) {
     const q = Math.round(clamp(heat, 0, 1) * 100) / 100;
@@ -1803,7 +1810,7 @@
     if (badge) {
       badge.classList.toggle('on', on);
       badge.classList.toggle('crit', crit);
-      badge.title = on ? `警报：可疑度 ${pctNow.toFixed(1)}% · 已触发 60% 报警线` : '警报：可疑度达到 60% 时触发';
+      badge.title = on ? `警报：可疑度 ${pctNow.toFixed(1)}% · 已触发 ${Math.round(ALARM_PCT)}% 报警线` : `警报：可疑度达到 ${Math.round(ALARM_PCT)}% 时触发`;
     }
   }
 
@@ -1816,7 +1823,7 @@
     x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
     return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
   }
-  // 指针码表：弧线刻度 -122°…+122°，60%（+24.4°）起进入红区
+  // 指针码表：弧线刻度 -122°…+122°，报警线（默认 70%，由后端 alarm_on_pct 同步）起进入红区
   function buildDialSvg() {
     const svg = $('dialSvg');
     if (!svg) return;
@@ -1829,15 +1836,26 @@
     let h = '';
     h += `<path class="d-arc" d="${arc(-122, 122, 38)}"/>`;
     h += `<path class="d-inner" d="${arc(-122, 122, 29.5)}"/>`;
-    h += `<path class="d-red" d="${arc(24.4, 122, 38)}"/>`;
+    const redStart = -122 + clamp(ALARM_PCT, 0, 100) / 100 * 244;
+    h += `<path class="d-red" d="${arc(redStart.toFixed(2), 122, 38)}"/>`;
     for (let i = 0; i <= 20; i++) {
       const a = -122 + i / 20 * 244;
       const major = i % 5 === 0;
       const p1 = pol(a, major ? 32.8 : 35.2), p2 = pol(a, 39.3);
-      const cls = 'd-tick' + (major ? '' : ' minor') + (i >= 12 ? ' hot' : '');
+      const cls = 'd-tick' + (major ? '' : ' minor') + ((i / 20 * 100) >= ALARM_PCT - 0.001 ? ' hot' : '');
       h += `<line class="${cls}" x1="${p1[0].toFixed(2)}" y1="${p1[1].toFixed(2)}" x2="${p2[0].toFixed(2)}" y2="${p2[1].toFixed(2)}"/>`;
     }
     svg.innerHTML = h;
+  }
+  function syncAlarmScale() {
+    const tick = document.querySelector('.mtick');
+    if (tick) tick.style.left = `${clamp(ALARM_PCT, 0, 100)}%`;
+    const mid = document.querySelector('.mscale .mid');
+    if (mid) mid.textContent = `${Math.round(ALARM_PCT)}% 报警线`;
+    buildDialSvg();
+    updateMicroUI();
+    lastHeatKey = '';
+    applyHeat(S.heat || 0);
   }
   const eqBars = (() => { const e = $('eq'); return e ? Array.from(e.querySelectorAll('i')) : []; })();
   let lastEqAt = 0;

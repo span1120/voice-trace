@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 极速轻量版</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/lite.css?v=1.52.0">
+<link rel="stylesheet" href="/static/lite.css?v=1.53.0">
 </head>
 <body class="lite-body">
 <div class="bg-layer bg-grid"></div>
@@ -65,7 +65,7 @@
         <div class="card-head">
           <div>
             <h2>实时声音可疑度</h2>
-            <p>声音接入后先显示电平并录制切片；约 4 秒后双旗舰模型给出首个 AI 倾向结果，之后每 1.5 秒更新。</p>
+            <p>声音接入后先显示电平并录制切片；约 5–6 秒后双旗舰模型给出首个 AI 倾向结果，之后每 0.75 秒更新。</p>
           </div>
           <span id="speedBadge" class="speed-badge"><i></i>双旗舰模型</span>
         </div>
@@ -100,7 +100,7 @@
           <div class="gauge-readout">
             <div class="readout-num"><span id="bigScore">0</span><small>%</small></div>
             <div id="scoreLabel" class="score-label">等待声音输入</div>
-            <div id="gaugeStage" class="gauge-stage">双旗舰模型分析中 · 约 4 秒出首个结果</div>
+            <div id="gaugeStage" class="gauge-stage">双旗舰模型分析中 · 约 5–6 秒出首个结果</div>
           </div>
           <div class="gauge-legend"><span>0 · 暂未见异常</span><span>声音可疑 → 指针向右</span><span>100 · 高度可疑</span></div>
         </div>
@@ -113,7 +113,7 @@
           <span id="liveKindBadge" class="kind-badge waiting" title="自动识别当前声音更像唱歌还是说话"><i></i><span id="liveKindText">当前类型：待识别</span></span>
           <span id="liveTimer" class="live-timer mono">00:00.0</span>
         </div>
-        <div id="liveStatus" class="live-status">点击“开始检测”。在上方「声音输入」里二选一：麦克风 / 虚拟跳线，或直接选择「应用声音」监听某个应用发到扬声器的声音（无需安装虚拟声卡，不占用麦克风）。实时检测会边算边录：每 1.5 秒复核一个 4 秒窗口，自动把有效人声存成切片并按结果放进下方「真唱表单 / 假唱表单」，点击「收听」即可回放。</div>
+        <div id="liveStatus" class="live-status">点击“开始检测”。在上方「声音输入」里二选一：麦克风 / 虚拟跳线，或直接选择「应用声音」监听某个应用发到扬声器的声音（无需安装虚拟声卡，不占用麦克风）。实时检测会边算边录：每 0.75 秒复核一个 4 秒窗口，自动把有效人声存成切片并按结果放进下方「真唱表单 / 假唱表单」，点击「收听」即可回放。</div>
         <div class="meter-row">
           <span id="liveLatency" class="mini-stat">耗时 — ms</span>
           <span id="liveRms" class="mini-stat">电平 — dB</span>
@@ -149,7 +149,7 @@
       <div class="clip-board-head">
         <div>
           <h3>实时录制 · 真唱 / 假唱表单</h3>
-          <p>边检测边录制：双旗舰模型每 1.5 秒复核最近 4.04 秒声音，<b>有效人声窗口</b>会自动保存为 WAV 切片并按融合 AI 倾向放入对应表单（相邻窗口有重叠）。以完整版 50% 分界：<b class="txt-real">AI 倾向 &lt; 50% → 真唱表单</b>，<b class="txt-fake">≥ 50% → 假唱表单</b>；30–50% 属于完整版「证据不足」区间，仍保留切片供回听。每条切片自动标注「唱歌 / 说话」，点击「收听」即可播放。</p>
+          <p>边检测边录制：双旗舰模型每 0.75 秒复核最近 4.04 秒声音，<b>有效人声窗口</b>会自动保存为 WAV 切片并按融合 AI 倾向放入对应表单（相邻窗口有重叠）。以完整版 50% 分界：<b class="txt-real">AI 倾向 &lt; 50% → 真唱表单</b>，<b class="txt-fake">≥ 50% → 假唱表单</b>；30–50% 属于完整版「证据不足」区间，仍保留切片供回听。每条切片自动标注「唱歌 / 说话」，点击「收听」即可播放。</p>
         </div>
         <div class="clip-board-tools">
           <button id="btnClearClips" class="btn btn-ghost btn-sm" title="清空下方真唱和假唱表单（不会停止正在进行的检测）">清空表单</button>
@@ -254,6 +254,6 @@
 </div>
 
 <div id="liteToast" class="lite-toast hidden" role="status" aria-live="polite"></div>
-<script src="/static/lite.js?v=1.52.0"></script>
+<script src="/static/lite.js?v=1.53.0"></script>
 </body>
 </html>

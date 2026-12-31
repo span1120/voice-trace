@@ -954,7 +954,7 @@ function renderHome() {
         <div class="eyebrow">LIVE MIC · 实时声纹听诊</div>
         <div class="mic-wave">${Array.from({ length: 28 }).map((_, i) => `<i style="height:${8 + ((i * 7) % 18)}px"></i>`).join('')}</div>
         <div class="m-title">声音一接入，可疑度码表就动</div>
-        <p>声音接入后先显示输入电平并录制切片；约 4 秒后 AASIST4 + Spectra-AASIST3 双旗舰给出首个 AI 倾向结果，之后每 1.5 秒推进一窗（近因加权 3 窗稳定 + 报警迟滞）。支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线，以及直接监听某个应用的声音；停止后仍生成完整报告，录音可保存或剪辑另存为。首窗前的 0.75 秒声学初筛只作电平/曲线参考，不等同于双旗舰 AI 概率，也不会触发 AI 报警。</p>
+        <p>声音接入后先显示输入电平并录制切片；约 5–6 秒后 AASIST4 + Spectra-AASIST3 双旗舰给出首个 AI 倾向结果，之后每 0.75 秒推进一窗（近因加权 3 窗稳定 + 报警迟滞，默认 70% 报警、60% 解除）。支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线，以及直接监听某个应用的声音；停止后仍生成完整报告，录音可保存或剪辑另存为。首窗前的 0.75 秒声学初筛只作电平/曲线参考，不等同于双旗舰 AI 概率，也不会触发 AI 报警。</p>
         <button class="btn btn-mic btn-lg" id="micBtn" type="button" title="选择实体麦克风或虚拟声卡/跳线通道，实时检测并可保存/剪辑录音">${icon('mic', 17)} 开始实时检测</button>
         <button class="btn btn-ghost btn-lg rec-side-btn" id="recBtnSide" type="button">${icon('mic', 17)} 录音鉴定（可选虚拟声卡 / 跳线）</button>
       </div>
@@ -6089,22 +6089,23 @@ async function renderHistory(token) {
    实时麦克风
    ========================================================================== */
 const MIC_SPEEDO = { W: 480, H: 300, cx: 240, cy: 168, R: 134, start: Math.PI * 5 / 6, sweep: Math.PI * 4 / 3 };
-const MIC_CHART_HINT_FAST = '声学初筛 0.25 s/次仅作参考（非 AI 概率）；约 4 秒后双旗舰模型接管主表盘';
+let MIC_ALARM_PCT = 70; // 由后端 mic_ready.alarm_on_pct 同步
+const MIC_CHART_HINT_FAST = '声学初筛 0.25 s/次仅作参考（非 AI 概率）；约 5–6 秒后双旗舰模型接管主表盘';
 function micColorFor(pct) {
   const v = clamp(Number(pct) || 0, 0, 100);
   if (v >= 80) return '#ff5f6d';
-  if (v >= 60) return '#ff9f5a';
-  if (v >= 40) return '#f4c45c';
-  if (v >= 20) return '#58d8d0';
+  if (v >= MIC_ALARM_PCT) return '#ff9f5a';
+  if (v >= 50) return '#f4c45c';
+  if (v >= 30) return '#58d8d0';
   return '#35e0c8';
 }
 function micVerdictFor(pct, active = true) {
   if (!active) return '等待声音';
   const v = clamp(Number(pct) || 0, 0, 100);
   if (v >= 80) return '高度可疑';
-  if (v >= 60) return '可疑偏高';
-  if (v >= 40) return '需要留意';
-  if (v >= 20) return '可疑度偏低';
+  if (v >= MIC_ALARM_PCT) return '可疑偏高';
+  if (v >= 50) return '需要留意';
+  if (v >= 30) return '可疑度偏低';
   return '暂未见异常';
 }
 function openMic() {
@@ -6441,7 +6442,7 @@ function beginAppCapture(pid, label) {
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (!msg) return;
       if (msg.type === 'app_audio_ready') {
-        if (mm.active) micSetStatus(`已通过应用「${label}」开始采集（无需虚拟声卡、不占用麦克风）· 正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。应用暂停播放时会自动按静音处理。`);
+        if (mm.active) micSetStatus(`已通过应用「${label}」开始采集（无需虚拟声卡、不占用麦克风）· 正在录制切片并由双旗舰模型分析：约 5–6 秒后给出首个 AI 倾向结果，之后每 0.75 秒更新。应用暂停播放时会自动按静音处理。`);
       } else if (msg.type === 'app_audio_error') {
         mm.sending = false;
         micSetStatus(msg.message || '无法监听该应用的声音，请刷新设备后重试。', true);
@@ -6503,7 +6504,7 @@ function beginCapture() {
   m.src.connect(proc); proc.connect(m.ctx.destination);
   micSetButtons('active');
   startMicGaugeLoop();
-  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。`);
+  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 正在录制切片并由双旗舰模型分析：约 5–6 秒后给出首个 AI 倾向结果，之后每 0.75 秒更新。`);
   const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
   m.timer = setInterval(tick, 300); tick();
 }
@@ -6545,8 +6546,9 @@ function handleMicMessage(ev) {
   let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
   if (msg.type === 'mic_ready') {
     m.liveSep = msg.live_separation === true;
+    if (Number.isFinite(Number(msg.alarm_on_pct))) MIC_ALARM_PCT = clamp(Number(msg.alarm_on_pct), 50, 95);
     if (!m.active) micSetStatus('通道已就绪，正在启动采集…');
-    else if (m.liveSep && !m.firstModelStatusShown) micSetStatus('已启用 GPU 实时人声分离：先分离人声再送双旗舰模型，每窗约 4 秒、每 1.5 秒推进；首窗结果约 4 秒后显示，间奏/无人声短暂保持、连续两窗无人声自动清空旧分。');
+    else if (m.liveSep && !m.firstModelStatusShown) micSetStatus('已启用 GPU 实时人声分离：先分离人声再送双旗舰模型，每窗约 4 秒、每 0.75 秒推进；首窗结果约 5–6 秒后显示，间奏/无人声短暂保持、连续两窗无人声自动清空旧分。');
     return;
   }
   if (msg.type === 'mic_fast') {
@@ -6563,7 +6565,7 @@ function handleMicMessage(ev) {
     $('#micLatency').textContent = `${Number(msg.latency_ms || 0).toFixed(1)} ms`;
     if (!m.gotFirstFast) {
       m.gotFirstFast = true;
-      if (m.fastActive) micSetStatus('已采集到声音，正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。');
+      if (m.fastActive) micSetStatus('已采集到声音，正在录制切片并由双旗舰模型分析：约 5–6 秒后给出首个 AI 倾向结果，之后每 0.75 秒更新。');
       else micSetStatus('已采集到音频，但当前声音过小或没有有效人声；请确认所选麦克风 / 虚拟通道 / 应用声音与输入音量。');
     }
     if (m.modelPct == null) {
@@ -6629,7 +6631,7 @@ function handleMicMessage(ev) {
       const tag = `${msg.separated ? ' · 人声分离' : ''}${Number(msg.score_windows) > 1 ? ' · ' + msg.score_windows + ' 窗稳定' : ''}`;
       ms.className = 'is-ready'; ms.textContent = `稳定 ${m.modelPct.toFixed(1)}%${tag} · ${msg.latency_ms} ms`;
     }
-    const hint = $('#micChartHint'); if (hint) hint.textContent = '双旗舰模型复核 1.5 s/次（菱形点，近因加权 3 窗稳定）· 青色细线为声学初筛参考（非 AI 概率）';
+    const hint = $('#micChartHint'); if (hint) hint.textContent = '双旗舰模型复核 0.75 s/次（菱形点，近因加权 3 窗稳定）· 青色细线为声学初筛参考（非 AI 概率）';
     if (!m.firstModelStatusShown) {
       m.firstModelStatusShown = true;
       if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由稳定可疑度主导；说完后点击「停止并生成完整报告」。');

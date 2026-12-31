@@ -5,6 +5,9 @@
   const $ = (id) => document.getElementById(id);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  let ALARM_PCT = 70;      // 报警线，由后端 mic_ready 的 alarm_on_pct 同步
+  let ALARM_OFF_PCT = 60;  // 回落到该值以下解除报警
+  const CRIT_PCT = 80;
 
   // ------------------------------------------------------------------ //
   // 全局状态
@@ -237,10 +240,10 @@
 
   function levelInfo(p) {
     const v = clamp(Number(p) || 0, 0, 100);
-    if (v >= 80) return { label: '高度可疑', color: '#ff5f6d', cls: 'hot' };
-    if (v >= 60) return { label: '可疑偏高', color: '#ff8f5e', cls: 'warm' };
-    if (v >= 40) return { label: '需要留意', color: '#f6b756', cls: 'warm' };
-    if (v >= 20) return { label: '可疑度偏低', color: '#46d4ca', cls: '' };
+    if (v >= CRIT_PCT) return { label: '高度可疑', color: '#ff5f6d', cls: 'hot' };
+    if (v >= ALARM_PCT) return { label: '可疑偏高', color: '#ff8f5e', cls: 'warm' };
+    if (v >= 50) return { label: '需要留意', color: '#f6b756', cls: 'warm' };
+    if (v >= 30) return { label: '可疑度偏低', color: '#46d4ca', cls: '' };
     return { label: '暂未见异常', color: '#2ee6a8', cls: '' };
   }
 
@@ -371,7 +374,7 @@
     state.currentKind = null;
     state.lastKindAt = 0;
     setKindBadge(null, '当前类型：待识别');
-    setGauge(0, { idle: true, label: '正在连接声音输入…', stageText: '双旗舰模型分析中 · 约 4 秒出首个结果', spark: false });
+    setGauge(0, { idle: true, label: '正在连接声音输入…', stageText: '双旗舰模型分析中 · 约 5–6 秒出首个结果', spark: false });
     ['cHf', 'cPurity', 'cPeriod', 'cProsody'].forEach((id) => { if ($(id)) $(id).textContent = '0'; });
     ['bHf', 'bPurity', 'bPeriod', 'bProsody'].forEach((id) => { if ($(id)) { $(id).style.width = '0%'; $(id).className = ''; } });
     ['mAi', 'mSp'].forEach((id) => { if ($(id)) $(id).textContent = '—'; });
@@ -463,7 +466,7 @@
       const x = xOf(p.t), y = yOf(p.pct);
       ctx.beginPath();
       ctx.arc(x, y, 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = p.pct >= 60 ? '#ff5f6d' : '#a78bfa';
+      ctx.fillStyle = p.pct >= ALARM_PCT ? '#ff5f6d' : '#a78bfa';
       ctx.fill();
     });
     const last = pts[pts.length - 1];
@@ -500,7 +503,7 @@
     const a = (angleFor(pct) * Math.PI) / 180;
     const tipX = cx + 128 * scale * Math.cos(a);
     const tipY = cy + 128 * scale * Math.sin(a);
-    const count = pct >= 80 ? 6 : pct >= 60 ? 4 : 2;
+    const count = pct >= CRIT_PCT ? 6 : pct >= ALARM_PCT ? 4 : 2;
     for (let i = 0; i < count; i++) {
       const ang = a + (Math.random() - 0.5) * 1.7;
       const sp = (0.35 + Math.random() * 1.3) * scale;
@@ -643,7 +646,7 @@
       setGauge(0, {
         idle: true,
         label: active ? '正在分析人声…' : '环境过静 / 未检测到有效声音',
-        stageText: '双旗舰模型分析中 · 约 4 秒出首个结果',
+        stageText: '双旗舰模型分析中 · 约 5–6 秒出首个结果',
         spark: false,
       });
     }
@@ -722,7 +725,7 @@
       const kindTxt = kindInfo.active && kindInfo.label ? ` · 自动识别：${kindInfo.label}` : '';
       const tag = `${msg.separated ? ' · 人声分离' : ' · 混音复核'}${Number(msg.score_windows) > 1 ? ' · ' + msg.score_windows + ' 窗稳定' : ''}`;
       mv.textContent = `稳定 AI 倾向 ${p.toFixed(1)}%（${info.label}）${tag}${kindTxt}`;
-      mv.className = 'model-verdict ok' + (p >= 60 ? ' hot' : '');
+      mv.className = 'model-verdict ok' + (p >= ALARM_PCT ? ' hot' : '');
     }
     const models = msg.models || {};
     if (models.aasist4 != null) {
@@ -743,7 +746,7 @@
       const empty = list.querySelector('.empty-mini');
       if (empty) empty.remove();
       const item = document.createElement('div');
-      item.className = 'window-item' + (p >= 60 ? ' hi' : '');
+      item.className = 'window-item' + (p >= ALARM_PCT ? ' hi' : '');
       const s = Number(msg.start || 0).toFixed(1), e = Number(msg.end || 0).toFixed(1);
       const kindTag = (kindInfo.active && (kindInfo.kind === 'singing' || kindInfo.kind === 'speech'))
         ? `<em class="window-kind ${esc(kindInfo.kind)}">${esc(kindInfo.label || (kindInfo.kind === 'singing' ? '唱歌' : '说话'))}</em>` : '';
@@ -881,6 +884,8 @@
         if (msg.type === 'mic_ready') {
           state.sessionId = msg.session_id || '';
           state.liveSep = msg.live_separation === true;
+          if (Number.isFinite(Number(msg.alarm_on_pct))) ALARM_PCT = clamp(Number(msg.alarm_on_pct), 50, 95);
+          if (Number.isFinite(Number(msg.alarm_off_pct))) ALARM_OFF_PCT = clamp(Number(msg.alarm_off_pct), 40, ALARM_PCT - 1);
           if (state.sourceMode !== 'app') setLiveStatus(state.liveSep
             ? '已连接，GPU 实时人声分离已启用；正在实时计算声音可疑度并录制切片，约 1.5 秒后自动显示当前是唱歌还是说话。'
             : '已连接，正在实时计算声音可疑度并录制切片；约 1.5 秒后自动显示当前是唱歌还是说话。');
@@ -986,12 +991,12 @@
         state.proc = proc;
       }
       startTimer();
-      setLiveStatus('声音已接入，正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新，并自动判断唱歌 / 说话。');
+      setLiveStatus('声音已接入，正在录制切片并由双旗舰模型分析：约 5–6 秒后给出首个 AI 倾向结果，之后每 0.75 秒更新，并自动判断唱歌 / 说话。');
       if (state.modelTimer) clearInterval(state.modelTimer);
       // 语音提示模型状态（仅首次复核时更新一次）
       state.modelTimer = setInterval(() => {
         if (state.running && !state.stopping && state.stage === 'model' && $('liveStatus') && $('liveStatus').textContent.indexOf('声音已接入') >= 0) {
-          setLiveStatus('双旗舰模型正在后台复核（每 1.5 秒一窗）；有效人声会自动存入真唱 / 假唱表单，点击「收听」即可回放。');
+          setLiveStatus('双旗舰模型正在后台复核（每 0.75 秒一窗）；有效人声会自动存入真唱 / 假唱表单，点击「收听」即可回放。');
         }
       }, 5000);
       loadInputs();
@@ -1299,7 +1304,7 @@
     ].map(([k, label, w]) => compBar(label, comps[k], w)).join('');
     const pctCell = (x) => x == null ? '—' : Number(x).toFixed(1) + '%';
     const rows = windows.map((w) => `
-      <tr class="${Number(w.p_ai_pct) >= 60 ? 'hot' : ''}">
+      <tr class="${Number(w.p_ai_pct) >= ALARM_PCT ? 'hot' : ''}">
         <td>${Number(w.start).toFixed(2)}–${Number(w.end).toFixed(2)} s</td>
         <td><b>${Number(w.p_ai_pct).toFixed(1)}%</b></td>
         <td>${pctCell(w.aasist4_pct)}</td>
@@ -1463,7 +1468,7 @@
       const t = ((Number(win.start) || 0) + (Number(win.end) || 0)) / 2;
       const x = padL + (clamp(t, 0, dur) / dur) * iw;
       const y = padT + ih - (clamp(Number(win.p_ai_pct) || 0, 0, 100) / 100) * ih;
-      const hot = Number(win.p_ai_pct) >= 60;
+      const hot = Number(win.p_ai_pct) >= ALARM_PCT;
       ctx.beginPath(); ctx.arc(x, y, hot ? 4.2 : 3.2, 0, Math.PI * 2);
       ctx.fillStyle = hot ? '#ff5f6d' : '#a78bfa'; ctx.fill();
       ctx.strokeStyle = 'rgba(7,11,17,.8)'; ctx.lineWidth = 1.2; ctx.stroke();

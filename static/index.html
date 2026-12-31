@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
 <link rel="icon" type="image/x-icon" href="/static/assets/favicon.ico">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/voicetrace-icon-180.png">
-<link rel="stylesheet" href="/static/styles.css?v=1.52.0">
+<link rel="stylesheet" href="/static/styles.css?v=1.53.0">
 </head>
 <body>
 <a class="skip-link" href="#app">跳到主内容</a>
@@ -92,7 +92,7 @@
     <div class="mic-head">
       <div class="eyebrow"><span class="live-dot"></span> LIVE · 实时声音可疑度码表</div>
       <h2 id="micTitle">实时 AI 检测 · 声音可疑度码表</h2>
-      <p>支持电脑已启用的实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；也可以直接选择「应用声音」监听某个应用发到扬声器的声音（无需安装虚拟声卡、不占用麦克风）。两者二选一，同一时刻只使用一个输入源。声音一接入就计算：约 0.5 秒起、每 0.25 秒刷新一次轻量声学可疑度，越可疑指针越向右摆；4 秒后 AASIST4 + Spectra-AASIST3 双旗舰模型在后台复核并接管主表盘，不阻塞码表和采集。这里只测声音可疑度（快速初筛是弱声学线索，不等同于双旗舰模型 AI 概率）；停止后仍会生成完整多维取证报告，本次录音可保存 WAV 或剪辑另存为。</p>
+      <p>支持电脑已启用的实体麦克风、立体声混音、VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；也可以直接选择「应用声音」监听某个应用发到扬声器的声音（无需安装虚拟声卡、不占用麦克风）。两者二选一，同一时刻只使用一个输入源。声音接入后会先凑满 4 秒窗口，由 AASIST4 + Spectra-AASIST3 双旗舰模型复核：首个 AI 倾向结果约 5–6 秒显示，之后每 0.75 秒推进一窗，按近因加权 3 窗稳定输出；默认 70% 触发报警，回落到 60% 以下解除。前 0.75 秒声学初筛只在后台作电平与曲线参考，不等同于双旗舰模型 AI 概率，也不会触发报警；停止后仍会生成完整多维取证报告，本次录音可保存 WAV 或剪辑另存为。</p>
     </div>
     <div class="mic-device-row">
       <div class="rec-device-row">
@@ -131,7 +131,7 @@
           <div><span class="k">刷新延迟</span><b id="micLatency">—</b></div>
         </div>
         <div class="mic-model-box">
-          <div class="mic-model-head"><span>双旗舰模型复核 <small>4 秒窗口 · 1.5 秒/次</small></span><b id="micModelState">等待 4 秒窗口</b></div>
+          <div class="mic-model-head"><span>双旗舰模型复核 <small>4 秒窗口 · 0.75 秒/次</small></span><b id="micModelState">等待 4 秒窗口</b></div>
           <div class="mic-models" id="micModels"></div>
         </div>
         <div class="mic-actions">
@@ -294,6 +294,6 @@
 
 <div class="toast-stack" id="toasts"></div>
 <audio id="demoAudio" preload="none"></audio>
-<script src="/static/app.js?v=1.52.0" defer></script>
+<script src="/static/app.js?v=1.53.0" defer></script>
 </body>
 </html>

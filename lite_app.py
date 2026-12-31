@@ -64,10 +64,13 @@ from core.lite_kind import classify_singing_speech
 from core.live_enhance import (
     LIVE_ALARM_OFF_PCT,
     LIVE_ALARM_ON_PCT,
+    LIVE_ALARM_RECENT_WINDOWS,
     LIVE_SEPARATION_CONTEXT_SAMPLES,
     LIVE_SEPARATION_CONTEXT_SECONDS,
+    LIVE_SINGING_CONFIRM_WINDOWS,
     LIVE_STABLE_WINDOW_COUNT,
     LiveScoreStabilizer,
+    append_live_trace,
     assess_vocal_activity,
     prepare_live_window,
 )
@@ -101,7 +104,7 @@ LITE_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024         # 2 GB 上限：本地读
 LITE_MAX_ANALYSIS_SECONDS = 600                  # 轻量版最多分析前 10 分钟
 LITE_MAX_WINDOWS = 16                            # 文件报告最多取 16 个 4 秒窗口（CPU 友好）
 LITE_CURVE_POINTS = 96                           # 快速初筛曲线最多 96 个点
-LITE_MODEL_HOP_SECONDS = 1.5
+LITE_MODEL_HOP_SECONDS = 0.75  # 4.04 秒滑窗约每 0.75 秒推进一窗，尽快刷新码表
 LITE_WS_MAX_SECONDS = 15 * 60
 LITE_FAKE_THRESHOLD = 50.0                       # 与完整版融合 AI 倾向 50% 分界一致
 LITE_LIVE_FINAL_MIN_NEW_SECONDS = 0.75           # 停止时距上一窗至少新增 0.75 s 才补一窗，避免重复
@@ -127,6 +130,12 @@ FAST_COMPONENT_LABELS = {
 
 @asynccontextmanager
 async def _lite_lifespan(_app: FastAPI):
+    # 启动即预加载双旗舰：否则首次点开实时检测时要等约 12–14 秒加载模型，体感就是“首个数出来太慢”。
+    try:
+        _cleanup_old_live_sessions()
+        _start_background_warmup()
+    except Exception as e:  # noqa: BLE001
+        log.warning("极速版启动预热安排失败（不影响使用）：%s", e)
     # v1.45：启动后后台检查更新；安装版在空闲且开启自动更新时自动安装并重启
     try:
         vt_updater.start_auto_update_loop(
@@ -268,12 +277,26 @@ def _tune_cpu_runtime() -> None:
 _tune_cpu_runtime()
 
 
+_warmup_guard = threading.Lock()
+_warmup_started = False
+
+
 def _start_background_warmup() -> None:
     """应用启动后在后台预加载双旗舰；MPS/CUDA 加载失败时自动回退 CPU。"""
+    global _warmup_started
+    with _warmup_guard:
+        if _warmup_started:
+            return
+        _warmup_started = True
+
     def _warm() -> None:
         global _device_pref
         with MODEL_LOCK:
             load_errors: dict[str, str] = {}
+            try:
+                manager.warmup(["aasist4", "spectra"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("lite warmup failed: %s", exc)
             for key in ("aasist4", "spectra"):
                 try:
                     ok = manager.available(key)
@@ -1416,20 +1439,28 @@ async def ws_mic(ws: WebSocket):
                     "kind": _kind_public(raw_kind),
                     "record": None,
                 }
+                append_live_trace(session_id, ev)
                 await send_safe({"type": "mic_window", **ev})
                 return
+            warm_ready = True
             if live_sep_enabled and warm_task is not None:
                 try:
-                    wr = await warm_task
+                    # 预加载只等很短时间：模型冷加载慢时先用原始混音出首窗结果，避免首个数值拖到十几秒；
+                    # 预加载继续在后台进行，后续窗口就绪后自动切回人声分离。
+                    wr = await asyncio.wait_for(asyncio.shield(warm_task), timeout=0.8)
+                except asyncio.TimeoutError:
+                    warm_ready = False
+                    wr = {}
                 except Exception as exc:  # noqa: BLE001
                     wr = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
-                warm_task = None
-                if not wr.get("available"):
-                    live_sep_enabled = False
-                    if not separation_warned:
-                        separation_warned = True
-                        await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离不可用，已回退原始混音复核：{wr.get('reason') or '未知原因'}"})
-            use_sep = bool(live_sep_enabled and not partial)
+                if warm_ready:
+                    warm_task = None
+                    if not wr.get("available"):
+                        live_sep_enabled = False
+                        if not separation_warned:
+                            separation_warned = True
+                            await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离不可用，已回退原始混音复核：{wr.get('reason') or '未知原因'}"})
+            use_sep = bool(live_sep_enabled and warm_ready and not partial)
             res = await asyncio.to_thread(_evaluate_live_window, window, clip_audio, context, live_sep_device, use_sep)
             if use_sep and not res.get("separated"):
                 live_sep_enabled = False
@@ -1465,6 +1496,7 @@ async def ws_mic(ws: WebSocket):
                     "record": None,
                 }
                 recent_kind.update(_kind_public(kind))
+                append_live_trace(session_id, ev)
                 await send_safe({"type": "mic_window", **ev})
                 return
             p_window = float(res.get("p_window", res["p_ai"]))
@@ -1536,6 +1568,7 @@ async def ws_mic(ws: WebSocket):
                 "record": record,
             }
             recent_kind.update(_kind_public(kind))
+            append_live_trace(session_id, ev)
             await send_safe({"type": "mic_window", **ev})
         except asyncio.CancelledError:
             raise
@@ -1649,6 +1682,15 @@ async def ws_mic(ws: WebSocket):
             "stabilize_windows": LIVE_STABLE_WINDOW_COUNT,
             "alarm_on_pct": LIVE_ALARM_ON_PCT,
             "alarm_off_pct": LIVE_ALARM_OFF_PCT,
+            "alarm_recent_windows": LIVE_ALARM_RECENT_WINDOWS,
+            "singing_confirm_windows": LIVE_SINGING_CONFIRM_WINDOWS,
+        })
+        append_live_trace(session_id, {
+            "type": "ready", "source": "lite", "device": str(getattr(manager, "device", "")),
+            "live_separation": bool(live_sep_enabled), "live_separation_device": live_sep_device,
+            "hop_seconds": LITE_MODEL_HOP_SECONDS,
+            "alarm_on_pct": LIVE_ALARM_ON_PCT, "alarm_off_pct": LIVE_ALARM_OFF_PCT,
+            "singing_confirm_windows": LIVE_SINGING_CONFIRM_WINDOWS,
         })
         while True:
             msg = await ws.receive()
@@ -1711,7 +1753,7 @@ async def ws_mic(ws: WebSocket):
                     kind_updates += 1
                     samples_since_kind = 0
 
-                # ---- 2) 双旗舰后台复核：每 1.5 s 一窗；有本人声才保存切片入表单 ----
+                # ---- 2) 双旗舰后台复核：每 0.75 s 推进一窗；有本人声才保存切片入表单 ----
                 if len(rolling) >= WIN_SAMPLES and (model_scored == 0 or samples_since_model >= int(LITE_MODEL_HOP_SECONDS * SR)) and not model_busy:
                     if model_scored == 0:
                         window = rolling[:WIN_SAMPLES].copy()

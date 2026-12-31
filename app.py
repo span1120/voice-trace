@@ -80,10 +80,13 @@ from core.lite_kind import classify_singing_speech
 from core.live_enhance import (
     LIVE_ALARM_OFF_PCT,
     LIVE_ALARM_ON_PCT,
+    LIVE_ALARM_RECENT_WINDOWS,
     LIVE_SEPARATION_CONTEXT_SAMPLES,
     LIVE_SEPARATION_CONTEXT_SECONDS,
+    LIVE_SINGING_CONFIRM_WINDOWS,
     LIVE_STABLE_WINDOW_COUNT,
     LiveScoreStabilizer,
+    append_live_trace,
     assess_vocal_activity,
     prepare_live_window,
 )
@@ -2708,7 +2711,7 @@ def _evaluate_live_window_full(
     return res
 
 
-LIVE_MODEL_HOP_SECONDS = 1.5  # 双旗舰模型复核步长（后台异步，不阻塞音频接收与快速码表）
+LIVE_MODEL_HOP_SECONDS = 0.75  # 双旗舰模型复核步长（4.04 秒滑窗，约 0.75 秒推进一窗；后台异步，不阻塞音频接收）
 
 
 @app.get("/api/audio/apps")
@@ -2768,6 +2771,7 @@ async def ws_mic(ws: WebSocket):
         "confidence": 0.0, "score": 50.0,
     }
     stabilizer = LiveScoreStabilizer(burst_guard=True)
+    trace_session = uuid.uuid4().hex[:8]
     context_ring = np.zeros(0, dtype=np.float32)
     _dev_raw = str(getattr(manager, "device", "cpu") or "cpu")
     _live_dev = "cuda" if _dev_raw.startswith("cuda") else ("mps" if _dev_raw.startswith("mps") else "cpu")
@@ -2819,21 +2823,29 @@ async def ws_mic(ws: WebSocket):
                     "kind": _kind_public(raw_kind), "inactive_reason": inactive_reason,
                     "separated": False, "separation_ms": 0.0, "vocal_share": None,
                 }
+                append_live_trace(trace_session, ev)
                 window_events.append(ev)
                 await send_safe({"type": "mic_window", **ev})
                 return
+            warm_ready = True
             if live_sep_enabled and warm_task is not None:
                 try:
-                    wr = await warm_task
+                    # 预加载只等很短时间：模型冷加载慢时先用原始混音出首窗结果，避免首个数值拖到十几秒；
+                    # 预加载继续在后台进行，后续窗口就绪后自动切回人声分离。
+                    wr = await asyncio.wait_for(asyncio.shield(warm_task), timeout=0.8)
+                except asyncio.TimeoutError:
+                    warm_ready = False
+                    wr = {}
                 except Exception as exc:  # noqa: BLE001
                     wr = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
-                warm_task = None
-                if not wr.get("available"):
-                    live_sep_enabled = False
-                    if not separation_warned:
-                        separation_warned = True
-                        await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离不可用，已回退原始混音复核：{wr.get('reason') or '未知原因'}"})
-            use_sep = bool(live_sep_enabled and not partial)
+                if warm_ready:
+                    warm_task = None
+                    if not wr.get("available"):
+                        live_sep_enabled = False
+                        if not separation_warned:
+                            separation_warned = True
+                            await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离不可用，已回退原始混音复核：{wr.get('reason') or '未知原因'}"})
+            use_sep = bool(live_sep_enabled and warm_ready and not partial)
             res = await asyncio.to_thread(_evaluate_live_window_full, window, context, live_sep_device, use_sep)
             if use_sep and not res.get("separated"):
                 live_sep_enabled = False
@@ -2857,6 +2869,7 @@ async def ws_mic(ws: WebSocket):
                     "vocal_share": res.get("vocal_share"),
                 }
                 recent_kind.update(_kind_public(kind))
+                append_live_trace(trace_session, ev)
                 window_events.append(ev)
                 await send_safe({"type": "mic_window", **ev})
                 return
@@ -2881,6 +2894,7 @@ async def ws_mic(ws: WebSocket):
                 "kind": _kind_public(kind),
             }
             recent_kind.update(_kind_public(kind))
+            append_live_trace(trace_session, ev)
             window_events.append(ev)
             await send_safe({"type": "mic_window", **ev})
         except asyncio.CancelledError:
@@ -2917,6 +2931,15 @@ async def ws_mic(ws: WebSocket):
             "stabilize_windows": LIVE_STABLE_WINDOW_COUNT,
             "alarm_on_pct": LIVE_ALARM_ON_PCT,
             "alarm_off_pct": LIVE_ALARM_OFF_PCT,
+            "alarm_recent_windows": LIVE_ALARM_RECENT_WINDOWS,
+            "singing_confirm_windows": LIVE_SINGING_CONFIRM_WINDOWS,
+        })
+        append_live_trace(trace_session, {
+            "type": "ready", "source": "full", "device": _live_dev,
+            "live_separation": bool(live_sep_enabled), "live_separation_device": live_sep_device,
+            "hop_seconds": LIVE_MODEL_HOP_SECONDS,
+            "alarm_on_pct": LIVE_ALARM_ON_PCT, "alarm_off_pct": LIVE_ALARM_OFF_PCT,
+            "singing_confirm_windows": LIVE_SINGING_CONFIRM_WINDOWS,
         })
         while True:
             msg = await ws.receive()

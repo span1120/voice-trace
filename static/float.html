@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 实时检测悬浮窗</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/float.css?v=1.52.0">
+<link rel="stylesheet" href="/static/float.css?v=1.53.0">
 </head>
 <body class="float-body">
 <canvas id="fx" aria-hidden="true"></canvas>
@@ -72,7 +72,7 @@
             <div class="scr-main">
               <div class="big num" id="bigScore"><span id="bigNum">--</span><span class="pct">%</span></div>
               <div class="verdict-row">
-                <div class="alarm-badge" id="alarmBadge" title="警报：可疑度达到 60% 报警线" aria-hidden="true">
+                <div class="alarm-badge" id="alarmBadge" title="警报：可疑度达到 70% 报警线" aria-hidden="true">
                   <svg class="alarm-tri" viewBox="0 0 48 44" aria-hidden="true">
                     <defs><linearGradient id="alarmTriGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff8b8"/><stop offset=".42" stop-color="#ffd62e"/><stop offset="1" stop-color="#f0a200"/></linearGradient></defs>
                     <path d="M24 3.8 L44.6 39.4 Q46.2 42 43.2 42 H4.8 Q1.8 42 3.4 39.4 Z" fill="url(#alarmTriGrad)" stroke="#241802" stroke-width="2.6" stroke-linejoin="round"/>
@@ -90,7 +90,7 @@
               <div class="meter" id="meter" aria-hidden="true"></div>
               <div class="mtick" aria-hidden="true"></div>
               <div class="mptr" id="mptr" aria-hidden="true"></div>
-              <div class="mscale"><span>0</span><span class="mid">60% 报警线</span><span>100</span></div>
+              <div class="mscale"><span>0</span><span class="mid">70% 报警线</span><span>100</span></div>
             </div>
           </section>
           <span class="glass" aria-hidden="true"></span>
@@ -149,7 +149,7 @@
           </div>
 
           <div class="micro micro-dock" id="microDock">
-            <span class="micro-txt" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音</span>
+            <span class="micro-txt" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 70% 触发报警 · 等待声音</span>
             <button class="sys-chip compute" id="btnCompute" type="button" title="当前计算模式：点击切换 CPU / 显卡 / 混合">
               <i aria-hidden="true"></i><span id="computeChip">计算 --</span>
             </button>
@@ -245,6 +245,6 @@
   </div>
 </div>
 
-<script src="/static/float.js?v=1.52.0"></script>
+<script src="/static/float.js?v=1.53.0"></script>
 </body>
 </html>
