@@ -32,9 +32,14 @@ LIVE_INACTIVE_RESET_WINDOWS = 2  # 连续 2 窗无人声：解除报警并清空
 # 60%–88% 的中高分必须连续多窗站稳才允许把主码表抬过 60，避免段尾/换段时短暂误判把码表冲高。
 LIVE_HIGH_STRONG_PCT = 88.0
 LIVE_HIGH_PERSIST_WINDOWS = 4
-# 正在进行的歌声段里，模型会在真唱高潮句尾连续 2–3 窗误报高（如 70→93→60）；
-# 只要最近 3 个有效窗里出现过 singing，就不允许单窗强证据快速确认，必须走连续 4 窗确认。
-LIVE_KIND_HISTORY_WINDOWS = 3
+# 正在进行的歌声段里，模型会在真唱高潮句尾连续多窗误报高（如 70→93→60→80…）。
+# 只要最近 6 个有效窗里出现过 singing，就不允许单窗强证据快速确认；
+# 并且从这次迟发高分候选开始锁住整个连续高分批次，不能用 4 窗连续命中「延时确认」——
+# 那只会把真唱段尾的误报往后拖 3–4 秒。只有连续 10 窗（约 15 秒）都是 ≥60 的
+# 长程高证据，才认为歌声段中确实插入了持续 AI 歌唱。
+LIVE_KIND_HISTORY_WINDOWS = 6
+LIVE_SINGING_CONTEXT_WINDOWS = 6
+LIVE_LATE_SINGING_PERSIST_WINDOWS = 10
 
 LIVE_VOCAL_RMS_FLOOR = 0.006  # 与 core/live_suspicion.py 的 LIVE_ACTIVE_RMS 对齐
 
@@ -137,6 +142,7 @@ class LiveScoreStabilizer:
         burst_guard: bool = False,
         strong_confirm_pct: float = LIVE_HIGH_STRONG_PCT,
         persist_confirm_windows: int = LIVE_HIGH_PERSIST_WINDOWS,
+        late_singing_persist_windows: int = LIVE_LATE_SINGING_PERSIST_WINDOWS,
     ) -> None:
         self.window_count = max(1, int(window_count))
         self.alarm_on_pct = float(alarm_on_pct)
@@ -147,6 +153,7 @@ class LiveScoreStabilizer:
         self.burst_guard = bool(burst_guard)
         self.strong_confirm_pct = float(strong_confirm_pct)
         self.persist_confirm_windows = max(1, int(persist_confirm_windows))
+        self.late_singing_persist_windows = max(self.persist_confirm_windows, int(late_singing_persist_windows))
         self._scores: deque[float] = deque(maxlen=self.window_count)
         self._alarm = False
         self._last_score: float | None = None
@@ -155,6 +162,10 @@ class LiveScoreStabilizer:
         self._high_confirmed = False
         self._moderate_high_streak = 0
         self._kind_history: deque[str] = deque(maxlen=LIVE_KIND_HISTORY_WINDOWS)
+        # 距离上一个 singing 窗已经过了几个有效窗；None 表示本次会话还没出现过 singing。
+        self._updates_since_singing: int | None = None
+        # 歌声段里已经开始的「迟发高分批次」锁：不靠连续 4 窗延时确认，批次结束（<60）才解锁。
+        self._late_singing_burst = False
 
     @property
     def last_score(self) -> float | None:
@@ -173,6 +184,8 @@ class LiveScoreStabilizer:
         self._high_confirmed = False
         self._moderate_high_streak = 0
         self._kind_history.clear()
+        self._updates_since_singing = None
+        self._late_singing_burst = False
 
     def _stable_value(self) -> float:
         vals = list(self._scores)  # 旧 → 新
@@ -211,6 +224,8 @@ class LiveScoreStabilizer:
                 self._active_updates = 0
                 self._high_confirmed = False
                 self._moderate_high_streak = 0
+                self._updates_since_singing = None
+                self._late_singing_burst = False
                 return {
                     "active": False,
                     "hold": False,
@@ -231,30 +246,48 @@ class LiveScoreStabilizer:
             }
 
         self._inactive_streak = 0
-        # 先看此前 3 个有效窗里是否出现过 singing，再记录当前窗。
-        recent_singing = any(k == "singing" for k in self._kind_history)
+        # 先看此前是否处在歌声上下文里，再记录当前窗。
+        recent_singing = (
+            self._updates_since_singing is not None
+            and self._updates_since_singing <= LIVE_SINGING_CONTEXT_WINDOWS
+        )
         self._kind_history.append(kind_token)
         p = float(min(max(float(p_window), 0.0), 100.0))
         prev_score = self._last_score
         self._scores.append(p)
         self._active_updates += 1
+        fresh_start = self._active_updates <= 2
+        if kind_token == "singing":
+            self._updates_since_singing = 0
+        elif self._updates_since_singing is not None:
+            self._updates_since_singing += 1
         stable = self._stable_value()
 
         if self.burst_guard:
             if p >= self.alarm_on_pct:
+                if self._moderate_high_streak == 0:
+                    # 只在连续高分批次的第一窗冻结「歌声上下文」：此前是否有过持续歌声段。
+                    # 不能把批次内部（例如 AI 段第一窗被识别成 singing）算进来，否则会把
+                    # 正常 AI 段起始误锁成真唱段尾。
+                    self._late_singing_burst = bool(recent_singing and not fresh_start)
                 self._moderate_high_streak += 1
             else:
                 self._moderate_high_streak = 0
+                self._late_singing_burst = False
             pending = False
             if not self._high_confirmed:
                 if p < self.alarm_on_pct:
                     self._alarm = False
+                    self._late_singing_burst = False
                     display = stable
                     # 刚结束未确认的中高分候选（pending）时，旧高分仍在滑动窗里，
                     # 低分窗的稳定值可能短暂被顶过 60%；不能让它反跳，继续保持旧读数或更低。
                     if prev_score is not None and float(prev_score) < self.alarm_on_pct:
                         display = min(stable, float(prev_score))
                 else:
+                    # 批次开始时若处于歌声上下文，整段连续高分已被 _late_singing_burst 锁住：
+                    # 不能靠连续 4 窗确认，否则真唱段尾只是把误报延后 3–4 秒。
+                    sung_context = self._late_singing_burst
                     recent_ok = (
                         len(self._scores) >= self.min_alarm_windows
                         and self._recent_high_count() >= self.min_alarm_windows
@@ -263,9 +296,12 @@ class LiveScoreStabilizer:
                         p >= self.strong_confirm_pct
                         and stable >= self.alarm_on_pct
                         and recent_ok
-                        and not recent_singing
+                        and not sung_context
                     )
-                    persist_ok = self._moderate_high_streak >= self.persist_confirm_windows and stable >= self.alarm_on_pct
+                    required_windows = (
+                        self.late_singing_persist_windows if sung_context else self.persist_confirm_windows
+                    )
+                    persist_ok = self._moderate_high_streak >= required_windows and stable >= self.alarm_on_pct
                     if strong_ok or persist_ok:
                         self._high_confirmed = True
                         self._alarm = True
@@ -283,6 +319,7 @@ class LiveScoreStabilizer:
                 elif p < self.alarm_off_pct or stable < self.alarm_off_pct:
                     self._alarm = False
                     self._high_confirmed = False
+                    self._late_singing_burst = False
                 if self._high_confirmed and prev_score is not None:
                     display = max(stable, float(prev_score))
                 else:

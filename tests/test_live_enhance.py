@@ -232,20 +232,57 @@ class LiveEnhanceTests(unittest.TestCase):
         self.assertLessEqual(r["p_ai"], baseline + 0.01)
         self.assertFalse(r["alarm"])
 
-    def test_burst_guard_ongoing_singing_still_confirms_after_four_persistent_windows(self):
-        # 歌声段里真正持续的高分不会永远被压：连续 4 窗 ≥60 仍会确认。
+    def test_burst_guard_ongoing_singing_does_not_confirm_by_four_to_seven_window_delay(self):
+        # v1.51 用连续 4 窗确认，真唱段尾高分拖 3–4 秒仍会跳高；v1.52 起歌声上下文里
+        # 连续 4–7 窗高分都保持待确认，不把误报延时播放出来。
         st = LiveScoreStabilizer(burst_guard=True)
         st.update(30.0, kind_name="singing")
         st.update(35.0, kind_name="speech")
-        st.update(40.0, kind_name="singing")
-        for v in (70.0, 93.0, 80.0):
+        baseline = st.update(40.0, kind_name="singing")["p_ai"]
+        for v in (70.0, 93.0, 80.0, 80.0, 75.0, 90.0, 70.0):
             r = st.update(v, kind_name="speech")
             self.assertLess(r["p_ai"], 60.0)
+            self.assertEqual(r["p_ai"], baseline)
+            self.assertTrue(r["pending"])
             self.assertFalse(r["alarm"])
-        r = st.update(80.0, kind_name="speech")
+        r = st.update(20.0, kind_name="speech")
+        self.assertLessEqual(r["p_ai"], baseline + 0.01)
+        self.assertFalse(r["alarm"])
+
+    def test_burst_guard_ongoing_singing_only_confirms_after_ten_persistent_windows(self):
+        # 歌声段被锁住后，只有连续 10 窗（约 15 秒）都 ≥60 的长程高证据才确认。
+        st = LiveScoreStabilizer(burst_guard=True)
+        st.update(30.0, kind_name="singing")
+        st.update(35.0, kind_name="speech")
+        baseline = st.update(40.0, kind_name="singing")["p_ai"]
+        for v in (70.0, 93.0, 80.0, 80.0, 75.0, 90.0, 70.0, 85.0, 88.0):
+            r = st.update(v, kind_name="speech")
+            self.assertLess(r["p_ai"], 60.0)
+            self.assertEqual(r["p_ai"], baseline)
+            self.assertTrue(r["pending"])
+            self.assertFalse(r["alarm"])
+        r = st.update(90.0, kind_name="speech")
         self.assertGreaterEqual(r["p_ai"], 60.0)
         self.assertTrue(r["alarm"])
         self.assertFalse(r["pending"])
+
+    def test_burst_guard_ai_after_speech_still_confirms_on_second_high_window(self):
+        # 正常从聊天/说话切到 AI 歌唱：此前没有持续歌声，仍在第二高分窗立即确认。
+        # 回归：极速版真实链路里 AI 段第一高分窗曾被声型分类器标成 singing（72.39），
+        # 不能因为批次内部出现 singing 就把正常 AI 段锁死。
+        st = LiveScoreStabilizer(burst_guard=True)
+        for v in (0.6, 0.4, 0.5, 22.0, 27.0):
+            st.update(v, kind_name="speech")
+        r = st.update(72.39, kind_name="singing")
+        self.assertTrue(r["pending"])
+        self.assertLess(r["p_ai"], 60.0)
+        r = st.update(88.66, kind_name="speech")
+        self.assertGreater(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
+        self.assertFalse(r["pending"])
+        r = st.update(95.96, kind_name="singing")
+        self.assertGreater(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
 
     def test_separate_vocals_live_cpu_rejected(self):
         with self.assertRaises(RuntimeError):
