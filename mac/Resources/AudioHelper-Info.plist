@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>声鉴音频助手</string>
+    <key>CFBundleName</key>
+    <string>VoiceTraceAudioHelper</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.voicetrace.audiohelper</string>
+    <key>CFBundleExecutable</key>
+    <string>VoiceTraceAudioHelper</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__VERSION__</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.2</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>声鉴 VoiceTrace 的音频助手需要捕获本机应用播放的声音（Core Audio Tap），以检测扬声器输出的音频。</string>
+</dict>
+</plist>

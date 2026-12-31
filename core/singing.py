@@ -12,6 +12,7 @@ from typing import Any, Callable
 import numpy as np
 import torch
 
+from . import device as device_utils
 from .audio_io import decode_audio
 from .config import CACHE_DIR, MODELS_DIR, SR
 
@@ -55,7 +56,15 @@ def demucs_status() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 def _get_demucs(device: str | None = None):
     global _DEMUCS, _DEMUCS_DEVICE
-    target = "cuda" if (device == "cuda" and torch.cuda.is_available()) or (device is None and torch.cuda.is_available()) else "cpu"
+    raw = str(device or "").strip().lower()
+    if raw.startswith("cuda"):
+        target = "cuda" if torch.cuda.is_available() else "cpu"
+    elif raw.startswith("mps"):
+        target = "mps" if device_utils.mps_available(torch) else "cpu"
+    elif raw == "cpu":
+        target = "cpu"
+    else:
+        target = device_utils.resolve_device("auto", torch)
     if _DEMUCS is not None and _DEMUCS_DEVICE == target:
         return _DEMUCS
     os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
@@ -67,6 +76,13 @@ def _get_demucs(device: str | None = None):
     prev_dtype = torch.get_default_dtype()
     try:
         torch.set_default_dtype(torch.float32)
+        _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
+                            device=target, shifts=1, overlap=0.25, split=True, progress=False)
+    except Exception:
+        if target == "cpu":
+            raise
+        log.warning("Demucs 在 %s 上初始化失败，回退 CPU 重试", target, exc_info=True)
+        target = "cpu"
         _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
                             device=target, shifts=1, overlap=0.25, split=True, progress=False)
     finally:
@@ -136,12 +152,21 @@ def separate_vocals(
 ) -> dict[str, Any]:
     """用 Demucs htdemucs 分离人声，返回 16 kHz 单声道人声与 44.1 kHz 全带人声（单声道）。
 
-    device 可显式指定 ``cpu`` / ``cuda``（极速版按用户的 CPU/显卡偏好传入）；缺省沿用旧行为
-    （有 CUDA 用 CUDA）。max_duration 限制只解码并分离前 N 秒（极速版上传上限 10 分钟）。
+    device 可显式指定 ``cpu`` / ``cuda`` / ``mps``（极速版与完整版按用户设备偏好传入）；缺省沿用旧行为
+    （有 CUDA/MPS 用加速器，否则 CPU）。加速器初始化或推理失败时自动回退 CPU。
+    max_duration 限制只解码并分离前 N 秒（极速版上传上限 10 分钟）。
     """
     workdir = Path(workdir)
     emit = emit or (lambda e: None)
-    use_device = "cuda" if (device == "cuda" and torch.cuda.is_available()) else ("cpu" if device == "cpu" else ("cuda" if torch.cuda.is_available() else "cpu"))
+    raw_dev = str(device or "").strip().lower()
+    if raw_dev.startswith("cuda"):
+        use_device = "cuda" if torch.cuda.is_available() else "cpu"
+    elif raw_dev.startswith("mps"):
+        use_device = "mps" if device_utils.mps_available(torch) else "cpu"
+    elif raw_dev == "cpu":
+        use_device = "cpu"
+    else:
+        use_device = device_utils.resolve_device("auto", torch)
     try:
         wav = decode_audio(input_path, sr=44100, channels=2, max_duration=max_duration)  # (2, N)
     except Exception as e:  # noqa: BLE001
@@ -157,13 +182,6 @@ def separate_vocals(
     total_len = wav.shape[1]
 
     with _DEMUCS_LOCK:
-        emit({"type": "progress", "stage": "separate", "pct": pct0 + 2, "label": "Demucs 加载 htdemucs 并分离人声…"})
-        try:
-            sep = _get_demucs(use_device)
-        except Exception as e:  # noqa: BLE001
-            log.exception("load demucs failed")
-            return {"available": False, "error": f"Demucs 加载失败：{e}"}
-
         last_pct = [pct0 + 2]
 
         def cb(d: dict[str, Any]) -> None:
@@ -179,24 +197,41 @@ def separate_vocals(
             except Exception:
                 pass
 
-        try:
-            sep.update_parameter(device=use_device, callback=cb, progress=False)
-            t = torch.from_numpy(wav.astype(np.float32))
-            # htdemucs 的 shifts=1 会在 0–0.5 s 内随机平移波形，不固定随机种子时同一文件两次分离结果不同，
-            # 足以让下游模型分数浮动 3–6 个百分点。这里固定种子保证同一文件重复检测结果可复现。
-            random.seed(20261225)
-            with torch.inference_mode():
-                _origin, stems = sep.separate_tensor(t, sr=44100)
-            vocals = stems.get("vocals")
-            if vocals is None:
-                return {"available": False, "error": "Demucs 未返回 vocals 音轨"}
-            mono = vocals.mean(dim=0).float().cpu().numpy().astype(np.float32)
-        except Exception as e:  # noqa: BLE001
-            log.exception("demucs separation failed")
-            return {"available": False, "error": f"Demucs 分离失败：{type(e).__name__}: {e}"}
-        finally:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        attempts = [use_device, "cpu"] if use_device != "cpu" else ["cpu"]
+        mono: np.ndarray | None = None
+        last_error: str = ""
+        for attempt_dev in attempts:
+            emit({"type": "progress", "stage": "separate", "pct": pct0 + 2, "label": "Demucs 加载 htdemucs 并分离人声…"})
+            try:
+                sep = _get_demucs(attempt_dev)
+            except Exception as e:  # noqa: BLE001
+                last_error = f"Demucs 加载失败：{type(e).__name__}: {e}"
+                log.exception("load demucs failed on %s", attempt_dev)
+                continue
+            sep_dev = _DEMUCS_DEVICE or attempt_dev
+            try:
+                sep.update_parameter(device=sep_dev, callback=cb, progress=False)
+                t = torch.from_numpy(wav.astype(np.float32))
+                # htdemucs 的 shifts=1 会在 0–0.5 s 内随机平移波形，不固定随机种子时同一文件两次分离结果不同，
+                # 足以让下游模型分数浮动 3–6 个百分点。这里固定种子保证同一文件重复检测结果可复现。
+                random.seed(20261225)
+                with torch.inference_mode():
+                    _origin, stems = sep.separate_tensor(t, sr=44100)
+                vocals = stems.get("vocals")
+                if vocals is None:
+                    last_error = "Demucs 未返回 vocals 音轨"
+                else:
+                    mono = vocals.mean(dim=0).float().cpu().numpy().astype(np.float32)
+                    break
+            except Exception as e:  # noqa: BLE001
+                last_error = f"Demucs 分离失败：{type(e).__name__}: {e}"
+                log.exception("demucs separation failed on %s", sep_dev)
+            finally:
+                device_utils.empty_cache(sep_dev, torch)
+            if sep_dev != "cpu":
+                log.warning("Demucs 在 %s 上失败，自动回退 CPU 重试：%s", sep_dev, last_error)
+        if mono is None:
+            return {"available": False, "error": last_error or "Demucs 分离失败"}
 
     # 太长时只保留 30 分钟（与解码上限一致）
     mono = mono[:max_len]

@@ -50,3 +50,27 @@ jobs:
 
       - name: 运行单元测试（无需 GPU / 模型权重）
         run: python -m unittest discover -s tests -v
+
+  macos-build:
+    name: macOS 原生壳编译检查（Apple Silicon）
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示构建环境
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+
+      - name: 编译 Swift 主壳与音频助手（release / arm64）
+        run: |
+          swift build -c release --arch arm64 --package-path mac
+          ls -lh mac/.build/arm64-apple-macosx/release/VoiceTrace mac/.build/arm64-apple-macosx/release/VoiceTraceAudioHelper
+
+      - name: 校验 macOS 引导脚本与资源模板
+        run: |
+          python3 -m py_compile scripts/mac_bootstrap.py core/mac_audio.py core/device.py
+          plutil -lint mac/Resources/Info.plist || true
+          bash -n scripts/build_macos_app.sh

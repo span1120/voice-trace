@@ -1,0 +1,59 @@
+name: macOS Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 显示构建环境
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+          xcodebuild -version || true
+
+      - name: 构建 VoiceTrace.app（arm64）并生成 DMG / ZIP
+        run: bash scripts/build_macos_app.sh
+
+      - name: 校验产物
+        run: |
+          ls -lh dist/VoiceTrace-*-macOS-arm64.*
+          for f in dist/VoiceTrace-*-macOS-arm64.dmg.sha256 dist/VoiceTrace-*-macOS-arm64.zip.sha256; do
+            (cd dist && shasum -a 256 -c "$(basename "$f")")
+          done
+
+      - name: 等待 GitHub Release 创建并上传 macOS 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          for i in $(seq 1 60); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            echo "等待 Release ${TAG} 创建（${i}/60）…"
+            sleep 10
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "未找到 Release ${TAG}" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" \
+            dist/VoiceTrace-*-macOS-arm64.dmg \
+            dist/VoiceTrace-*-macOS-arm64.dmg.sha256 \
+            dist/VoiceTrace-*-macOS-arm64.zip \
+            dist/VoiceTrace-*-macOS-arm64.zip.sha256 \
+            --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'

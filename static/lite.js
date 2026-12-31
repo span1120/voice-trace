@@ -1318,7 +1318,7 @@
         <div class="rep-top">
           <div>
             <h2>音视频检测报告</h2>
-            <div class="rep-file">${esc(r.filename)} ｜ ${Number(r.duration_s || 0).toFixed(2)} 秒 ｜ 生成于 ${esc(r.created_at || '')} ｜ v${esc(engine.version || '')} · ${esc(engine.device === 'cuda' ? ('显卡 · ' + (engine.gpu || '')) : (engine.gpu || 'CPU'))}${state.selectedFileKind === 'video' ? ' ｜ 视频仅检测声音' : ''}</div>
+            <div class="rep-file">${esc(r.filename)} ｜ ${Number(r.duration_s || 0).toFixed(2)} 秒 ｜ 生成于 ${esc(r.created_at || '')} ｜ v${esc(engine.version || '')} · ${esc(engine.device_label || ((engine.device === 'cuda' || engine.device === 'mps') ? ('显卡 · ' + (engine.gpu || '')) : (engine.gpu || 'CPU')))}${state.selectedFileKind === 'video' ? ' ｜ 视频仅检测声音' : ''}</div>
           </div>
           <div class="rep-actions">
             <a class="btn btn-soft btn-sm" href="/api/lite/jobs/${encodeURIComponent(r.job_id)}/report.html" download="声鉴极速版报告-${esc(safeName)}.html">下载 HTML 报告</a>
@@ -1876,7 +1876,7 @@
       return;
     }
     if (pill) pill.className = 'status-pill ok';
-    const deviceLabel = s.device === 'cuda' ? ('显卡 · ' + (s.gpu_hardware || s.gpu || 'CUDA')) : 'CPU';
+    const deviceLabel = s.device_label || (s.device === 'cuda' || s.device === 'mps' ? ('显卡 · ' + (s.gpu_hardware || s.gpu || 'GPU')) : 'CPU');
     if (txt) txt.textContent = `${deviceLabel} · v${s.version}`;
   }
 
@@ -1889,7 +1889,7 @@
     if (next === prev) return;
     state.deviceBusy = true;
     setDeviceBusy(true);
-    const nextName = next === 'cpu' ? 'CPU' : (next === 'cuda' ? '显卡' : '自动');
+    const nextName = next === 'cpu' ? 'CPU' : (next === 'gpu' ? '显卡' : '自动');
     showToast(`正在切换到 ${nextName} 并重新加载双旗舰模型，请稍候…（实时检测与文件上传会稍作等待）`, 0);
     try {
       const resp = await fetch('/api/lite/device', {
@@ -1903,7 +1903,7 @@
       renderDeviceSelect(data);
       await loadStatus();
       if (data.warning) showToast(data.warning, 6500, 'warn');
-      else showToast(data.device === 'cuda' ? `已切换到显卡计算：${data.gpu_hardware || data.gpu || 'CUDA'}` : '已切换到 CPU 计算', 3000);
+      else showToast((data.device === 'cuda' || data.device === 'mps') ? `已切换到显卡计算：${data.gpu_hardware || data.gpu || 'GPU'}` : '已切换到 CPU 计算', 3000);
     } catch (err) {
       if (sel) sel.value = prev;
       state.devicePref = prev;

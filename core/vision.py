@@ -173,12 +173,28 @@ class VisionManager:
                 return False
             try:
                 self._ensure_torch()
-                if key == "smaug":
-                    self._load_smaug()
-                elif key == "community_forensics":
-                    self._load_cf()
-                else:
+                loader = self._load_smaug if key == "smaug" else (self._load_cf if key == "community_forensics" else None)
+                if loader is None:
                     raise ValueError(f"unknown vision model {key}")
+                try:
+                    loader()
+                except Exception as first_err:  # noqa: BLE001
+                    # MPS/CUDA 算子不兼容、统一内存不足等情况：视觉模型整套回退 CPU 重试一次
+                    if self._device == "cpu" or isinstance(first_err, FileNotFoundError):
+                        raise
+                    log.warning("vision model %s failed on %s (%s), retrying on CPU",
+                                key, self._device, first_err)
+                    self._device = "cpu"
+                    self._smaug = None
+                    self._cf_proc = None
+                    self._cf_model = None
+                    try:
+                        from . import device as device_utils  # noqa: PLC0415
+
+                        device_utils.empty_cache("auto", self._torch)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    loader()
                 self._loaded.add(key)
                 self._errors.pop(key, None)
                 log.info("vision model %s loaded on %s", key, self._device)
@@ -192,8 +208,14 @@ class VisionManager:
     def _ensure_torch(self):
         if self._torch is None:
             import torch
+            from . import device as device_utils  # noqa: PLC0415
+
             self._torch = torch
-            self._device = "cuda" if torch.cuda.is_available() else "cpu"
+            pref = os.environ.get("VOICETRACE_DEVICE", "auto")
+            try:
+                self._device = device_utils.resolve_device(pref, torch, strict=False)
+            except Exception:  # noqa: BLE001
+                self._device = "cpu"
         return self._torch
 
     def _model_dir(self, key: str) -> Path:
@@ -211,6 +233,9 @@ class VisionManager:
         kwargs: dict[str, Any] = {}
         if self._device == "cuda":
             kwargs["model_kwargs"] = {"torch_dtype": torch.bfloat16}
+        elif self._device == "mps":
+            # MPS 上 Gemma-2 视觉编码器用 float16，避免 bfloat16 个别算子不支持导致失败
+            kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
         st = SentenceTransformer(str(path), device=self._device,
                                  config_kwargs={"audio_config": None}, **kwargs)
         try:

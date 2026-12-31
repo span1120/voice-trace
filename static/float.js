@@ -8,8 +8,10 @@
   const $ = (id) => document.getElementById(id);
   const QS = new URLSearchParams(location.search);
   const PREVIEW = QS.get('preview') || '';
-  const HAS_HOST = !!(window.chrome && window.chrome.webview && window.chrome.webview.postMessage);
-  // 原生 WebView2 宿主与 ?embed=1 预览共用同一套窗口嵌入式布局
+  const HAS_WEBVIEW2 = !!(window.chrome && window.chrome.webview && window.chrome.webview.postMessage);
+  const HAS_WKWEBVIEW = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.voicetrace);
+  const HAS_HOST = HAS_WEBVIEW2 || HAS_WKWEBVIEW;
+  // 原生悬浮窗宿主（Windows WebView2 / macOS WKWebView）与 ?embed=1 预览共用同一套窗口嵌入式布局
   if (HAS_HOST || QS.get('embed') === '1') document.body.classList.add('embed');
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1325,7 +1327,13 @@
   // 窗口控制（原生悬浮窗）
   // ------------------------------------------------------------------ //
   function postHost(obj) {
-    try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) { /* ignore */ }
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify(obj));
+      } else if (HAS_WKWEBVIEW) {
+        window.webkit.messageHandlers.voicetrace.postMessage(obj);
+      }
+    } catch (e) { /* ignore */ }
   }
   function setPinUI(pinned) {
     S.pin = !!pinned;
@@ -1361,14 +1369,17 @@
     postHost({ type: 'close' });
     if (!HAS_HOST) { try { window.close(); } catch (e) { /* ignore */ } }
   });
-  if (window.chrome && window.chrome.webview && window.chrome.webview.addEventListener) {
-    window.chrome.webview.addEventListener('message', (ev) => {
-      let m = ev.data;
-      if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { return; } }
-      if (!m || !m.type) return;
-      if (m.type === 'pinState') setPinUI(!!m.pinned);
-    });
+  function handleHostMessage(raw) {
+    let m = raw;
+    if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { return; } }
+    if (!m || !m.type) return;
+    if (m.type === 'pinState') setPinUI(!!m.pinned);
   }
+  if (window.chrome && window.chrome.webview && window.chrome.webview.addEventListener) {
+    window.chrome.webview.addEventListener('message', (ev) => handleHostMessage(ev.data));
+  }
+  // macOS WKWebView 通过 evaluateJavaScript 调用 window.__vtHostReceive(...)
+  window.__vtHostReceive = handleHostMessage;
   // 按住机身金属外壳 / 屏幕 / 顶栏即拖动整个悬浮窗（按钮和输入面板除外）
   document.addEventListener('pointerdown', (e) => {
     if (!HAS_HOST || e.button !== 0) return;

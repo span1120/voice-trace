@@ -15,6 +15,7 @@ import gc
 import importlib.util
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from . import device as device_utils
 from .config import (
     AASIST4_DIR,
     AASIST4_THRESHOLD,
@@ -101,55 +103,61 @@ def _load_module(name: str, path: Path):
 
 class ModelManager:
     def __init__(self) -> None:
+        info = device_utils.gpu_info(torch)
+        self.cuda_available = bool(info.get("cuda_available"))
+        self.mps_available = bool(info.get("mps_available"))
+        self.gpu_available = bool(info.get("gpu_available"))
+        self.gpu_name = str(info.get("gpu_name") or "CPU")
+        self.gpu_vram_mb = int(info.get("gpu_vram_mb") or 0)
+        self.memory_label = str(info.get("memory_label") or "显存")
+        # 完整版默认自动（CUDA 优先，其次 Apple MPS，最后 CPU）；可用 VOICETRACE_DEVICE=cpu 强制 CPU
+        pref = os.environ.get("VOICETRACE_DEVICE", "auto")
         try:
-            cuda_ok = bool(torch.cuda.is_available())
-        except Exception:  # noqa: BLE001 - 无驱动 / CPU 版 PyTorch 都不应阻塞启动
-            cuda_ok = False
-        self.cuda_available = cuda_ok
-        self.gpu_name = "CPU"
-        self.gpu_vram_mb = 0
-        if cuda_ok:
-            try:
-                self.gpu_name = torch.cuda.get_device_name(0)
-                self.gpu_vram_mb = round(torch.cuda.get_device_properties(0).total_memory / 1048576, 0)
-            except Exception:  # noqa: BLE001
-                self.cuda_available = False
-                self.gpu_name = "CPU"
-                self.gpu_vram_mb = 0
-        self.device = torch.device("cuda" if self.cuda_available else "cpu")
+            backend = device_utils.resolve_device(pref, torch, strict=False)
+        except Exception:  # noqa: BLE001
+            backend = "cpu"
+        self.device = torch.device(backend)
         self._cache: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
         self.load_seconds: dict[str, float] = {}
         self._loading: set[str] = set()
 
     # ------------------------------------------------------------------ #
-    # 设备切换（CPU / CUDA）——切换后清空模型缓存，下次推理按新设备重新加载
+    # 设备切换（CPU / CUDA / MPS）——切换后清空模型缓存，下次推理按新设备重新加载
     # ------------------------------------------------------------------ #
     def active_device_label(self) -> str:
-        return self.gpu_name if self.device.type == "cuda" else "CPU"
+        return self.gpu_name if self.device.type in ("cuda", "mps") else "CPU"
 
     def set_device(self, target: str) -> dict[str, Any]:
-        """切换推理设备：target 为 'cpu' 或 'cuda'；清空已加载模型缓存并尽量释放显存。"""
-        key = str(target or "").strip().lower()
-        if key in ("cuda", "gpu", "显卡"):
+        """切换推理设备：cpu / auto / cuda / mps / gpu；清空缓存并尽量释放显存/统一内存。"""
+        try:
+            key = device_utils.normalize_pref(target)
+        except ValueError:
+            raise ValueError(f"不支持的设备：{target}") from None
+        if key == "gpu":
+            if not (self.cuda_available or self.mps_available):
+                raise RuntimeError("当前没有可用的 CUDA 或 Apple MPS 加速器")
+            backend = "cuda" if self.cuda_available else "mps"
+        elif key == "cuda":
             if not self.cuda_available:
                 raise RuntimeError("当前安装的 PyTorch 不支持 CUDA（CPU 版），无法使用显卡计算")
-            new_dev = torch.device("cuda")
-        elif key == "cpu":
-            new_dev = torch.device("cpu")
+            backend = "cuda"
+        elif key == "mps":
+            if not self.mps_available:
+                raise RuntimeError("当前设备不支持 Apple Metal / MPS 加速（需要 Apple Silicon Mac）")
+            backend = "mps"
+        elif key == "auto":
+            backend = device_utils.resolve_device("auto", torch, strict=False)
         else:
-            raise ValueError(f"不支持的设备：{target}")
+            backend = "cpu"
+        new_dev = torch.device(backend)
         if new_dev == self.device:
             return self.status()
         self._cache.clear()
         self.errors.clear()
         self.load_seconds.clear()
         gc.collect()
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        device_utils.empty_cache(self.device, torch)
         self.device = new_dev
         log.info("ModelManager device switched to %s", self.device)
         return self.status()
@@ -164,8 +172,8 @@ class ModelManager:
         obj = loader()
         self._cache[key] = obj
         self.load_seconds[key] = round(time.time() - t0, 2)
-        if self.device.type == "cuda":
-            torch.cuda.empty_cache()
+        if self.device.type in ("cuda", "mps"):
+            device_utils.empty_cache(self.device, torch)
         return obj
 
     def available(self, key: str) -> bool:
@@ -197,6 +205,10 @@ class ModelManager:
             "gpu_hardware": self.gpu_name,
             "gpu_vram_mb": self.gpu_vram_mb,
             "cuda_available": self.cuda_available,
+            "mps_available": self.mps_available,
+            "gpu_available": self.gpu_available,
+            "device_label": self.active_device_label(),
+            "memory_label": self.memory_label,
             "loaded": sorted(self._cache.keys()),
             "files_ready": checks,
             "errors": self.errors,
@@ -508,14 +520,15 @@ class ModelManager:
     def unload(self, key: str) -> None:
         self._cache.pop(key, None)
         gc.collect()
-        if self.device.type == "cuda":
-            torch.cuda.empty_cache()
+        if self.device.type in ("cuda", "mps"):
+            device_utils.empty_cache(self.device, torch)
 
     def vram_info(self) -> dict[str, float]:
-        if self.device.type != "cuda":
+        if self.device.type not in ("cuda", "mps"):
             return {"allocated_mb": 0.0, "reserved_mb": 0.0, "total_mb": 0.0}
+        info = device_utils.memory_info(self.device, torch)
         return {
-            "allocated_mb": round(torch.cuda.memory_allocated() / 1048576, 1),
-            "reserved_mb": round(torch.cuda.memory_reserved() / 1048576, 1),
-            "total_mb": round(torch.cuda.get_device_properties(0).total_memory / 1048576, 1),
+            "allocated_mb": float(info.get("allocated_mb", 0.0)),
+            "reserved_mb": float(info.get("reserved_mb", 0.0)),
+            "total_mb": float(info.get("total_mb", 0.0)),
         }

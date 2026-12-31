@@ -35,3 +35,7 @@ android/.kotlin/
 android/local.properties
 android/app/build/
 android/app/src/main/assets/models/*.onnx
+
+mac/.build/
+.swiftpm/
+

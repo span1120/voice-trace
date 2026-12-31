@@ -98,6 +98,17 @@ def detect_install_mode(root: Path, public_mode: bool = PUBLIC_MODE) -> dict[str
             "restart": "none",
             "hint": "公开体验版由服务器统一维护，不支持在线自动更新。",
         }
+    if sys.platform == "darwin" and (
+        os.environ.get("VOICETRACE_MAC_SHELL") == "1" or (root / "data" / "mac_app.json").is_file()
+    ):
+        return {
+            "mode": "mac_app",
+            "label": "macOS 应用",
+            "can_apply": True,
+            "auto_update_default": True,
+            "restart": "mac_shell",
+            "hint": "自动更新会覆盖程序源码（不触碰模型、data 与运行环境），完成后由 macOS 应用壳自动重启检测引擎。",
+        }
     exe = ""
     for name in ("声鉴VoiceTrace.exe", "VoiceTrace.exe"):
         if (root / name).is_file():
@@ -1109,9 +1120,19 @@ def _find_python_for_restart(root: Path, mode: str) -> Path | None:
     root = Path(root)
     cands = []
     if mode == "portable":
-        cands += [root / "runtime" / "python" / "python.exe", root / ".venv" / "Scripts" / "python.exe"]
+        cands += [
+            root / "runtime" / "python" / "python.exe",
+            root / "runtime" / "python" / "bin" / "python3",
+            root / ".venv" / "Scripts" / "python.exe",
+            root / ".venv" / "bin" / "python",
+        ]
     else:
-        cands += [root / ".venv" / "Scripts" / "python.exe", root / "runtime" / "python" / "python.exe"]
+        cands += [
+            root / ".venv" / "Scripts" / "python.exe",
+            root / ".venv" / "bin" / "python",
+            root / "runtime" / "python" / "python.exe",
+            root / "runtime" / "python" / "bin" / "python3",
+        ]
     for p in cands:
         if p.is_file():
             return p
@@ -1211,14 +1232,115 @@ Start-Process -FilePath $PythonExe -ArgumentList @('-m','uvicorn',$AppModule,'--
 '''
 
 
+def _sh_quote(value: Any) -> str:
+    return "'" + str(value).replace("'", "'\"'\"'") + "'"
+
+
+def _schedule_restart_darwin(
+    root: Path,
+    port: int,
+    mode_name: str,
+    old_pid: int | None,
+    profile: str,
+) -> dict[str, Any]:
+    """macOS 重启助手：等待接口返回后停止旧 uvicorn；App 壳模式由 Swift 壳自动拉起，源码模式用 nohup 重启。"""
+    python_exe = _find_python_for_restart(root, mode_name)
+    shell_managed = os.environ.get("VOICETRACE_MAC_SHELL") == "1" or mode_name == "mac_app"
+    if not shell_managed and not python_exe:
+        return {"spawned": False, "message": "缺少 Python 运行环境，请手动重新打开声鉴 VoiceTrace", "helper_pid": None}
+    app_module = "lite_app:app" if profile == "lite" else "app:app"
+    script_path = root / "data" / "_restart_after_update.sh"
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    out_log = root / "data" / "server.out.log"
+    err_log = root / "data" / "server.err.log"
+    script = f"""#!/bin/sh
+PORT={int(port)}
+OLD_PID={int(old_pid if old_pid is not None else os.getpid())}
+ROOT={_sh_quote(root)}
+PY={_sh_quote(python_exe or "")}
+APP_MODULE={_sh_quote(app_module)}
+SHELL_MANAGED={'1' if shell_managed else '0'}
+sleep 2.3
+
+kill_vt_pid() {{
+  pid="$1"
+  [ -z "$pid" ] && return 0
+  [ "$pid" -le 1 ] && return 0
+  cmd=$(ps -p "$pid" -o command= 2>/dev/null || true)
+  case "$cmd" in
+    *uvicorn*app:app*|*python*uvicorn*) kill "$pid" 2>/dev/null || true ;;
+  esac
+}}
+
+LISTENERS=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+for pid in $LISTENERS; do kill_vt_pid "$pid"; done
+if [ "$OLD_PID" -gt 1 ]; then kill_vt_pid "$OLD_PID"; fi
+sleep 0.6
+i=0
+while [ "$i" -lt 25 ]; do
+  STILL=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+  if [ -z "$STILL" ]; then break; fi
+  for pid in $STILL; do kill_vt_pid "$pid"; done
+  sleep 0.2
+  i=$((i + 1))
+done
+
+if [ "$SHELL_MANAGED" = "1" ]; then
+  exit 0
+fi
+if [ -z "$PY" ] || [ ! -x "$PY" ]; then exit 1; fi
+export PYTHONIOENCODING=utf-8
+export PYTHONUTF8=1
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export HF_HUB_DISABLE_TELEMETRY=1
+export HF_HOME="$ROOT/.cache/hf"
+export TORCH_HOME="$ROOT/.cache/torch"
+export MPLCONFIGDIR="$ROOT/data/.mplconfig"
+export NUMBA_CACHE_DIR="$ROOT/data/.numba_cache"
+export PYTHONPATH="$ROOT:$ROOT/tools/mp_libs"
+export VOICETRACE_PORT="$PORT"
+export PYTORCH_ENABLE_MPS_FALLBACK=1
+unset PYTHONHOME
+mkdir -p "$ROOT/data"
+cd "$ROOT" || exit 1
+: > {_sh_quote(out_log)}
+: > {_sh_quote(err_log)}
+nohup "$PY" -m uvicorn "$APP_MODULE" --host 127.0.0.1 --port "$PORT" >> {_sh_quote(out_log)} 2>> {_sh_quote(err_log)} </dev/null &
+"""
+    script_path.write_text(script, encoding="utf-8")
+    try:
+        os.chmod(script_path, 0o755)
+    except Exception:  # noqa: BLE001
+        pass
+    p = subprocess.Popen(
+        ["/bin/sh", str(script_path)],
+        cwd=str(root),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        start_new_session=True,
+    )
+    msg = "更新已安装，正在自动重启并加载新版本…"
+    if shell_managed:
+        msg = "更新已安装，正在重启检测引擎并加载新版本…"
+    return {"spawned": True, "helper_pid": p.pid, "message": msg, "script": str(script_path)}
+
+
 def schedule_restart_helper(
     root: Path = ROOT,
     port: int = 8765,
     mode: dict[str, Any] | None = None,
     old_pid: int | None = None,
 ) -> dict[str, Any]:
-    """写入并启动重启助手。非 Windows 或缺少环境时返回 spawned=False（前端提示手动重启）。"""
+    """写入并启动重启助手；不支持的平台或缺少环境时返回 spawned=False（前端提示手动重启）。"""
     root = Path(root)
+    if sys.platform == "darwin":
+        mode_info = mode or detect_install_mode(root)
+        return _schedule_restart_darwin(
+            root, int(port), str(mode_info.get("mode") or "source"), old_pid, detect_profile(root)
+        )
     if os.name != "nt":
         return {"spawned": False, "message": "当前系统不支持自动重启，请手动重启声鉴服务完成更新", "helper_pid": None}
     mode_info = mode or detect_install_mode(root)

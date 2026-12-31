@@ -913,3 +913,26 @@ def parse_app_option(value: str) -> tuple[int, str]:
     except Exception:  # noqa: BLE001
         label = label_part or ""
     return pid, label
+
+
+# --------------------------------------------------------------------------- #
+# macOS：Core Audio Process Tap 委托（app_audio 作为跨平台统一入口）
+# --------------------------------------------------------------------------- #
+if sys.platform == "darwin":
+    from . import mac_audio as _mac_audio  # noqa: E402
+
+    def supported() -> tuple[bool, str]:  # type: ignore[no-redef]
+        return _mac_audio.supported()
+
+    def list_audio_apps() -> dict[str, Any]:  # type: ignore[no-redef]
+        return _mac_audio.list_audio_apps()
+
+    def describe_app(pid: int) -> dict[str, Any]:  # type: ignore[no-redef]
+        return _mac_audio.describe_app(pid)
+
+    def stream_process_audio(  # type: ignore[no-redef]
+        pid: int,
+        stop_event: threading.Event,
+        on_ready: Callable[[], None] | None = None,
+    ) -> Iterator[np.ndarray]:
+        return _mac_audio.stream_process_audio(pid, stop_event, on_ready)

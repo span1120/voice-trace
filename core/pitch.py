@@ -94,31 +94,40 @@ def _rolling_std(x: np.ndarray, win: int) -> np.ndarray:
 
 
 def _track_f0(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray, str]:
-    """优先 torchcrepe（GPU 快速高精度）；失败时回退 librosa.pyin。"""
+    """优先 torchcrepe（GPU/MPS 快速高精度，失败回退 CPU；仍失败时回退 librosa.pyin）。"""
     try:
         import torch
         import torchcrepe  # type: ignore
+        from . import device as device_utils
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        audio = torch.from_numpy(np.ascontiguousarray(y, dtype=np.float32)).unsqueeze(0)
-        if device == "cuda":
-            audio = audio.cuda()
-        # torchcrepe 的 bins_to_cents 会用 scipy.stats.triang.rvs 给每个音高 bin
-        # 加 ±20 音分的随机 dither（未设种子时同一文件每次 F0 都不同，导致修音分
-        # 在 7–31 分之间漂移）。这里保存并在调用后恢复全局 numpy RNG，只固定本次
-        # dither 噪声，不影响其他模块的随机状态，保证同文件重复检测结果一致。
-        _rng_state = np.random.get_state()
-        np.random.seed(20261225)
-        try:
-            f0, pd = torchcrepe.predict(
-                audio, sr, hop_length=HOP, fmin=FMIN, fmax=FMAX, model="full",
-                batch_size=1024, device=device, return_periodicity=True, pad=True,
-            )
-        finally:
-            np.random.set_state(_rng_state)
-        f0 = f0.detach().cpu().numpy()[0].astype(np.float64)
-        pd = pd.detach().cpu().numpy()[0].astype(np.float64)
-        return f0, pd, "torchcrepe-full"
+        resolved = device_utils.resolve_device("auto", torch)
+        devices = [resolved] + (["cpu"] if resolved != "cpu" else [])
+        audio_base = torch.from_numpy(np.ascontiguousarray(y, dtype=np.float32)).unsqueeze(0)
+        last_exc: Exception | None = None
+        for dev in devices:
+            try:
+                audio = audio_base.to(dev)
+                # torchcrepe 的 bins_to_cents 会用 scipy.stats.triang.rvs 给每个音高 bin
+                # 加 ±20 音分的随机 dither（未设种子时同一文件每次 F0 都不同，导致修音分
+                # 在 7–31 分之间漂移）。这里保存并在调用后恢复全局 numpy RNG，只固定本次
+                # dither 噪声，不影响其他模块的随机状态，保证同文件重复检测结果一致。
+                _rng_state = np.random.get_state()
+                np.random.seed(20261225)
+                try:
+                    f0, pd = torchcrepe.predict(
+                        audio, sr, hop_length=HOP, fmin=FMIN, fmax=FMAX, model="full",
+                        batch_size=1024, device=dev, return_periodicity=True, pad=True,
+                    )
+                finally:
+                    np.random.set_state(_rng_state)
+                f0 = f0.detach().cpu().numpy()[0].astype(np.float64)
+                pd = pd.detach().cpu().numpy()[0].astype(np.float64)
+                return f0, pd, "torchcrepe-full"
+            except Exception as e:  # noqa: BLE001
+                last_exc = e
+                log.info("torchcrepe on %s failed (%s)", dev, e)
+        if last_exc is not None:
+            raise last_exc
     except Exception as e:  # noqa: BLE001
         log.info("torchcrepe unavailable (%s), falling back to librosa.pyin", e)
     import librosa  # local import

@@ -9,7 +9,7 @@
    双视角仲裁（与完整版同一套规则），让上传报告尽量接近完整版；实时码表不做人声分离，保持极速。
    输出一份可打印 / 可下载 HTML 的报告。
 
-实时检测与文件报告都可在界面顶部选择使用 CPU 或显卡计算（CUDA 可用时），选择会保存并在下次启动沿用。
+实时检测与文件报告都可在界面顶部选择使用 CPU 或显卡计算（NVIDIA CUDA / Apple Silicon MPS 可用时），选择会保存并在下次启动沿用。
 
 不引入视频画面、修音、同曲鉴定、MediaPipe 等重模块；常规运行只依赖 core.live_suspicion 与
 core.models 中 AASIST4 / Spectra 两个模型，歌曲复核按需导入 core.lite_review（Demucs / SOFIA）。
@@ -71,6 +71,7 @@ from core.float_clips import (
     resolve_clip as float_resolve_clip,
     save_clip as float_save_clip,
 )
+from core import device as device_utils
 from core import lite_review
 from core import updater as vt_updater
 from core.updater import UpdateError
@@ -141,7 +142,9 @@ def _read_saved_device_pref() -> str:
     try:
         data = json.loads(LITE_SETTINGS_PATH.read_text(encoding="utf-8"))
         pref = str(data.get("device", "auto")).strip().lower()
-        if pref in ("auto", "cpu", "cuda"):
+        if pref in ("auto", "cpu", "gpu", "cuda", "mps", "显卡"):
+            if pref in ("cuda", "mps", "gpu", "显卡"):
+                return "gpu"
             return pref
     except Exception:  # noqa: BLE001
         pass
@@ -161,20 +164,41 @@ def _save_device_pref(pref: str) -> None:
 _device_pref = _read_saved_device_pref()
 
 
-def _resolve_device_pref(pref: str) -> str:
-    if pref == "cpu":
+def _canonical_device_pref(pref: str) -> str:
+    key = str(pref or "").strip().lower()
+    if key in ("auto", "自动"):
+        return "auto"
+    if key == "cpu":
         return "cpu"
-    if pref == "cuda":
-        return "cuda"
-    return "cuda" if getattr(manager, "cuda_available", False) else "cpu"
+    if key in ("gpu", "显卡", "cuda", "mps"):
+        return "gpu"
+    raise ValueError("未知的计算设备选项，可选：auto / cpu / gpu")
+
+
+def _gpu_available() -> bool:
+    return bool(getattr(manager, "cuda_available", False) or getattr(manager, "mps_available", False))
+
+
+def _resolve_device_pref(pref: str) -> str:
+    key = _canonical_device_pref(pref)
+    if key == "cpu":
+        return "cpu"
+    if key == "gpu":
+        return device_utils.resolve_device("gpu", strict=True)
+    return device_utils.resolve_device("auto")
 
 
 def _active_device() -> str:
-    return "cuda" if str(manager.device) == "cuda" else "cpu"
+    backend = str(getattr(manager, "device", "cpu"))
+    if backend.startswith("cuda"):
+        return "cuda"
+    if backend.startswith("mps"):
+        return "mps"
+    return "cpu"
 
 
 def _active_device_label() -> str:
-    if _active_device() == "cuda":
+    if _active_device() in ("cuda", "mps"):
         return f"显卡 · {manager.gpu_name}"
     return "CPU"
 
@@ -188,24 +212,29 @@ def _short_gpu_name() -> str:
 
 
 def _device_options() -> list[dict[str, Any]]:
-    cuda_ok = bool(getattr(manager, "cuda_available", False))
+    gpu_ok = _gpu_available()
+    gpu_label = "显卡（不可用）"
+    if gpu_ok:
+        gpu_label = f"显卡 · {_short_gpu_name()}"
     return [
-        {"key": "auto", "label": "自动（显卡优先）" if cuda_ok else "自动（CPU）", "available": True},
+        {"key": "auto", "label": "自动（显卡优先）" if gpu_ok else "自动（CPU）", "available": True},
         {"key": "cpu", "label": "CPU", "available": True},
-        {"key": "cuda", "label": (f"显卡 · {_short_gpu_name()}" if cuda_ok else "显卡（不可用）"), "available": cuda_ok},
+        {"key": "gpu", "label": gpu_label, "available": gpu_ok},
     ]
 
 
 def _device_payload() -> dict[str, Any]:
-    cuda_ok = bool(getattr(manager, "cuda_available", False))
+    active_gpu = _active_device() in ("cuda", "mps")
     return {
         "device_pref": _device_pref,
         "device": _active_device(),
         "device_label": _active_device_label(),
-        "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
+        "gpu": manager.gpu_name if active_gpu else "CPU",
         "gpu_hardware": manager.gpu_name,
         "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
-        "cuda_available": cuda_ok,
+        "cuda_available": bool(getattr(manager, "cuda_available", False)),
+        "mps_available": bool(getattr(manager, "mps_available", False)),
+        "gpu_available": _gpu_available(),
         "device_options": _device_options(),
         "torch_device": str(manager.device),
     }
@@ -214,11 +243,11 @@ def _device_payload() -> dict[str, Any]:
 def _apply_initial_device_pref() -> None:
     """启动时按已保存偏好（或自动优先显卡）确定推理设备。"""
     global _device_pref
-    if _device_pref == "cuda" and not getattr(manager, "cuda_available", False):
-        # 保存的是显卡偏好但当前环境换了 CPU 版依赖：回退 CPU，不阻塞启动
+    if _device_pref == "gpu" and not _gpu_available():
+        # 保存的是显卡偏好但当前环境没有可用加速器：回退 CPU，不阻塞启动
         _device_pref = "cpu"
-    target = _resolve_device_pref(_device_pref)
     try:
+        target = _resolve_device_pref(_device_pref)
         if str(manager.device) != target:
             manager.set_device(target)
     except Exception:  # noqa: BLE001
@@ -228,34 +257,37 @@ def _apply_initial_device_pref() -> None:
 
 
 def _switch_device_pref(pref: str) -> dict[str, Any]:
-    """切换推理设备并预加载双旗舰模型；显卡加载失败时自动回退 CPU。"""
+    """切换推理设备并预加载双旗舰模型；显卡/MPS 加载失败时自动回退 CPU。"""
     global _device_pref
-    pref = str(pref or "").strip().lower()
-    if pref not in ("auto", "cpu", "cuda"):
-        raise ValueError("未知的计算设备选项，可选：auto / cpu / cuda")
-    if pref == "cuda" and not getattr(manager, "cuda_available", False):
-        raise ValueError("当前安装的 PyTorch 为 CPU 版，没有可用的 CUDA 显卡支持；请选择 CPU，或安装显卡加速版运行环境。")
-    target = _resolve_device_pref(pref)
+    key = _canonical_device_pref(pref)
+    if key == "gpu":
+        if not getattr(manager, "cuda_available", False) and not getattr(manager, "mps_available", False):
+            raise ValueError("当前环境没有可用的 CUDA 或 Apple MPS 加速器；请选择 CPU。")
+        if getattr(manager, "cuda_available", False):
+            device_utils.resolve_device("cuda", strict=True)
+        else:
+            device_utils.resolve_device("mps", strict=True)
+    target = _resolve_device_pref(key)
     with MODEL_LOCK:
         manager.set_device(target)
         lite_review.reset_sofia_cache()
         load_errors: dict[str, str] = {}
-        for key in ("aasist4", "spectra"):
+        for k in ("aasist4", "spectra"):
             try:
-                ok = manager.available(key)
+                ok = manager.available(k)
             except Exception:  # noqa: BLE001
                 ok = False
             if not ok:
-                load_errors[key] = manager.errors.get(key, "模型加载失败")
-        if target == "cuda" and load_errors:
-            # 显存不足 / 驱动异常等情况：自动回退 CPU，保证界面和检测仍可用
+                load_errors[k] = manager.errors.get(k, "模型加载失败")
+        if target != "cpu" and load_errors:
+            # 显存不足 / 驱动异常 / MPS 算子不兼容等情况：自动回退 CPU，保证界面和检测仍可用
             detail = "；".join(f"{k}: {v}" for k, v in load_errors.items())
             try:
                 manager.set_device("cpu")
                 lite_review.reset_sofia_cache()
-                for key in ("aasist4", "spectra"):
+                for k in ("aasist4", "spectra"):
                     try:
-                        manager.available(key)
+                        manager.available(k)
                     except Exception:  # noqa: BLE001
                         pass
             except Exception:  # noqa: BLE001
@@ -265,11 +297,11 @@ def _switch_device_pref(pref: str) -> dict[str, Any]:
             _tune_cpu_runtime()
             return {
                 "ok": False,
-                "warning": "显卡加载模型失败，已自动回退 CPU（" + detail + "）",
+                "warning": "显卡/MPS 加载模型失败，已自动回退 CPU（" + detail + "）",
                 **_device_payload(),
             }
-        _device_pref = pref
-        _save_device_pref(pref)
+        _device_pref = key
+        _save_device_pref(key)
         _tune_cpu_runtime()
         return {"ok": True, "warning": "", **_device_payload()}
 
@@ -315,14 +347,38 @@ _tune_cpu_runtime()
 
 
 def _start_background_warmup() -> None:
-    """应用启动后在后台预加载双旗舰，避免第一次实时复核时才加载造成等待。"""
+    """应用启动后在后台预加载双旗舰；MPS/CUDA 加载失败时自动回退 CPU。"""
     def _warm() -> None:
+        global _device_pref
         with MODEL_LOCK:
+            load_errors: dict[str, str] = {}
             for key in ("aasist4", "spectra"):
                 try:
-                    manager.available(key)
+                    ok = manager.available(key)
                 except Exception:  # noqa: BLE001
+                    ok = False
+                if not ok:
+                    load_errors[key] = manager.errors.get(key, "模型加载失败")
                     log.exception("lite warmup %s failed", key)
+            target = _active_device()
+            if target != "cpu" and load_errors:
+                if all("FileNotFoundError" in str(e) for e in load_errors.values()):
+                    return
+                detail = "；".join(f"{k}: {v}" for k, v in load_errors.items())
+                log.warning("加速设备预热模型失败，自动回退 CPU：%s", detail)
+                try:
+                    manager.set_device("cpu")
+                    lite_review.reset_sofia_cache()
+                    for key in ("aasist4", "spectra"):
+                        try:
+                            manager.available(key)
+                        except Exception:  # noqa: BLE001
+                            log.exception("CPU fallback warmup %s failed", key)
+                    _device_pref = "cpu"
+                    _save_device_pref("cpu")
+                    _tune_cpu_runtime()
+                except Exception:  # noqa: BLE001
+                    log.exception("自动回退 CPU 失败")
 
     threading.Thread(target=_warm, name="vt-lite-warmup", daemon=True).start()
 
@@ -471,10 +527,12 @@ def _health_payload() -> dict[str, Any]:
         "device": _active_device(),
         "device_pref": _device_pref,
         "device_label": _active_device_label(),
-        "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
+        "gpu": manager.gpu_name if _active_device() in ("cuda", "mps") else "CPU",
         "gpu_hardware": manager.gpu_name,
         "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
         "cuda_available": bool(getattr(manager, "cuda_available", False)),
+        "mps_available": bool(getattr(manager, "mps_available", False)),
+        "gpu_available": _gpu_available(),
         "models_ready": _model_files_ready(),
     }
 
@@ -505,7 +563,7 @@ def api_float_launch(request: Request) -> dict[str, Any]:
     host = (request.url.hostname or "").lower()
     if host not in ("127.0.0.1", "localhost"):
         return {"ok": False, "mode": "browser", "fallback_url": "/float?standalone=1&form=case", "message": "在线访问请使用浏览器独立小窗模式。"}
-    return launch_float_window(port, ROOT)
+    return launch_float_window(port, ROOT, edition="lite")
 
 
 @app.get("/api/float/clips")
@@ -593,8 +651,10 @@ def api_lite_device() -> dict[str, Any]:
 @app.post("/api/lite/device")
 async def api_lite_set_device(payload: dict[str, Any]) -> JSONResponse:
     pref = str((payload or {}).get("device", "") or "").strip().lower()
-    if pref not in ("auto", "cpu", "cuda"):
-        return JSONResponse({"detail": "未知的计算设备选项，可选：auto / cpu / cuda"}, status_code=400)
+    try:
+        pref = _canonical_device_pref(pref)
+    except ValueError:
+        return JSONResponse({"detail": "未知的计算设备选项，可选：auto / cpu / gpu"}, status_code=400)
     try:
         res = await asyncio.to_thread(_switch_device_pref, pref)
         return JSONResponse(res)
@@ -931,7 +991,7 @@ def _analysis_result(
             "device": _active_device(),
             "device_label": _active_device_label(),
             "device_pref": _device_pref,
-            "gpu": manager.gpu_name if _active_device() == "cuda" else "CPU",
+            "gpu": manager.gpu_name if _active_device() in ("cuda", "mps") else "CPU",
             "fused_weights": fused_weights,
             "review_used": review_used,
             "review_mode": review_info.get("mode") or "",
@@ -982,7 +1042,7 @@ def _run_job(job_id: str, src_path: Path, filename: str) -> None:
         audio, truncated = _decode_audio_to_16k(src_path)
         if len(audio) < int(0.20 * SR):
             raise RuntimeError("有效音频不足 0.2 秒，请上传更完整的音频/视频文件")
-        device_note = "显卡" if _active_device() == "cuda" else "CPU"
+        device_note = _active_device_label()
         _update_job(job_id, stage="models", progress=18, message=f"正在用双旗舰模型推理（{device_note}；首次加载约需数秒到数十秒）…")
 
         def _job_progress(pct: int, stage: str = "review", message: str = "") -> None:

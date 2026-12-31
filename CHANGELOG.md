@@ -2,6 +2,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.46.0] — 2026-12-31
+
+### 新增
+
+- **完整 macOS 版（Apple Silicon / arm64，macOS 14.2+）**：新增 SwiftUI + AppKit 原生应用壳 `mac/`（`VoiceTrace.app`），一个应用内可安装、共存并切换「极速轻量版」（端口 8766）与「完整版」（端口 8765），全部功能与 Windows 版一致：实时码表、上传音频 / 视频文件鉴定（视频仅检测声音；完整版另含画面与声画链路）、麦克风 / 虚拟跳线 / 本机应用声音输入、在线更新等。
+- **macOS 原生交互**：主窗口由 WKWebView 承载；关闭主窗口（红色叉号）不退出进程，隐藏窗口并常驻菜单栏波形图标（左键显示 / 隐藏，右键菜单：显示主窗口、悬浮码表、切换 / 安装版本、打开数据目录、退出）；支持文件选择、麦克风权限、下载文件到 Downloads、外链用默认浏览器打开。
+- **原生悬浮码表**：Swift `NSPanel` 承载 `/float?embed=1&form=case`，全空间置顶、可拖动 / 置顶 / 调整尺寸 / 最小化 / 关闭；通过 `voicetrace://float` URL Scheme 从网页端「悬浮窗模式」唤起；`static/float.js` 新增 WKWebView 桥接。
+- **macOS 系统音频按应用捕获**：新增 `core/mac_audio.py` 与原生助手 `VoiceTraceAudioHelper.app`，基于 macOS 14.2+ Core Audio Process Tap（`CATapDescription(stereoMixdownOfProcesses:)` + 私有聚合设备）采集指定应用（含子进程树）输出到扬声器的声音，无需 BlackHole 等虚拟声卡；`core/app_audio.py` 在 darwin 上委托给该实现，应用列表与实时采集沿用 Windows 版一致的前端体验。
+- **跨平台推理设备**：新增 `core/device.py`（auto / gpu / cuda / mps / cpu 统一解析与 `gpu_info` / `memory_info` / `empty_cache`）；`core/models.py`、`lite_app.py`、`static/lite.js` 支持 Apple Silicon MPS（界面「计算」下拉在 Mac 上为「自动（显卡优先）/ CPU」，`device_label` 显示 MPS 显卡）；`core/singing.py`（Demucs）、`core/pitch.py`（torchcrepe）、`core/vision.py`（Smaug 与画面模型）支持 MPS 并自动回退 CPU；`core/__init__.py` 设置 `PYTORCH_ENABLE_MPS_FALLBACK=1`。
+- **FFmpeg 与启动器跨平台**：`core/config.py` / `core/audio_io.py` 增加 `tools/ffmpeg/ffmpeg`、`VOICETRACE_FFMPEG` 与 `imageio_ffmpeg` 回退；`core/float_launcher.py` 在 macOS 应用壳下通过 `voicetrace://float` 唤起原生悬浮窗，否则回退浏览器小窗。
+- **macOS 在线更新**：`core/updater.py` 新增 `mac_app` 安装模式；更新完成后写入 `data/_restart_after_update.sh` 停止旧 uvicorn，由 Swift 应用壳自动重启检测引擎并刷新页面（源码模式用 nohup 重启）。
+- **首次安装引导与打包分发**：新增 `scripts/mac_bootstrap.py`（用内置独立 Python 3.12 运行时创建 `.venv`、安装极速版 / 完整版依赖、提取静态 FFmpeg、下载并用 `setup_models.py` 校验模型、写入 `data/mac_app.json`）；`mac/Resources/Info.plist`、`AudioHelper-Info.plist`、`scripts/build_macos_app.sh`（编译、组装 `.app`、生成 `.icns`、内嵌 Python 运行时与 `backend-src.tar.gz`、ad-hoc 签名、生成 DMG / ZIP 与 sha256）；新增 `.github/workflows/macos-release.yml` 并在 `ci.yml` 增加 `macos-build` 编译检查 job。
+- **文档**：新增 [`docs/MACOS.md`](docs/MACOS.md)（系统要求、安装、权限、MPS、目录、更新、构建、签名公证与排错）。
+
+### 测试
+
+- Windows 本地：全套单元测试 **270 项通过**；`python -m compileall -q app.py lite_app.py core scripts tests`、`node --check static/{app,lite,float}.js` 通过。
+- Swift 主壳与 Core Audio 音频助手：由 GitHub Actions `macos-14` 编译验证；真机 TCC 授权、MPS 推理与实机交互需按 `docs/MACOS.md` 清单在 Apple Silicon Mac 上复核。
+
 ## [1.45.0] — 2026-12-31
 
 ### 新增

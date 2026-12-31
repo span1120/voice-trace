@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,10 @@ def find_ffmpeg() -> str:
     global _FFMPEG_CACHE
     if _FFMPEG_CACHE:
         return _FFMPEG_CACHE
+    env_path = os.environ.get("VOICETRACE_FFMPEG", "").strip()
+    if env_path and Path(env_path).is_file():
+        _FFMPEG_CACHE = env_path
+        return _FFMPEG_CACHE
     for p in FFMPEG_CANDIDATES:
         if Path(p).exists():
             _FFMPEG_CACHE = str(p)
@@ -33,7 +38,16 @@ def find_ffmpeg() -> str:
     if which:
         _FFMPEG_CACHE = which
         return which
-    raise RuntimeError("未找到 FFmpeg，请确认 tools/ffmpeg/bin/ffmpeg.exe 存在")
+    try:
+        import imageio_ffmpeg  # noqa: PLC0415
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            _FFMPEG_CACHE = exe
+            return _FFMPEG_CACHE
+    except Exception:  # noqa: BLE001
+        pass
+    raise RuntimeError("未找到 FFmpeg，请确认 tools/ffmpeg/bin/ffmpeg 存在（Windows 为 ffmpeg.exe）")
 
 
 def run_cmd(args: list[str], timeout: int = 1700, text: bool = False) -> subprocess.CompletedProcess:
