@@ -2767,7 +2767,7 @@ async def ws_mic(ws: WebSocket):
         "active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别",
         "confidence": 0.0, "score": 50.0,
     }
-    stabilizer = LiveScoreStabilizer()
+    stabilizer = LiveScoreStabilizer(burst_guard=True)
     context_ring = np.zeros(0, dtype=np.float32)
     _dev_raw = str(getattr(manager, "device", "cpu") or "cpu")
     _live_dev = "cuda" if _dev_raw.startswith("cuda") else ("mps" if _dev_raw.startswith("mps") else "cpu")
@@ -2867,6 +2867,7 @@ async def ws_mic(ws: WebSocket):
                 "index": idx, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),
                 "p_ai": round(p_ai, 2), "p_window": round(p_window, 2),
                 "active": True, "hold": False, "alarm": bool(stab["alarm"]),
+                "pending": bool(stab.get("pending")),
                 "score_windows": int(stab["score_windows"]),
                 "models": res["models"],
                 "latency_ms": round((time.time() - t0) * 1000),

@@ -28,6 +28,10 @@ LIVE_ALARM_ON_PCT = 60.0
 LIVE_ALARM_OFF_PCT = 50.0
 LIVE_ALARM_MIN_WINDOWS = 2
 LIVE_INACTIVE_RESET_WINDOWS = 2  # 连续 2 窗无人声：解除报警并清空旧分，不再无限期保持
+# 高分段防突击（burst guard）：只有达到「强证据」的单窗（≥88%）可立即进入高分；
+# 60%–88% 的中高分必须连续多窗站稳才允许把主码表抬过 60，避免段尾/换段时短暂误判把码表冲高。
+LIVE_HIGH_STRONG_PCT = 88.0
+LIVE_HIGH_PERSIST_WINDOWS = 4
 
 LIVE_VOCAL_RMS_FLOOR = 0.006  # 与 core/live_suspicion.py 的 LIVE_ACTIVE_RMS 对齐
 
@@ -127,17 +131,26 @@ class LiveScoreStabilizer:
         alarm_off_pct: float = LIVE_ALARM_OFF_PCT,
         min_alarm_windows: int = LIVE_ALARM_MIN_WINDOWS,
         inactive_reset_windows: int = LIVE_INACTIVE_RESET_WINDOWS,
+        burst_guard: bool = False,
+        strong_confirm_pct: float = LIVE_HIGH_STRONG_PCT,
+        persist_confirm_windows: int = LIVE_HIGH_PERSIST_WINDOWS,
     ) -> None:
         self.window_count = max(1, int(window_count))
         self.alarm_on_pct = float(alarm_on_pct)
         self.alarm_off_pct = float(alarm_off_pct)
         self.min_alarm_windows = max(1, int(min_alarm_windows))
         self.inactive_reset_windows = max(1, int(inactive_reset_windows))
+        # burst_guard 默认关闭以兼容旧调用；极速版 / 完整版实时 /ws/mic 显式开启。
+        self.burst_guard = bool(burst_guard)
+        self.strong_confirm_pct = float(strong_confirm_pct)
+        self.persist_confirm_windows = max(1, int(persist_confirm_windows))
         self._scores: deque[float] = deque(maxlen=self.window_count)
         self._alarm = False
         self._last_score: float | None = None
         self._active_updates = 0
         self._inactive_streak = 0
+        self._high_confirmed = False
+        self._moderate_high_streak = 0
 
     @property
     def last_score(self) -> float | None:
@@ -153,6 +166,8 @@ class LiveScoreStabilizer:
         self._last_score = None
         self._active_updates = 0
         self._inactive_streak = 0
+        self._high_confirmed = False
+        self._moderate_high_streak = 0
 
     def _stable_value(self) -> float:
         vals = list(self._scores)  # 旧 → 新
@@ -183,6 +198,8 @@ class LiveScoreStabilizer:
                 self._alarm = False
                 self._last_score = None
                 self._active_updates = 0
+                self._high_confirmed = False
+                self._moderate_high_streak = 0
                 return {
                     "active": False,
                     "hold": False,
@@ -204,9 +221,61 @@ class LiveScoreStabilizer:
 
         self._inactive_streak = 0
         p = float(min(max(float(p_window), 0.0), 100.0))
+        prev_score = self._last_score
         self._scores.append(p)
         self._active_updates += 1
         stable = self._stable_value()
+
+        if self.burst_guard:
+            if p >= self.alarm_on_pct:
+                self._moderate_high_streak += 1
+            else:
+                self._moderate_high_streak = 0
+            pending = False
+            if not self._high_confirmed:
+                if p < self.alarm_on_pct:
+                    self._alarm = False
+                    display = stable
+                else:
+                    recent_ok = (
+                        len(self._scores) >= self.min_alarm_windows
+                        and self._recent_high_count() >= self.min_alarm_windows
+                    )
+                    strong_ok = p >= self.strong_confirm_pct and stable >= self.alarm_on_pct and recent_ok
+                    persist_ok = self._moderate_high_streak >= self.persist_confirm_windows and stable >= self.alarm_on_pct
+                    if strong_ok or persist_ok:
+                        self._high_confirmed = True
+                        self._alarm = True
+                        display = stable
+                    else:
+                        # 未确认的中高分批次：不把读数写进主码表，继续保持进入候选前的旧读数。
+                        pending = True
+                        self._alarm = False
+                        display = float(prev_score) if prev_score is not None else 0.0
+            else:
+                # 已确认的高分 Episode：沿用 55/50 迟滞；最新窗 <50 或稳定分 <50 才退出并重新要求确认。
+                # 期间码表峰值保持（只上不下），避免 AI 段尾刚混入下一段时读数提前回落。
+                if stable >= self.alarm_on_pct and len(self._scores) >= self.min_alarm_windows and self._recent_high_count() >= self.min_alarm_windows:
+                    self._alarm = True
+                elif p < self.alarm_off_pct or stable < self.alarm_off_pct:
+                    self._alarm = False
+                    self._high_confirmed = False
+                if self._high_confirmed and prev_score is not None:
+                    display = max(stable, float(prev_score))
+                else:
+                    display = stable
+            self._last_score = float(display)
+            return {
+                "active": True,
+                "hold": False,
+                "p_ai": round(float(display), 2),
+                "p_window": round(p, 2),
+                "alarm": bool(self._alarm),
+                "pending": bool(pending),
+                "score_windows": len(self._scores),
+                "inactive_streak": 0,
+            }
+
         # 开报警必须最近连续 min_alarm_windows 个原始窗都 ≥ 60，防止单个尖峰把稳定分拉过 60；
         # 解除只需最新原始窗 < 50（或加权稳定分 < 50），让段尾/换段回落更快。
         if (
@@ -224,6 +293,7 @@ class LiveScoreStabilizer:
             "p_ai": round(float(stable), 2),
             "p_window": round(p, 2),
             "alarm": bool(self._alarm),
+            "pending": False,
             "score_windows": len(self._scores),
             "inactive_streak": 0,
         }

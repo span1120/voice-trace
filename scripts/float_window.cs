@@ -136,6 +136,12 @@ namespace VoiceTraceFloat
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWCP_ROUND = 2;
+
         private readonly string _baseDir;
         private readonly int _port;
         private readonly string _urlBase;
@@ -187,7 +193,7 @@ namespace VoiceTraceFloat
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                // 不再使用 CS_DROPSHADOW：Win11 由 DWM 窗口圆角统一绘制抗锯齿阴影，旧的逐像素阴影会露出方角。
                 return cp;
             }
         }
@@ -290,6 +296,22 @@ namespace VoiceTraceFloat
         {
             try
             {
+                // Win11（22000+）：优先用 DWM 的窗口圆角，边缘由系统做抗锯齿；Win32 Region 是逐像素硬裁剪，
+                // 会在圆角处产生阶梯锯齿。只有 DWM 不可用时才退回旧的 Region 方案。
+                if (IsHandleCreated)
+                {
+                    int pref = DWMWCP_ROUND;
+                    int hr = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                    if (hr == 0)
+                    {
+                        int none = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE：去掉系统描边
+                        try { DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref none, sizeof(int)); } catch { }
+                        Region old = Region;
+                        Region = null;
+                        if (old != null) old.Dispose();
+                        return;
+                    }
+                }
                 int r = (int)Math.Round(24 * _dpiScale);
                 using (GraphicsPath gp = RoundedRect(new Rectangle(0, 0, Width, Height), r))
                 {

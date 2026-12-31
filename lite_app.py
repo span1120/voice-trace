@@ -1342,7 +1342,7 @@ async def ws_mic(ws: WebSocket):
     samples_since_model = 0
     model_busy = False
     model_task: asyncio.Task[Any] | None = None
-    stabilizer = LiveScoreStabilizer()
+    stabilizer = LiveScoreStabilizer(burst_guard=True)
     context_ring = np.zeros(0, dtype=np.float32)
     sep_ready = live_separation_ready(_active_device())
     live_sep_enabled = bool(sep_ready.get("available"))
@@ -1519,6 +1519,7 @@ async def ws_mic(ws: WebSocket):
                 "active": True,
                 "hold": False,
                 "alarm": bool(stab["alarm"]),
+                "pending": bool(stab.get("pending")),
                 "score_windows": int(stab["score_windows"]),
                 "models": res.get("models", {}),
                 "latency_ms": round((time.time() - t0) * 1000),

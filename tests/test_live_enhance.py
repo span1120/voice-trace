@@ -153,6 +153,69 @@ class LiveEnhanceTests(unittest.TestCase):
                 self.assertTrue(r3["available"])
                 self.assertEqual(r3["device"], "cuda")
 
+    def test_burst_guard_rejects_three_window_moderate_burst(self):
+        # 真唱段尾 58.5–64.5s 连续 3 窗 82.7 / 80.7 / 72.2（都未到 88 强证据），不能把主码表抬过 60。
+        st = LiveScoreStabilizer(burst_guard=True)
+        for v in (9.3, 12.1, 7.0, 31.5):
+            st.update(v)
+        for v in (82.69, 80.72, 72.24):
+            r = st.update(v)
+            self.assertLess(r["p_ai"], 60.0)
+            self.assertTrue(r["pending"])
+            self.assertFalse(r["alarm"])
+        r = st.update(20.26)
+        self.assertLess(r["p_ai"], 60.0)
+        self.assertFalse(r["alarm"])
+
+    def test_burst_guard_strong_ai_segment_confirms_and_peak_holds(self):
+        st = LiveScoreStabilizer(burst_guard=True)
+        r = st.update(11.8)
+        self.assertLess(r["p_ai"], 20.0)
+        # 第一个中高分窗（70.5）不算确认：主码表保持进入候选前的低读数
+        r = st.update(70.5)
+        self.assertAlmostEqual(r["p_ai"], 11.8, places=1)
+        self.assertTrue(r["pending"])
+        self.assertFalse(r["alarm"])
+        # 强证据窗（≥88）且最近连续两窗 ≥60：确认进入高分 Episode
+        r = st.update(90.17)
+        self.assertGreater(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
+        self.assertFalse(r["pending"])
+        r = st.update(96.42)
+        high_peak = r["p_ai"]
+        r = st.update(97.97)
+        high_peak = max(high_peak, r["p_ai"])
+        # AI 段尾混入下一段后原始分掉到 67.6：确认期内峰值保持，读数不能提前回落
+        r = st.update(67.62)
+        self.assertGreaterEqual(r["p_ai"], high_peak - 0.01)
+        self.assertTrue(r["alarm"])
+        # 真正低分窗（<50）才解除并回落
+        r = st.update(1.06)
+        self.assertLess(r["p_ai"], 50.0)
+        self.assertFalse(r["alarm"])
+
+    def test_burst_guard_moderate_needs_four_consecutive_high_windows(self):
+        st = LiveScoreStabilizer(burst_guard=True)
+        st.update(20.0)
+        for v in (70.0, 72.0, 68.0):
+            r = st.update(v)
+            self.assertLess(r["p_ai"], 60.0)
+            self.assertFalse(r["alarm"])
+        r = st.update(65.0)
+        self.assertGreaterEqual(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
+
+    def test_burst_guard_single_strong_window_does_not_confirm(self):
+        st = LiveScoreStabilizer(burst_guard=True)
+        st.update(20.0); st.update(20.0)
+        r = st.update(95.0)
+        self.assertLess(r["p_ai"], 60.0)
+        self.assertTrue(r["pending"])
+        self.assertFalse(r["alarm"])
+        r = st.update(90.0)
+        self.assertGreater(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
+
     def test_separate_vocals_live_cpu_rejected(self):
         with self.assertRaises(RuntimeError):
             singing.separate_vocals_live(np.zeros(64600, dtype=np.float32), 64600, device="cpu")
