@@ -161,5 +161,29 @@ class LiteHelpersTests(unittest.TestCase):
         self.assertLess(res["ai_probability_pct"], float(np.mean(fused_vals[:n])) - 3.0)
 
 
+    def test_live_window_uses_separated_audio_and_reports_metadata(self):
+        window = np.full(WIN_SAMPLES, 0.02, dtype=np.float32)
+        ctx = np.concatenate([np.zeros(16000, dtype=np.float32), window])
+        sep_audio = window * 0.5
+        score = {"p_ai": 42.0, "models": {"aasist4": 40.0, "spectra": 48.0}}
+        kind = {"active": True, "kind": "singing", "label": "唱歌", "short_label": "唱歌",
+                "confidence": 90.0, "score": 80.0, "features": {}}
+        prep = {"audio": sep_audio, "separated": True, "separation_ms": 12.0,
+                "vocal_share": 0.8, "reason": ""}
+        with mock.patch.object(lite_app, "prepare_live_window", return_value=prep) as p_fn, \
+             mock.patch.object(lite_app, "_score_live_window", return_value=dict(score)) as s_fn, \
+             mock.patch.object(lite_app, "classify_singing_speech", return_value=kind) as k_fn:
+            res = lite_app._evaluate_live_window(window, window, ctx, "cuda", True)
+        self.assertEqual(p_fn.call_args.kwargs, {"device": "cuda", "use_separation": True})
+        self.assertTrue(np.allclose(s_fn.call_args.args[0], sep_audio))
+        self.assertTrue(np.allclose(k_fn.call_args.args[0], sep_audio))
+        self.assertEqual(res["p_ai"], 42.0)
+        self.assertEqual(res["p_window"], 42.0)
+        self.assertTrue(res["separated"])
+        self.assertEqual(res["separation_ms"], 12.0)
+        self.assertEqual(res["vocal_share"], 0.8)
+        self.assertEqual(res["kind"]["kind"], "singing")
+
+
 if __name__ == "__main__":
     unittest.main()

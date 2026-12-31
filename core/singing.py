@@ -6,6 +6,7 @@ import logging
 import os
 import random
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -54,7 +55,7 @@ def demucs_status() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Demucs htdemucs 人声分离
 # --------------------------------------------------------------------------- #
-def _get_demucs(device: str | None = None):
+def _get_demucs(device: str | None = None, allow_cpu_fallback: bool = True):
     global _DEMUCS, _DEMUCS_DEVICE
     raw = str(device or "").strip().lower()
     if raw.startswith("cuda"):
@@ -79,7 +80,7 @@ def _get_demucs(device: str | None = None):
         _DEMUCS = Separator(model="htdemucs", repo=repo if (repo / "htdemucs.yaml").exists() else None,
                             device=target, shifts=1, overlap=0.25, split=True, progress=False)
     except Exception:
-        if target == "cpu":
+        if target == "cpu" or not allow_cpu_fallback:
             raise
         log.warning("Demucs 在 %s 上初始化失败，回退 CPU 重试", target, exc_info=True)
         target = "cpu"
@@ -253,6 +254,105 @@ def separate_vocals(
         "available": True, "vocals16k": vocals16, "vocals_full": mono, "vocals_full_sr": 44100,
         "vocals_rms": rms, "source_samples_44k": total_len,
         "accompaniment_ratio": None if accomp_ratio is None else round(float(accomp_ratio), 4),
+    }
+
+
+def live_separation_ready(device: str | None = None) -> dict[str, Any]:
+    """实时人声分离能力检查：仅在 Demucs 可用且本机有加速器（CUDA / MPS）时启用。"""
+    status = demucs_status()
+    raw = str(device or "").strip().lower()
+    if raw.startswith("cuda"):
+        target = "cuda" if torch.cuda.is_available() else "cpu"
+    elif raw.startswith("mps"):
+        target = "mps" if device_utils.mps_available(torch) else "cpu"
+    elif raw in ("cpu", ""):
+        target = device_utils.resolve_device("auto", torch) if raw == "" else "cpu"
+    else:
+        target = device_utils.resolve_device("auto", torch)
+    accelerator = target in ("cuda", "mps")
+    return {
+        "available": bool(status["available"] and accelerator),
+        "device": target,
+        "demucs": status,
+        "reason": "" if status["available"] and accelerator else (
+            "；".join(status.get("missing") or []) or "当前计算设备为 CPU，实时人声分离已关闭以保持低延迟"
+        ),
+    }
+
+
+def warm_live_separator(device: str | None = None) -> dict[str, Any]:
+    """预加载实时 Demucs（只允许加速器，失败时不回退 CPU，避免实时会话被慢速 CPU 拖住）。"""
+    ready = live_separation_ready(device)
+    if not ready["available"]:
+        return ready
+    target = str(ready["device"])
+    try:
+        with _DEMUCS_LOCK:
+            _get_demucs(target, allow_cpu_fallback=False)
+        return {"available": True, "device": target, "demucs": ready.get("demucs", {}), "reason": ""}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("live Demucs warmup failed on %s: %s", target, exc, exc_info=True)
+        return {"available": False, "device": target, "demucs": ready.get("demucs", {}),
+                "reason": f"实时人声分离加载失败：{type(exc).__name__}: {exc}"}
+
+
+def separate_vocals_live(
+    context_16k: np.ndarray,
+    target_samples: int,
+    device: str | None = None,
+) -> dict[str, Any]:
+    """实时短窗人声分离：对末尾 ``target_samples`` 之前的上下文做 Demucs，只返回目标窗的人声。
+
+    ``context_16k`` 建议给 6–8 秒（末尾为本次 4.04 秒打分窗），更多上下文能减少 Demucs 在窗边界处的
+    音质损失。该函数只走加速器（CUDA / MPS），不做 CPU 回退；失败时抛错，由调用方退回原始混音。
+    """
+    ready = live_separation_ready(device)
+    if not ready["available"]:
+        raise RuntimeError(ready.get("reason") or "实时人声分离不可用")
+    target_dev = str(ready["device"])
+    x = np.asarray(context_16k, dtype=np.float32).ravel()
+    target_samples = int(target_samples)
+    if x.size < target_samples:
+        x = np.concatenate([np.zeros(target_samples - x.size, dtype=np.float32), x])
+    # 上限 10 秒，避免异常调用占满显存；末尾才是本次打分窗
+    max_ctx = 10 * SR
+    if x.size > max_ctx:
+        x = x[-max_ctx:]
+    target = x[-target_samples:].astype(np.float32)
+    t0 = time.perf_counter()
+    try:
+        from scipy.signal import resample_poly
+
+        up = resample_poly(x.astype(np.float64), 441, 160).astype(np.float32)
+        stereo = np.stack([up, up]).astype(np.float32)
+        with _DEMUCS_LOCK:
+            sep = _get_demucs(target_dev, allow_cpu_fallback=False)
+            sep.update_parameter(device=target_dev, progress=False)
+            # 固定种子，避免 shifts 随机平移导致同一窗口两次分离结果漂移
+            random.seed(20261225)
+            with torch.inference_mode():
+                _origin, stems = sep.separate_tensor(torch.from_numpy(stereo), sr=44100)
+            vocals_t = stems.get("vocals")
+            if vocals_t is None:
+                raise RuntimeError("Demucs 未返回 vocals 音轨")
+            mono44 = vocals_t.mean(dim=0).float().cpu().numpy().astype(np.float32)
+        down = resample_poly(mono44.astype(np.float64), 160, 441).astype(np.float32)
+        if down.size < target_samples:
+            down = np.concatenate([np.zeros(target_samples - down.size, dtype=np.float32), down])
+        vocals = down[-target_samples:].astype(np.float32)
+    finally:
+        device_utils.empty_cache(target_dev, torch)
+    mix_rms = float(np.sqrt(np.mean(target.astype(np.float64) ** 2) + 1e-12))
+    voc_rms = float(np.sqrt(np.mean(vocals.astype(np.float64) ** 2) + 1e-12))
+    return {
+        "available": True,
+        "audio": vocals,
+        "device": target_dev,
+        "context_s": round(x.size / SR, 2),
+        "separation_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "mix_rms": round(mix_rms, 5),
+        "vocal_rms": round(voc_rms, 5),
+        "vocal_share": round(voc_rms / max(mix_rms, 1e-6), 3),
     }
 
 

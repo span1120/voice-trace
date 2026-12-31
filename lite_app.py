@@ -61,6 +61,17 @@ from core.live_suspicion import (
     live_level,
 )
 from core.lite_kind import classify_singing_speech
+from core.live_enhance import (
+    LIVE_ALARM_OFF_PCT,
+    LIVE_ALARM_ON_PCT,
+    LIVE_SEPARATION_CONTEXT_SAMPLES,
+    LIVE_SEPARATION_CONTEXT_SECONDS,
+    LIVE_STABLE_WINDOW_COUNT,
+    LiveScoreStabilizer,
+    assess_vocal_activity,
+    prepare_live_window,
+)
+from core.singing import live_separation_ready, warm_live_separator
 from core.float_launcher import launch_float_window
 from core.float_clips import (
     MAX_CLIP_BYTES as FLOAT_CLIP_MAX_BYTES,
@@ -497,15 +508,30 @@ def _score_live_window(window: np.ndarray) -> dict[str, Any]:
     }
 
 
-def _evaluate_live_window(window: np.ndarray, kind_audio: np.ndarray | None = None) -> dict[str, Any]:
-    """实时复核一窗：双旗舰 AI 倾向 + 说话/唱歌自动识别（纯 numpy，约 5 ms）。"""
-    res = _score_live_window(window)
+def _evaluate_live_window(
+    window: np.ndarray,
+    kind_audio: np.ndarray | None = None,
+    context: np.ndarray | None = None,
+    sep_device: str | None = None,
+    use_separation: bool = False,
+) -> dict[str, Any]:
+    """实时复核一窗：可选 GPU 短窗人声分离 + 双旗舰 AI 倾向 + 说话/唱歌自动识别。"""
+    prep = prepare_live_window(window, context, device=sep_device, use_separation=bool(use_separation))
+    model_input = np.asarray(prep["audio"], dtype=np.float32).reshape(-1)
+    res = _score_live_window(model_input)
+    # 有分离人声时用干净人声做声型识别；未分离或分离失败时沿用旧口径
+    kinput = model_input if prep["separated"] else (kind_audio if kind_audio is not None else window)
     try:
-        kind = classify_singing_speech(kind_audio if kind_audio is not None else window, SR)
+        kind = classify_singing_speech(kinput, SR)
     except Exception as exc:  # noqa: BLE001
         log.debug("lite kind classify failed: %s", exc)
         kind = {"active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别", "confidence": 0.0, "score": 50.0, "features": {}}
+    res["p_window"] = float(res["p_ai"])
     res["kind"] = kind
+    res["separated"] = bool(prep["separated"])
+    res["separation_ms"] = float(prep.get("separation_ms") or 0.0)
+    res["vocal_share"] = prep.get("vocal_share")
+    res["separation_reason"] = str(prep.get("reason") or "")
     return res
 
 
@@ -1378,6 +1404,13 @@ async def ws_mic(ws: WebSocket):
     samples_since_model = 0
     model_busy = False
     model_task: asyncio.Task[Any] | None = None
+    stabilizer = LiveScoreStabilizer()
+    context_ring = np.zeros(0, dtype=np.float32)
+    sep_ready = live_separation_ready(_active_device())
+    live_sep_enabled = bool(sep_ready.get("available"))
+    live_sep_device = str(sep_ready.get("device") or _active_device())
+    warm_task: asyncio.Task[Any] | None = None
+    separation_warned = False
     last_window_end_sample = 0
     kind_updates = 0
     samples_since_kind = 0
@@ -1405,18 +1438,104 @@ async def ws_mic(ws: WebSocket):
         idx: int,
         fast_pct: float | None,
         fast_active: bool,
+        context: np.ndarray | None = None,
         partial: bool = False,
     ) -> None:
-        nonlocal model_busy
+        nonlocal model_busy, live_sep_enabled, warm_task, separation_warned
         t0 = time.time()
         try:
-            res = await asyncio.to_thread(_evaluate_live_window, window, clip_audio)
-            kind = res.get("kind") or {}
-            p_ai = float(res["p_ai"])
+            try:
+                raw_kind = await asyncio.to_thread(classify_singing_speech, window, SR)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("lite live kind precheck failed: %s", exc)
+                raw_kind = {"active": False, "kind": "unknown", "label": "待识别", "short_label": "待识别",
+                            "confidence": 0.0, "score": 50.0, "features": {}}
+            active, inactive_reason = assess_vocal_activity(window, raw_kind)
+            if not active:
+                stab = stabilizer.update(None, active=False)
+                counts["ignored"] += 1
+                ev = {
+                    "index": idx,
+                    "start": round(max(0.0, float(start_t)), 2),
+                    "end": round(end_t, 2),
+                    "p_ai": round(float(stab["p_ai"]), 2),
+                    "p_window": None,
+                    "active": False,
+                    "hold": bool(stab["hold"]),
+                    "alarm": bool(stab["alarm"]),
+                    "score_windows": int(stab["score_windows"]),
+                    "models": {},
+                    "latency_ms": round((time.time() - t0) * 1000),
+                    "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
+                    "fast_active": bool(fast_active),
+                    "source": "flagship",
+                    "session_id": session_id,
+                    "partial": bool(partial),
+                    "separated": False,
+                    "separation_ms": 0.0,
+                    "vocal_share": None,
+                    "inactive_reason": inactive_reason,
+                    "kind": _kind_public(raw_kind),
+                    "record": None,
+                }
+                await send_safe({"type": "mic_window", **ev})
+                return
+            if live_sep_enabled and warm_task is not None:
+                try:
+                    wr = await warm_task
+                except Exception as exc:  # noqa: BLE001
+                    wr = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+                warm_task = None
+                if not wr.get("available"):
+                    live_sep_enabled = False
+                    if not separation_warned:
+                        separation_warned = True
+                        await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离不可用，已回退原始混音复核：{wr.get('reason') or '未知原因'}"})
+            use_sep = bool(live_sep_enabled and not partial)
+            res = await asyncio.to_thread(_evaluate_live_window, window, clip_audio, context, live_sep_device, use_sep)
+            if use_sep and not res.get("separated"):
+                live_sep_enabled = False
+                if not separation_warned:
+                    separation_warned = True
+                    await send_safe({"type": "mic_error", "fatal": False, "message": f"实时人声分离失败，已回退原始混音复核：{res.get('separation_reason') or '未知原因'}"})
+            kind = res.get("kind") or raw_kind
+            if not kind.get("active"):
+                stab = stabilizer.update(None, active=False)
+                counts["ignored"] += 1
+                ev = {
+                    "index": idx,
+                    "start": round(max(0.0, float(start_t)), 2),
+                    "end": round(end_t, 2),
+                    "p_ai": round(float(stab["p_ai"]), 2),
+                    "p_window": None,
+                    "active": False,
+                    "hold": bool(stab["hold"]),
+                    "alarm": bool(stab["alarm"]),
+                    "score_windows": int(stab["score_windows"]),
+                    "models": res.get("models", {}),
+                    "latency_ms": round((time.time() - t0) * 1000),
+                    "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
+                    "fast_active": bool(fast_active),
+                    "source": "flagship",
+                    "session_id": session_id,
+                    "partial": bool(partial),
+                    "separated": bool(res.get("separated")),
+                    "separation_ms": round(float(res.get("separation_ms") or 0.0), 1),
+                    "vocal_share": res.get("vocal_share"),
+                    "inactive_reason": str(kind.get("label") or "未检测到有效人声"),
+                    "kind": _kind_public(kind),
+                    "record": None,
+                }
+                recent_kind.update(_kind_public(kind))
+                await send_safe({"type": "mic_window", **ev})
+                return
+            p_window = float(res.get("p_window", res["p_ai"]))
+            stab = stabilizer.update(p_window, active=True)
+            p_ai = float(stab["p_ai"])
             record: dict[str, Any] | None = None
             actual_len = int(len(clip_audio))
             clip_duration = actual_len / SR
-            if kind.get("active") and actual_len > 0:
+            if actual_len > 0:
                 clip_name = f"w_{idx:04d}.wav"
                 clip_path = session_dir / clip_name
                 try:
@@ -1442,6 +1561,10 @@ async def ws_mic(ws: WebSocket):
                         "duration_s": round(clip_duration, 2),
                         "partial": bool(partial),
                         "p_ai": round(p_ai, 2),
+                        "p_window": round(p_window, 2),
+                        "alarm": bool(stab["alarm"]),
+                        "separated": bool(res.get("separated")),
+                        "separation_ms": round(float(res.get("separation_ms") or 0.0), 1),
                         "models": res.get("models", {}),
                         "verdict_key": verdict["key"],
                         "verdict_label": verdict["label"],
@@ -1449,13 +1572,16 @@ async def ws_mic(ws: WebSocket):
                     }
                     counts[group] += 1
                     counts["total"] += 1
-            else:
-                counts["ignored"] += 1
             ev = {
                 "index": idx,
                 "start": round(max(0.0, start_t), 2),
                 "end": round(end_t, 2),
                 "p_ai": round(p_ai, 2),
+                "p_window": round(p_window, 2),
+                "active": True,
+                "hold": False,
+                "alarm": bool(stab["alarm"]),
+                "score_windows": int(stab["score_windows"]),
                 "models": res.get("models", {}),
                 "latency_ms": round((time.time() - t0) * 1000),
                 "fast_pct": round(float(fast_pct), 1) if fast_pct is not None else None,
@@ -1463,6 +1589,10 @@ async def ws_mic(ws: WebSocket):
                 "source": "flagship",
                 "session_id": session_id,
                 "partial": bool(partial),
+                "separated": bool(res.get("separated")),
+                "separation_ms": round(float(res.get("separation_ms") or 0.0), 1),
+                "vocal_share": res.get("vocal_share"),
+                "inactive_reason": "",
                 "kind": _kind_public(kind),
                 "record": record,
             }
@@ -1490,6 +1620,7 @@ async def ws_mic(ws: WebSocket):
         clip_audio: np.ndarray,
         start_t: float,
         partial: bool = False,
+        context: np.ndarray | None = None,
     ) -> bool:
         nonlocal model_busy, model_scored, model_task
         if model_busy:
@@ -1502,6 +1633,7 @@ async def ws_mic(ws: WebSocket):
             window.copy(), clip_audio.copy(), start_t, end_t, idx_now,
             fast_ema if fast_ema is not None else 0.0,
             bool(fast_ema is not None and fast_ema > 0.0),
+            context.copy() if context is not None else window.copy(),
             partial,
         ))
         return True
@@ -1534,13 +1666,13 @@ async def ws_mic(ws: WebSocket):
                         window = np.tile(actual, reps)[:WIN_SAMPLES].astype(np.float32)
                         start_t = 0.0
                         partial = True
-                    if await schedule_model_window(window, actual, start_t, partial):
+                    if await schedule_model_window(window, actual, start_t, partial, context_ring):
                         last_window_end_sample = total_samples
                         await model_task  # type: ignore[misc]
             elif extra >= int(LITE_LIVE_FINAL_MIN_NEW_SECONDS * SR) and total_samples >= WIN_SAMPLES:
                 window = rolling[-WIN_SAMPLES:].copy()
                 start_t = (total_samples - WIN_SAMPLES) / SR
-                if await schedule_model_window(window, window, start_t, False):
+                if await schedule_model_window(window, window, start_t, False, context_ring):
                     last_window_end_sample = total_samples
                     await model_task  # type: ignore[misc]
         summary = {
@@ -1559,6 +1691,8 @@ async def ws_mic(ws: WebSocket):
         })
 
     try:
+        if live_sep_enabled:
+            warm_task = asyncio.create_task(asyncio.to_thread(warm_live_separator, live_sep_device))
         await send_safe({
             "type": "mic_ready", "sample_rate": SR,
             "window_seconds": WIN_SAMPLES / SR, "hop_seconds": LITE_MODEL_HOP_SECONDS,
@@ -1570,6 +1704,12 @@ async def ws_mic(ws: WebSocket):
             "fast_hop_ms": int(LIVE_HOP_SAMPLES / LIVE_SR * 1000),
             "fast_first_ms": int(LIVE_FIRST_SCORE_SAMPLES / LIVE_SR * 1000),
             "model_hop_seconds": LITE_MODEL_HOP_SECONDS,
+            "live_separation": bool(live_sep_enabled),
+            "live_separation_device": live_sep_device if live_sep_enabled else "",
+            "separation_context_seconds": LIVE_SEPARATION_CONTEXT_SECONDS,
+            "stabilize_windows": LIVE_STABLE_WINDOW_COUNT,
+            "alarm_on_pct": LIVE_ALARM_ON_PCT,
+            "alarm_off_pct": LIVE_ALARM_OFF_PCT,
         })
         while True:
             msg = await ws.receive()
@@ -1586,6 +1726,9 @@ async def ws_mic(ws: WebSocket):
                 x = np.clip(x, -2.0, 2.0)
                 total_samples += len(x)
                 rolling = np.concatenate([rolling, x]) if len(rolling) else x.copy()
+                context_ring = np.concatenate([context_ring, x]) if len(context_ring) else x.copy()
+                if len(context_ring) > LIVE_SEPARATION_CONTEXT_SAMPLES:
+                    context_ring = context_ring[-LIVE_SEPARATION_CONTEXT_SAMPLES:].copy()
                 samples_since_fast += len(x)
                 samples_since_model += len(x)
                 samples_since_kind += len(x)
@@ -1635,12 +1778,14 @@ async def ws_mic(ws: WebSocket):
                         window = rolling[:WIN_SAMPLES].copy()
                         start_t = 0.0
                         window_end_sample = WIN_SAMPLES
+                        sched_ctx = context_ring[:WIN_SAMPLES].copy() if len(context_ring) >= WIN_SAMPLES else context_ring.copy()
                     else:
                         window = rolling[-WIN_SAMPLES:].copy()
                         start_t = max(0.0, (total_samples - WIN_SAMPLES) / SR)
                         window_end_sample = total_samples
+                        sched_ctx = context_ring.copy()
                     last_window_end_sample = window_end_sample
-                    if await schedule_model_window(window, window, start_t, False):
+                    if await schedule_model_window(window, window, start_t, False, sched_ctx):
                         samples_since_model = 0
                         rolling = rolling[-WIN_SAMPLES:].copy()
 
@@ -1665,6 +1810,8 @@ async def ws_mic(ws: WebSocket):
                     session_dir = LITE_LIVE_DIR / session_id
                     session_dir.mkdir(parents=True, exist_ok=True)
                     rolling = np.zeros(0, dtype=np.float32)
+                    context_ring = np.zeros(0, dtype=np.float32)
+                    stabilizer.reset()
                     total_samples = 0
                     fast_scored = 0
                     samples_since_fast = 0

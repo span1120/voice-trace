@@ -2,6 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.47.0] — 2026-12-31
+
+### 新增
+
+- **实时检测增强（极速版 / 完整版 / 悬浮窗共用 `/ws/mic`；不改任何已有模型权重、校准函数或 50% 真假分界）**：
+  - **GPU 实时短窗人声分离**：`core/singing.py` 新增 `live_separation_ready / warm_live_separator / separate_vocals_live`，在 CUDA / MPS 上先预热 Demucs `htdemucs`，每窗用最近 8 秒上下文分离人声，只取末尾 4.0375 秒目标窗送 AASIST4 + Spectra；固定随机种子避免同一窗结果漂移；仅加速器启用（CPU 保持低延迟、不跑实时 Demucs），加载或推理失败自动回退原始混音并发送一次非致命 `mic_error`，不阻塞快速码表。
+  - **无人声 / 间奏门控与保持**：新增 `core/live_enhance.py`，`assess_vocal_activity` 将环境过静、分类器回退的 25 分非浊音噪声/无清晰人声窗口判为无效；无效窗口不再打 0 分拉低码表，悬浮窗/极速版/完整版实时界面保持上一次有效结论并显示「当前无人声（原因）· 保持上次结论」。
+  - **多窗稳定与报警迟滞**：活跃窗口用最近 3 个有效窗中位数（1 窗直通、2 窗均值、3 窗中位数）输出稳定可疑度；≥60% 报警需稳定分 ≥60 且至少积累 2 个有效窗，报警后稳定分回落到 50–60% 保持报警，低于 50% 才解除，减少真唱段单窗尖峰误报和 AI 段边界抖动。
+  - **三端界面同步**：`static/float.js`、`static/lite.js`、`static/app.js` 展示稳定分、`人声分离 / 混音复核`、分离耗时与稳定窗数，`mic_ready` 下发 `live_separation / live_separation_device / separation_context_seconds / stabilize_windows / alarm_on_pct / alarm_off_pct`；无人声保持时不再计入已复核窗数，首次无人声时显示等待有效人声而非保持 0%。
+
+### 测试
+
+- 新增 `tests/test_live_enhance.py` 8 项（3 窗中位数与报警至少 2 窗、50–60 迟滞、无人声保持/无历史不计分、reset、声乐活动门控、分离成功/异常降级、CPU 禁用与拒绝）与 `tests/test_lite_app.py` 实时分离元数据集成断言；全套 **279 项**单测通过；`py_compile` 与 `node --check static/{app,lite,float}.js` 通过。
+- GPU 实测：RTX 5060 Ti 上 Demucs 8 秒短窗分离约 0.35–0.4 秒/窗（冷启动预热约 0.8–1.7 秒）；真实 `/ws/mic` 极速版链路模拟 28–40 秒样本，`mic_ready.live_separation=true`，首窗稳定分 91.19%（人声分离 1.79 秒冷启动）、次窗 0.97% 并正确自动识别为说话段；用户 76 秒样本离线模拟中，AI 演唱段窗口分由原 36–60% 提升到 70–98%，稳定分连续 ≥70% 并持续报警，旁白/非 AI 区间保持低分且不被单窗尖峰直接拉响。
+- 边界：实时短窗分离是因果上下文（无未来音频）的近似，不能完全等同完整报告的全曲 Demucs + SOFIA + 双视角交叉取证；分离结果仍受伴奏、混响、重叠人声与 GPU 性能影响；实时码表用于现场预警，正式结论仍以完整报告与人工复核为准。
+
 ## [1.46.0] — 2026-12-31
 
 ### 新增

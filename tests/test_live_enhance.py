@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""实时检测增强：多窗稳定 / 报警迟滞 / 无人声保持 / 短窗人声分离降级。"""
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from core import singing
+from core.live_enhance import (
+    LiveScoreStabilizer,
+    assess_vocal_activity,
+    prepare_live_window,
+)
+
+
+class LiveEnhanceTests(unittest.TestCase):
+    def test_stabilizer_median_and_alarm_needs_two_windows(self):
+        st = LiveScoreStabilizer(window_count=3)
+        r1 = st.update(90.0)
+        self.assertEqual(r1["p_ai"], 90.0)
+        self.assertFalse(r1["alarm"])
+        r2 = st.update(88.0)
+        self.assertEqual(r2["p_ai"], 89.0)
+        self.assertTrue(r2["alarm"])
+        r3 = st.update(30.0)
+        self.assertEqual(r3["p_ai"], 88.0)
+        self.assertEqual(r3["p_window"], 30.0)
+        self.assertTrue(r3["alarm"])
+        r4 = st.update(31.0)
+        self.assertEqual(r4["p_ai"], 31.0)
+
+    def test_stabilizer_alarm_hysteresis_between_50_and_60(self):
+        st = LiveScoreStabilizer(window_count=3)
+        st.update(70.0); st.update(72.0); st.update(68.0)
+        self.assertTrue(st.alarm)
+        r = st.update(55.0)
+        self.assertEqual(r["p_ai"], 68.0)
+        self.assertTrue(r["alarm"])
+        st.update(55.0)
+        r = st.update(55.0)
+        self.assertEqual(r["p_ai"], 55.0)
+        self.assertTrue(r["alarm"])
+        st.update(45.0)
+        r = st.update(45.0)
+        self.assertEqual(r["p_ai"], 45.0)
+        self.assertFalse(r["alarm"])
+
+    def test_stabilizer_hold_on_inactive_without_previous_score(self):
+        st = LiveScoreStabilizer(window_count=3)
+        r0 = st.update(None, active=False)
+        self.assertFalse(r0["hold"])
+        self.assertEqual(r0["p_ai"], 0.0)
+        st.update(82.0)
+        r = st.update(None, active=False)
+        self.assertTrue(r["hold"])
+        self.assertEqual(r["p_ai"], 82.0)
+        self.assertFalse(r["active"])
+        r2 = st.update(84.0)
+        self.assertEqual(r2["p_ai"], 83.0)
+
+    def test_stabilizer_reset(self):
+        st = LiveScoreStabilizer()
+        st.update(80.0)
+        st.update(80.0)
+        self.assertTrue(st.alarm)
+        st.reset()
+        self.assertFalse(st.alarm)
+        self.assertIsNone(st.last_score)
+        r = st.update(None, active=False)
+        self.assertFalse(r["hold"])
+
+    def test_assess_vocal_activity_silence_and_fallback_noise(self):
+        silent = np.zeros(16000, dtype=np.float32)
+        ok, reason = assess_vocal_activity(silent, {"active": True, "kind": "speech", "confidence": 80})
+        self.assertFalse(ok)
+        self.assertIn("过静", reason)
+        ok, _ = assess_vocal_activity(silent, {"active": False, "kind": "unknown", "confidence": 0})
+        self.assertFalse(ok)
+        loud = np.full(16000, 0.05, dtype=np.float32)
+        ok, _ = assess_vocal_activity(loud, {"active": True, "kind": "singing", "confidence": 10, "features": {"voiced_seconds": 1.0}})
+        self.assertTrue(ok)
+        ok, reason = assess_vocal_activity(loud, {"active": True, "kind": "speech", "confidence": 25.0, "features": {"voiced_seconds": 0.0}})
+        self.assertFalse(ok)
+        self.assertIn("清晰人声", reason)
+
+    def test_prepare_live_window_fallback_and_success(self):
+        target = np.linspace(-0.1, 0.1, 64600, dtype=np.float32)
+        ctx = np.concatenate([np.zeros(30000, dtype=np.float32), target])
+
+        p0 = prepare_live_window(target, ctx, use_separation=False)
+        self.assertFalse(p0["separated"])
+        self.assertEqual(p0["audio"].shape, target.shape)
+
+        def fake_sep(c, n, device=None):
+            self.assertEqual(n, target.size)
+            return {"audio": np.ones(n, dtype=np.float32) * 0.25, "device": "cuda", "context_s": 5.9,
+                    "separation_ms": 12.3, "vocal_share": 0.7, "vocal_rms": 0.03}
+
+        with mock.patch.object(singing, "separate_vocals_live", side_effect=fake_sep):
+            p1 = prepare_live_window(target, ctx, device="cuda", use_separation=True)
+            self.assertTrue(p1["separated"])
+            self.assertEqual(p1["device"], "cuda")
+            self.assertEqual(p1["separation_ms"], 12.3)
+            self.assertEqual(p1["vocal_share"], 0.7)
+            self.assertTrue(np.allclose(p1["audio"], 0.25))
+            # 上下文末尾与目标窗不一致时，只用目标窗
+            wrong_ctx = np.zeros(target.size, dtype=np.float32)
+            p2 = prepare_live_window(target, wrong_ctx, device="cuda", use_separation=True)
+            self.assertTrue(p2["separated"])
+
+        with mock.patch.object(singing, "separate_vocals_live", side_effect=RuntimeError("gpu oom")):
+            p3 = prepare_live_window(target, ctx, device="cuda", use_separation=True)
+            self.assertFalse(p3["separated"])
+            self.assertIn("gpu oom", p3["reason"])
+            self.assertTrue(np.allclose(p3["audio"], target))
+
+    def test_live_separation_ready_cpu_disabled(self):
+        with mock.patch.object(singing, "demucs_status", return_value={"available": True, "module": True, "weights": True, "missing": []}):
+            r = singing.live_separation_ready("cpu")
+            self.assertFalse(r["available"])
+            self.assertEqual(r["device"], "cpu")
+            with mock.patch.object(singing.torch.cuda, "is_available", return_value=False):
+                r2 = singing.live_separation_ready("cuda")
+                self.assertFalse(r2["available"])
+            with mock.patch.object(singing.torch.cuda, "is_available", return_value=True):
+                r3 = singing.live_separation_ready("cuda")
+                self.assertTrue(r3["available"])
+                self.assertEqual(r3["device"], "cuda")
+
+    def test_separate_vocals_live_cpu_rejected(self):
+        with self.assertRaises(RuntimeError):
+            singing.separate_vocals_live(np.zeros(64600, dtype=np.float32), 64600, device="cpu")
+
+
+if __name__ == "__main__":
+    unittest.main()

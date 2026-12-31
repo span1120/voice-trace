@@ -173,6 +173,7 @@
     deviceId: '', devices: [], apps: [], appsSupported: false, appWs: null, labelsReady: false, devicesLoaded: false, labelsPending: false,
     stage: 'idle', targetPct: 0, displayPct: 0, hasScore: false,
     fastActive: false, fastPct: 0, modelPct: null, models: {}, rms: null, latency: null,
+    separated: false, sepMs: null, hold: false, alarm: false, stableCount: 1, scoreWindows: 0, inactiveReason: '', liveSep: null,
     currentKind: null, isLite: null, edition: '',
     counts: { real: 0, fake: 0 }, total: 0, modelCount: 0, fastCount: 0, silentStreak: 0,
     startedAt: 0, elapsedMs: 0, timerId: 0, modelTimer: 0,
@@ -468,7 +469,11 @@
     } else if (S.stage === 'model') {
       const info = levelInfo(S.targetPct);
       setVerdict(info.label, info.color);
-      setSub(zoneText(S.targetPct));
+      let z = zoneText(S.targetPct);
+      if (S.alarm && S.targetPct < ALARM_PCT) z = '报警保持中 · 稳定分回落至 50–60 仍延续警示，低于 50 解除';
+      else if (S.scoreWindows > 1) z += ` · ${S.scoreWindows} 窗稳定`;
+      if (S.separated) z += ' · 人声分离复核';
+      setSub(z);
     }
   }
 
@@ -484,7 +489,9 @@
         lv = formatLive();
         break;
       case 'model':
-        eb = 'AI 倾向 · LIVE FUSION'; ls = `双旗舰复核中 · ${S.modelCount} 窗`; lv = formatLive();
+        eb = S.hold ? '间奏 / 无人声 · HOLD' : 'AI 倾向 · LIVE FUSION';
+        ls = S.hold ? '当前无人声 · 保持上次结论' : `双旗舰复核中 · ${S.modelCount} 窗${S.separated ? ' · 人声分离' : ''}`;
+        lv = formatLive();
         break;
       case 'stopped':
         eb = 'SESSION · CLOSED'; vd = '已关闭'; vc = '#D8E8F6';
@@ -505,7 +512,8 @@
     setLiveSub(ls);
     setLive(lv);
     const isLive = (S.stage === 'fast' || S.stage === 'model');
-    document.body.classList.toggle('hot', isLive && S.targetPct >= 60 && (S.stage === 'model' || S.fastActive));
+    const hotNow = S.stage === 'model' ? (!!S.hasScore && !!S.alarm) : (S.fastActive && S.targetPct >= 60);
+    document.body.classList.toggle('hot', isLive && hotNow);
     document.body.classList.toggle('stopped', S.stage === 'stopped');
     updateButtons();
     updateMicroUI();
@@ -522,7 +530,9 @@
     const el = $('microLine');
     let txt;
     if (S.stage === 'model' && S.modelPct != null) {
-      txt = `AASIST4 ${fmt1(S.models.aasist4)} · SPECTRA ${fmt1(S.models.spectra)} → 融合 ${S.modelPct.toFixed(1)} · 输入 ${rmsTxt()}`;
+      const extra = S.hold ? ' · 无人声保持' : (S.separated ? ` · 人声分离${S.sepMs != null ? ' ' + Math.round(S.sepMs) + 'ms' : ''}` : ' · 混音复核');
+      const stab = S.scoreWindows > 1 ? `稳定 ${S.modelPct.toFixed(1)}` : `融合 ${S.modelPct.toFixed(1)}`;
+      txt = `AASIST4 ${fmt1(S.models.aasist4)} · SPECTRA ${fmt1(S.models.spectra)} → ${stab}${extra} · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'fast' || S.stage === 'starting') {
       txt = `AASIST4 — · SPECTRA — → 融合 待复核 · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'stopped' && S.modelCount > 0) {
@@ -1040,6 +1050,7 @@
     S.stage = 'starting';
     S.targetPct = 0; S.displayPct = 0; S.hasScore = false;
     S.fastActive = false; S.fastPct = 0; S.modelPct = null; S.models = {}; S.rms = null; S.latency = null;
+    S.separated = false; S.sepMs = null; S.hold = false; S.alarm = false; S.stableCount = 1; S.scoreWindows = 0; S.inactiveReason = ''; S.liveSep = null;
     S.currentKind = null; S.silentStreak = 0;
     S.counts = { real: 0, fake: 0 }; S.total = 0; S.modelCount = 0; S.fastCount = 0;
     S.errorShort = ''; S.stoppedNote = ''; S.audioLevel = 0;
@@ -1076,6 +1087,7 @@
     } else {
       if (!msg.active && S.silentStreak >= 8) {
         S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = true;
+        S.hold = false; S.alarm = false; S.separated = false; S.sepMs = null; S.scoreWindows = 0;
         S.currentKind = null; updateKindUI();
         applyDynamicText(); setEyebrow('声学初筛 · FAST SCAN'); setLiveSub('环境过静 · 等待人声');
         document.body.classList.remove('hot');
@@ -1100,17 +1112,49 @@
     const isLite = Object.prototype.hasOwnProperty.call(msg, 'record');
     if (isLite) S.isLite = true;
     else if (S.isLite === null) S.isLite = false;
-    S.stage = 'model'; S.modelCount += 1; S.modelPct = p; S.targetPct = p; S.hasScore = true;
+    const active = msg.active !== false;
+    const hold = !!msg.hold || !active;
+    S.separated = !!msg.separated;
+    S.sepMs = msg.separation_ms != null ? Number(msg.separation_ms) : null;
+    S.scoreWindows = Math.max(1, Number(msg.score_windows) || 1);
+    S.alarm = !!msg.alarm;
+    S.stage = 'model';
     S.silentStreak = 0; S.lastModelAt = performance.now();
+    if (msg.latency_ms != null) S.latency = Number(msg.latency_ms);
+    const kindInfo = msg.kind || {};
+
+    if (hold) {
+      S.hold = true;
+      S.inactiveReason = msg.inactive_reason || '';
+      if (S.hasScore && S.modelPct != null) {
+        S.targetPct = S.modelPct;
+        const info = levelInfo(S.targetPct);
+        setVerdict(info.label, info.color);
+        setSub(`当前无人声（${S.inactiveReason || '间奏 / 停顿'}）· 保持上次结论 ${S.modelPct.toFixed(1)}%`);
+      } else {
+        S.hasScore = true; S.modelPct = null; S.targetPct = 0;
+        setVerdict('等待人声', '#C9DCEC');
+        setSub('当前无人声 · 暂无可保持的复核结论');
+      }
+      setEyebrow('间奏 / 无人声 · HOLD');
+      setLiveSub('当前无人声 · 保持上次结论');
+      document.body.classList.toggle('hot', !!S.hasScore && !!S.alarm);
+      updateMicroUI();
+      updateFooter();
+      return;
+    }
+
+    S.hold = false; S.inactiveReason = '';
+    S.modelCount += 1;
+    S.modelPct = p; S.targetPct = p; S.hasScore = true;
     if (msg.models && typeof msg.models === 'object') {
       if (msg.models.aasist4 != null) S.models.aasist4 = Number(msg.models.aasist4);
       if (msg.models.spectra != null) S.models.spectra = Number(msg.models.spectra);
     }
-    if (msg.kind && msg.kind.active && (msg.kind.kind === 'singing' || msg.kind.kind === 'speech')) {
-      S.currentKind = { active: true, kind: msg.kind.kind, label: msg.kind.label, confidence: msg.kind.confidence, score: msg.kind.score };
+    if (kindInfo.active && (kindInfo.kind === 'singing' || kindInfo.kind === 'speech')) {
+      S.currentKind = { active: true, kind: kindInfo.kind, label: kindInfo.label, confidence: kindInfo.confidence, score: kindInfo.score };
       updateKindUI();
     } else if (!S.currentKind) updateKindUI();
-    if (msg.latency_ms != null) S.latency = Number(msg.latency_ms);
     if (isLite) {
       const rec = msg.record;
       if (rec && (rec.group === 'real' || rec.group === 'fake')) {
@@ -1122,8 +1166,10 @@
     }
     setEyebrow('AI 倾向 · LIVE FUSION');
     applyDynamicText();
-    setLiveSub(`双旗舰复核中 · ${S.modelCount} 窗`);
-    document.body.classList.toggle('hot', S.targetPct >= 60);
+    const tag = S.separated ? ' · 人声分离' : (S.liveSep === false ? ' · 混音复核' : '');
+    const stab = S.scoreWindows > 1 ? ` · ${S.scoreWindows} 窗稳定` : '';
+    setLiveSub(`双旗舰复核中 · ${S.modelCount} 窗${tag}${stab}`);
+    document.body.classList.toggle('hot', !!S.alarm);
     updateMicroUI();
     updateFooter();
   }
@@ -1139,6 +1185,7 @@
     if (!msg || !msg.type) return;
     if (msg.type === 'mic_ready') {
       if (msg.session_id) S.isLite = true;
+      S.liveSep = msg.live_separation === true;
       if (S.stage === 'starting') { S.stage = 'fast'; S.fastActive = false; S.hasScore = false; S.targetPct = 0; }
       refreshPrimary();
     } else if (msg.type === 'mic_fast') onFast(msg);

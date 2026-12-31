@@ -6536,7 +6536,9 @@ function handleMicMessage(ev) {
   const m = state.mic; if (!m) return;
   let msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
   if (msg.type === 'mic_ready') {
+    m.liveSep = msg.live_separation === true;
     if (!m.active) micSetStatus('通道已就绪，正在启动采集…');
+    else if (m.liveSep && !m.firstModelStatusShown) micSetStatus('已启用 GPU 实时人声分离：先分离人声再送双旗舰模型，每窗约 4 秒、每 1.5 秒推进；结果稳定输出，间奏/无人声自动保持上次结论。');
     return;
   }
   if (msg.type === 'mic_fast') {
@@ -6578,8 +6580,24 @@ function handleMicMessage(ev) {
   if (msg.type === 'mic_window') {
     m.hasData = true;
     m.gotFirstModel = true; m.silentStreak = 0;
+    const lastPct = Number(msg.p_ai) || 0;
+    const active = msg.active !== false;
+    const hold = !!msg.hold || !active;
+    if (hold) {
+      // 间奏 / 无人声 / 纯噪声窗口：不打 0 分拉低码表，保持上一次模型结论
+      const prev = m.modelPct;
+      const ms0 = $('#micModelState');
+      if (ms0) {
+        ms0.className = prev != null ? 'is-ready' : '';
+        ms0.textContent = prev != null
+          ? `无人声保持 ${Number(prev).toFixed(1)}% · ${msg.inactive_reason || '间奏 / 停顿'}`
+          : '等待有效人声 / 4 秒窗口';
+      }
+      drawMicChart();
+      return;
+    }
     m.windows.push(msg);
-    m.lastPct = Number(msg.p_ai) || 0;
+    m.lastPct = lastPct;
     m.modelPct = m.lastPct;
     m.modelLatency = msg.latency_ms;
     m.modelAt = Number(msg.end) || 0;
@@ -6588,11 +6606,14 @@ function handleMicMessage(ev) {
     m.currentMode = '';
     micRefreshModeBadge(m);
     const ms = $('#micModelState');
-    if (ms) { ms.className = 'is-ready'; ms.textContent = `复核 ${m.modelPct.toFixed(1)}% · ${msg.latency_ms} ms`; }
-    const hint = $('#micChartHint'); if (hint) hint.textContent = '快速初筛 0.25 s/次（细线）· 双旗舰模型复核 1.5 s/次（菱形点，主导主表盘）';
+    if (ms) {
+      const tag = `${msg.separated ? ' · 人声分离' : ''}${Number(msg.score_windows) > 1 ? ' · ' + msg.score_windows + ' 窗稳定' : ''}`;
+      ms.className = 'is-ready'; ms.textContent = `稳定 ${m.modelPct.toFixed(1)}%${tag} · ${msg.latency_ms} ms`;
+    }
+    const hint = $('#micChartHint'); if (hint) hint.textContent = '快速初筛 0.25 s/次（细线）· 双旗舰模型复核 1.5 s/次（菱形点，3 窗中位稳定）';
     if (!m.firstModelStatusShown) {
       m.firstModelStatusShown = true;
-      if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由模型可疑度主导；快速初筛仍在后台每 0.25 秒刷新。说完后点击「停止并生成完整报告」。');
+      if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由稳定可疑度主导；快速初筛仍在后台每 0.25 秒刷新。说完后点击「停止并生成完整报告」。');
     }
     Object.entries(msg.models || {}).forEach(([k, v]) => {
       const row = $(`#micModels [data-mm="${k}"]`); if (!row) return;

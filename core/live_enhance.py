@@ -1,0 +1,196 @@
+# -*- coding: utf-8 -*-
+"""实时检测增强：短窗人声分离、声乐活动门控与多窗稳定/迟滞。
+
+设计目标（与极速版 / 完整版共用）：
+- 实时复核不再直接给原始混音打分：有 GPU 时先用 Demucs 对 8 秒上下文做短窗人声分离，
+  只取末尾 4.04 秒人声窗送 AASIST4 + Spectra；CPU 环境自动跳过，保持低延迟。
+- 环境过静 / 纯噪声 / 无清晰人声的窗口不参与打分，悬浮窗保持上次结论，不把 0 分打到码表上。
+- 活跃窗口用最近 3 窗中位数稳定输出；60% 报警线带迟滞（稳定分 ≥60 至少 2 窗才亮，稳定分 <50 才解除）。
+"""
+from __future__ import annotations
+
+import statistics
+from collections import deque
+from typing import Any
+
+import numpy as np
+
+from .config import SR
+
+LIVE_SEPARATION_CONTEXT_SECONDS = 8.0
+LIVE_SEPARATION_CONTEXT_SAMPLES = int(LIVE_SEPARATION_CONTEXT_SECONDS * SR)
+
+LIVE_STABLE_WINDOW_COUNT = 3
+LIVE_ALARM_ON_PCT = 60.0
+LIVE_ALARM_OFF_PCT = 50.0
+LIVE_ALARM_MIN_WINDOWS = 2
+
+LIVE_VOCAL_RMS_FLOOR = 0.006  # 与 core/live_suspicion.py 的 LIVE_ACTIVE_RMS 对齐
+
+
+def assess_vocal_activity(window: np.ndarray, kind: dict[str, Any] | None, rms: float | None = None) -> tuple[bool, str]:
+    """判断当前窗口是否值得进入旗舰模型打分。
+
+    返回 ``(active, reason)``。说话 / 唱歌都算有效人声；环境过静、无有效声音或明显是
+    非浊音噪声（分类器 25 分回退分支）不算有效人声。
+    """
+    x = np.asarray(window, dtype=np.float32).ravel()
+    if rms is None:
+        rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2) + 1e-12))
+    if float(rms) < LIVE_VOCAL_RMS_FLOOR:
+        return False, "环境过静"
+    if not kind or not kind.get("active"):
+        return False, str((kind or {}).get("label") or "未检测到有效人声")
+    kind_name = str(kind.get("kind") or "unknown")
+    if kind_name not in ("singing", "speech"):
+        return False, "未检测到有效人声"
+    conf = float(kind.get("confidence") or 0.0)
+    feats = kind.get("features") or {}
+    voiced_s = feats.get("voiced_seconds")
+    # classify_singing_speech 在“几乎全是气声/噪声/摩擦音”时会返回 active=True、kind=speech、
+    # confidence=25.0 的回退结果；这种窗口没有可靠人声，打分只会制造假低谷。
+    if kind_name == "speech" and conf <= 25.0 and (voiced_s is None or float(voiced_s) < 0.15):
+        return False, "未检测到清晰人声"
+    return True, ""
+
+
+def prepare_live_window(
+    window: np.ndarray,
+    context: np.ndarray | None = None,
+    *,
+    device: str | None = None,
+    use_separation: bool = True,
+) -> dict[str, Any]:
+    """准备送入旗舰模型的音频：GPU 可用时返回分离后的目标窗人声，否则原样返回混音。"""
+    target = np.asarray(window, dtype=np.float32).ravel().copy()
+    base = {
+        "audio": target,
+        "separated": False,
+        "separation_ms": 0.0,
+        "context_s": round(len(target) / SR, 2),
+        "vocal_share": None,
+        "vocal_rms": None,
+        "device": device or "",
+        "reason": "未启用实时人声分离",
+    }
+    if not use_separation:
+        return base
+    ctx = np.asarray(context if context is not None else target, dtype=np.float32).ravel()
+    if ctx.size < target.size:
+        ctx = target
+    # 上下文必须与目标窗同尾；若调用方给的 context 末尾与 target 不一致，以 target 为准拼接
+    elif target.size and not np.allclose(ctx[-target.size:], target, atol=1e-6):
+        ctx = target
+    try:
+        from .singing import separate_vocals_live
+
+        sep = separate_vocals_live(ctx, len(target), device=device)
+        base.update({
+            "audio": np.asarray(sep["audio"], dtype=np.float32),
+            "separated": True,
+            "separation_ms": float(sep.get("separation_ms") or 0.0),
+            "context_s": sep.get("context_s", base["context_s"]),
+            "vocal_share": sep.get("vocal_share"),
+            "vocal_rms": sep.get("vocal_rms"),
+            "device": sep.get("device") or device or "",
+            "reason": "",
+        })
+        return base
+    except Exception as exc:  # noqa: BLE001
+        base["reason"] = f"{type(exc).__name__}: {exc}"
+        return base
+
+
+class LiveScoreStabilizer:
+    """活跃窗口多窗中位数 + 60% 报警迟滞 + 无人声窗口保持上次结论。"""
+
+    def __init__(
+        self,
+        window_count: int = LIVE_STABLE_WINDOW_COUNT,
+        alarm_on_pct: float = LIVE_ALARM_ON_PCT,
+        alarm_off_pct: float = LIVE_ALARM_OFF_PCT,
+        min_alarm_windows: int = LIVE_ALARM_MIN_WINDOWS,
+    ) -> None:
+        self.window_count = max(1, int(window_count))
+        self.alarm_on_pct = float(alarm_on_pct)
+        self.alarm_off_pct = float(alarm_off_pct)
+        self.min_alarm_windows = max(1, int(min_alarm_windows))
+        self._scores: deque[float] = deque(maxlen=self.window_count)
+        self._alarm = False
+        self._last_score: float | None = None
+        self._active_updates = 0
+
+    @property
+    def last_score(self) -> float | None:
+        return self._last_score
+
+    @property
+    def alarm(self) -> bool:
+        return self._alarm
+
+    def reset(self) -> None:
+        self._scores.clear()
+        self._alarm = False
+        self._last_score = None
+        self._active_updates = 0
+
+    def _stable_value(self) -> float:
+        vals = list(self._scores)
+        if len(vals) == 1:
+            return float(vals[0])
+        if len(vals) == 2:
+            return float(sum(vals) / 2.0)
+        return float(statistics.median(vals))
+
+    def update(self, p_window: float | None, active: bool = True) -> dict[str, Any]:
+        """加入一个 4 秒窗口结果并返回给前端的稳定结果。"""
+        if not active or p_window is None:
+            if self._last_score is None:
+                return {
+                    "active": False,
+                    "hold": False,
+                    "p_ai": 0.0,
+                    "p_window": None,
+                    "alarm": False,
+                    "score_windows": 0,
+                }
+            return {
+                "active": False,
+                "hold": True,
+                "p_ai": round(float(self._last_score), 2),
+                "p_window": None,
+                "alarm": bool(self._alarm),
+                "score_windows": len(self._scores),
+            }
+
+        p = float(min(max(float(p_window), 0.0), 100.0))
+        self._scores.append(p)
+        self._active_updates += 1
+        stable = self._stable_value()
+        if stable >= self.alarm_on_pct and len(self._scores) >= self.min_alarm_windows:
+            self._alarm = True
+        elif stable < self.alarm_off_pct:
+            self._alarm = False
+        self._last_score = stable
+        return {
+            "active": True,
+            "hold": False,
+            "p_ai": round(float(stable), 2),
+            "p_window": round(p, 2),
+            "alarm": bool(self._alarm),
+            "score_windows": len(self._scores),
+        }
+
+
+__all__ = [
+    "LIVE_SEPARATION_CONTEXT_SECONDS",
+    "LIVE_SEPARATION_CONTEXT_SAMPLES",
+    "LIVE_STABLE_WINDOW_COUNT",
+    "LIVE_ALARM_ON_PCT",
+    "LIVE_ALARM_OFF_PCT",
+    "LIVE_ALARM_MIN_WINDOWS",
+    "LIVE_VOCAL_RMS_FLOOR",
+    "assess_vocal_activity",
+    "prepare_live_window",
+    "LiveScoreStabilizer",
+]

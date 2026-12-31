@@ -39,6 +39,7 @@
     stage: 'idle',
     fastPct: 0,
     modelCount: 0,
+    liveSep: null,
     modelTimer: 0,
     report: null,
     pollTimer: 0,
@@ -364,6 +365,7 @@
     state.stage = 'fast';
     state.fastPct = 0;
     state.modelCount = 0;
+    state.liveSep = null;
     state.currentKind = null;
     state.lastKindAt = 0;
     setKindBadge(null, '当前类型：待识别');
@@ -659,10 +661,45 @@
 
   function handleWindow(msg) {
     state.stage = 'model';
-    state.modelCount += 1;
     const p = Number(msg.p_ai) || 0;
     const info = levelInfo(p);
     const kindInfo = msg.kind || {};
+    const active = msg.active !== false;
+    const inactive = !active;
+    const hasHold = !!msg.hold;
+    const setCounts = () => {
+      if ($('modelBadge')) $('modelBadge').textContent = state.modelCount > 0 ? `已复核 ${state.modelCount} 窗` : '等待有效人声';
+      if ($('liveModelCount')) $('liveModelCount').textContent = `模型复核 ${state.modelCount} 窗`;
+    };
+    if (inactive) {
+      state.currentKind = null;
+      const reason = msg.inactive_reason || '间奏 / 无人声';
+      if (!state.stopping && state.running) setKindBadge(null, `当前类型：${reason}`);
+      setCounts();
+      const mv = $('modelVerdict');
+      if (mv) {
+        mv.textContent = hasHold
+          ? `当前无人声（${reason}）· 保持上次结论 ${p.toFixed(1)}%（${info.label}）`
+          : `当前无人声（${reason}）· 尚无可保持的复核结论`;
+        mv.className = 'model-verdict ok';
+      }
+      const sb = $('speedBadge');
+      if (sb) { sb.classList.add('review'); sb.innerHTML = `<i></i>${hasHold ? '间奏保持' : '等待人声'}`; }
+      const list = $('windowList');
+      if (list) {
+        const empty = list.querySelector('.empty-mini');
+        if (empty) empty.remove();
+        const item = document.createElement('div');
+        item.className = 'window-item';
+        const s = Number(msg.start || 0).toFixed(1), e = Number(msg.end || 0).toFixed(1);
+        item.innerHTML = `<span>${s}–${e} s · ${hasHold ? '无人声保持' : '无人声跳过'} · ${esc(reason)}</span><b>${hasHold ? '保持 ' + p.toFixed(1) + '%' : '—'}</b>`;
+        list.insertBefore(item, list.firstChild);
+        while (list.children.length > 8) list.removeChild(list.lastChild);
+      }
+      return;
+    }
+    state.modelCount += 1;
+    setCounts();
     if (kindInfo.active && (kindInfo.kind === 'singing' || kindInfo.kind === 'speech')) {
       state.currentKind = kindInfo;
       state.lastKindAt = Date.now();
@@ -671,12 +708,11 @@
       state.currentKind = null;
       setKindBadge(null, '当前类型：等待人声');
     }
-    if ($('modelBadge')) $('modelBadge').textContent = `已复核 ${state.modelCount} 窗`;
-    if ($('liveModelCount')) $('liveModelCount').textContent = `模型复核 ${state.modelCount} 窗`;
     const mv = $('modelVerdict');
     if (mv) {
       const kindTxt = kindInfo.active && kindInfo.label ? ` · 自动识别：${kindInfo.label}` : '';
-      mv.textContent = `最近窗口：双旗舰融合 AI 倾向 ${p.toFixed(1)}%（${info.label}）${kindTxt}`;
+      const tag = `${msg.separated ? ' · 人声分离' : ' · 混音复核'}${Number(msg.score_windows) > 1 ? ' · ' + msg.score_windows + ' 窗稳定' : ''}`;
+      mv.textContent = `稳定 AI 倾向 ${p.toFixed(1)}%（${info.label}）${tag}${kindTxt}`;
       mv.className = 'model-verdict ok' + (p >= 60 ? ' hot' : '');
     }
     const models = msg.models || {};
@@ -690,7 +726,7 @@
       if ($('mSp')) $('mSp').textContent = s.toFixed(1) + '%';
       if ($('mSpBar')) $('mSpBar').style.width = clamp(s, 0, 100) + '%';
     }
-    setGauge(p, { label: info.label, stageText: '双旗舰模型复核 · AI 倾向' });
+    setGauge(p, { label: info.label, stageText: msg.separated ? '双旗舰复核 · 人声分离' : '双旗舰复核 · AI 倾向' });
     const sb = $('speedBadge');
     if (sb) { sb.classList.add('review'); sb.innerHTML = '<i></i>双旗舰复核中'; }
     const list = $('windowList');
@@ -702,7 +738,8 @@
       const s = Number(msg.start || 0).toFixed(1), e = Number(msg.end || 0).toFixed(1);
       const kindTag = (kindInfo.active && (kindInfo.kind === 'singing' || kindInfo.kind === 'speech'))
         ? `<em class="window-kind ${esc(kindInfo.kind)}">${esc(kindInfo.label || (kindInfo.kind === 'singing' ? '唱歌' : '说话'))}</em>` : '';
-      item.innerHTML = `<span>${s}–${e} s${kindTag}${msg.latency_ms != null ? ' · ' + Math.round(msg.latency_ms) + ' ms' : ''}</span><b>${p.toFixed(1)}%</b>`;
+      const sepTxt = msg.separated ? ' · 人声分离' : '';
+      item.innerHTML = `<span>${s}–${e} s${kindTag}${sepTxt}${msg.latency_ms != null ? ' · ' + Math.round(msg.latency_ms) + ' ms' : ''}</span><b>${p.toFixed(1)}%</b>`;
       list.insertBefore(item, list.firstChild);
       while (list.children.length > 8) list.removeChild(list.lastChild);
     }
@@ -834,7 +871,10 @@
         try { msg = JSON.parse(ev.data); } catch (e) { return; }
         if (msg.type === 'mic_ready') {
           state.sessionId = msg.session_id || '';
-          if (state.sourceMode !== 'app') setLiveStatus('已连接，正在实时计算声音可疑度并录制切片；约 1.5 秒后自动显示当前是唱歌还是说话。');
+          state.liveSep = msg.live_separation === true;
+          if (state.sourceMode !== 'app') setLiveStatus(state.liveSep
+            ? '已连接，GPU 实时人声分离已启用；正在实时计算声音可疑度并录制切片，约 1.5 秒后自动显示当前是唱歌还是说话。'
+            : '已连接，正在实时计算声音可疑度并录制切片；约 1.5 秒后自动显示当前是唱歌还是说话。');
         } else if (msg.type === 'mic_fast') handleFast(msg);
         else if (msg.type === 'mic_kind') handleKind(msg);
         else if (msg.type === 'mic_window') handleWindow(msg);
