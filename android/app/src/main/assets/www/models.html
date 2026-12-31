@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 模型舱</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.53.0">
+<link rel="stylesheet" href="/static/android.css?v=1.53.1">
 </head>
 <body class="page-body">
 <div class="page-wrap">
@@ -14,6 +14,32 @@
     <div class="titles"><h1>模型舱 · 端侧离线模型</h1><small>ON-DEVICE MODELS · INT8 QUANTIZED</small></div>
     <span class="badge-offline">端侧离线</span>
   </header>
+
+  <section class="panel upd-panel" id="updatePanel">
+    <h2>版本与更新</h2>
+    <div class="upd-top">
+      <div>
+        <div class="upd-ver" id="updVer">v1.53.1-android</div>
+        <div class="upd-sub" id="updSub">正在读取更新状态…</div>
+      </div>
+      <span class="upd-badge" id="updBadge">未检查</span>
+    </div>
+    <div class="upd-progress" id="updProgress" style="display:none">
+      <div class="upd-bar"><i id="updBar"></i></div>
+      <div class="upd-prog-txt"><span id="updProgTxt"></span><span id="updPct"></span></div>
+    </div>
+    <div class="upd-notes" id="updNotes" style="display:none"></div>
+    <div class="btn-row upd-actions">
+      <button class="btn" id="btnCheckUpdate" type="button">检查更新</button>
+      <button class="btn primary" id="btnDownloadUpdate" type="button" style="display:none">下载更新</button>
+      <button class="btn primary" id="btnInstallUpdate" type="button" style="display:none">安装更新</button>
+      <button class="btn danger" id="btnCancelUpdate" type="button" style="display:none">取消下载</button>
+    </div>
+    <div class="upd-foot">
+      <span>启动后自动检查一次，之后每 6 小时自动检查；下载后强制校验 SHA-256，安装需在系统弹窗确认。</span>
+      <button class="upd-link" id="btnRelease" type="button">打开发布页</button>
+    </div>
+  </section>
 
   <section class="panel">
     <h2>模型状态</h2>
@@ -74,6 +100,113 @@
     else toast('模型导入仅在安卓 APP 内可用', true);
   });
   window.__vtModelsChanged = function (ok, msg) { toast(msg || (ok ? '模型导入完成' : '模型导入失败'), !ok); loadStatus(); };
+
+  // ---- 应用版本与自动更新（Android 原生 AppUpdater） ----
+  let updTimer = 0, updPollUntil = 0, updState = null;
+  function fmtPkg(b) { b = Number(b) || 0; if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB'; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
+  async function updReq(path, method) {
+    try {
+      const r = await fetch(path, { method: method || 'GET', cache: 'no-store' });
+      let d = {};
+      try { d = await r.json(); } catch (e) { d = { ok: false, detail: '服务器返回异常（HTTP ' + r.status + '）' }; }
+      if (!r.ok && d && d.ok !== false) d.ok = false;
+      return d;
+    } catch (e) { return { ok: false, state: 'error', detail: '连接本机更新服务失败：' + (e.message || e) }; }
+  }
+  function renderUpdate(d) {
+    if (!d) return;
+    updState = d;
+    const st = d.state || 'idle';
+    const latest = d.latest_version || '';
+    $('updVer').textContent = '当前 v' + (d.current_version || '') + (latest && latest !== d.current_version ? ' · 发布页 v' + latest : '');
+    let sub = d.message || d.detail || '';
+    if (!sub) sub = st === 'idle' ? '尚未检查更新，点「检查更新」或等待启动自动检查。' : '';
+    if (d.error && d.error !== sub) sub = d.error;
+    $('updSub').textContent = sub;
+    const badge = $('updBadge');
+    let bt = '未检查', bc = '';
+    if (st === 'checking') { bt = '检查中'; bc = 'busy'; }
+    else if (st === 'downloading' || st === 'verifying') { bt = '下载中'; bc = 'busy'; }
+    else if (st === 'available') { bt = '发现新版'; bc = 'new'; }
+    else if (st === 'ready') { bt = '待安装'; bc = 'new'; }
+    else if (st === 'error') { bt = '失败'; bc = 'err'; }
+    else if (st === 'up_to_date') { bt = '已是最新'; bc = 'ok'; }
+    else if (st === 'idle') { bt = '未检查'; bc = ''; }
+    badge.textContent = bt;
+    badge.className = 'upd-badge ' + bc;
+
+    const downloading = st === 'downloading' || st === 'verifying';
+    const showProg = downloading || st === 'ready';
+    $('updProgress').style.display = showProg ? '' : 'none';
+    if (showProg) {
+      const pct = Math.max(0, Math.min(100, Number(d.progress) || 0));
+      $('updBar').style.width = pct + '%';
+      $('updPct').textContent = pct + '%';
+      const dl = Number(d.downloaded_bytes) || 0, total = Number(d.total_bytes) || Number(d.asset_size) || 0;
+      $('updProgTxt').textContent = st === 'verifying' ? '下载完成，正在校验 SHA-256…'
+        : (st === 'ready' ? '已下载并通过 SHA-256 校验' : (total > 0 ? '已下载 ' + fmtPkg(dl) + ' / ' + fmtPkg(total) : '已下载 ' + fmtPkg(dl)));
+    }
+    const notes = String(d.notes || '').trim();
+    $('updNotes').style.display = ((st === 'available' || st === 'ready' || downloading) && notes) ? '' : 'none';
+    if (notes) $('updNotes').textContent = notes.slice(0, 1400);
+
+    $('btnCheckUpdate').disabled = (st === 'checking' || downloading);
+    $('btnCheckUpdate').textContent = st === 'checking' ? '检查中…' : '检查更新';
+    const canDownload = !!d.available && (st === 'available' || st === 'error');
+    $('btnDownloadUpdate').style.display = canDownload ? '' : 'none';
+    $('btnDownloadUpdate').disabled = downloading || !d.sha256;
+    $('btnDownloadUpdate').textContent = '下载更新' + (d.asset_size ? '（' + fmtPkg(d.asset_size) + '）' : '');
+    $('btnCancelUpdate').style.display = st === 'downloading' ? '' : 'none';
+    $('btnInstallUpdate').style.display = (st === 'ready') ? '' : 'none';
+    $('btnInstallUpdate').textContent = '安装更新' + (latest ? ' v' + latest : '');
+    $('btnInstallUpdate').disabled = !d.can_install;
+  }
+  function scheduleUpdatePoll() {
+    clearTimeout(updTimer);
+    if (!updState) return;
+    const st = updState.state || 'idle';
+    if (st === 'checking' || st === 'downloading' || st === 'verifying') {
+      updTimer = setTimeout(loadUpdate, st === 'checking' ? 800 : 450);
+    }
+  }
+  async function loadUpdate() {
+    const d = await updReq('/api/update/status');
+    if (d && d.state) renderUpdate(d); else if (d && d.detail) { $('updSub').textContent = d.detail; }
+    scheduleUpdatePoll();
+  }
+  async function checkUpdate(force) {
+    const d = await updReq('/api/update/check?force=' + (force ? '1' : '0'), 'POST');
+    if (d && d.state) { renderUpdate(d); updPollUntil = Date.now() + 25000; scheduleUpdatePoll(); }
+    else if (d && d.detail) toast(d.detail, true);
+  }
+  $('btnCheckUpdate').addEventListener('click', () => checkUpdate(true));
+  $('btnDownloadUpdate').addEventListener('click', async () => {
+    const d = await updReq('/api/update/download', 'POST');
+    if (d && d.ok === false) { toast(d.detail || d.error || '无法开始下载', true); loadUpdate(); return; }
+    if (d && d.state) renderUpdate(d);
+    scheduleUpdatePoll();
+  });
+  $('btnCancelUpdate').addEventListener('click', async () => {
+    const d = await updReq('/api/update/cancel', 'POST');
+    if (d && d.state) renderUpdate(d);
+    scheduleUpdatePoll();
+  });
+  $('btnInstallUpdate').addEventListener('click', async () => {
+    const d = await updReq('/api/update/install', 'POST');
+    toast(d.message || d.detail || (d.ok ? '已打开系统安装界面' : '无法安装更新'), !d.ok);
+    loadUpdate();
+  });
+  $('btnRelease').addEventListener('click', () => {
+    const url = (updState && updState.release_url) || 'https://github.com/span1120/voice-trace/releases';
+    if (window.NativeBridge && window.NativeBridge.openExternal) window.NativeBridge.openExternal(url);
+    else window.open(url, '_blank', 'noopener');
+  });
+  // 每次进入页面先读缓存，再按 6 小时节流自动检查（force=0 不会反复打网络）
+  loadUpdate().then(() => { if (!updState || updState.state === 'idle' || !updState.last_checked_at) checkUpdate(false); });
+  // 检查任务超过 25 秒仍为 checking 时主动再取一次状态，避免卡在“检查中”
+  setInterval(() => {
+    if (updState && updState.state === 'checking' && Date.now() > updPollUntil && updPollUntil > 0) loadUpdate();
+  }, 1500);
 
   let pollCount = 0;
   async function loadStatus() {

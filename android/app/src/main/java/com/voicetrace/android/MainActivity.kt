@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var pendingCapture: String? = null
     private var pendingOverlayAfterPermission = false
+    @Volatile private var pendingApkInstall = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -161,10 +162,68 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (pendingApkInstall) {
+            val allowed = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+            if (allowed) {
+                pendingApkInstall = false
+                try { launchUpdateInstaller() } catch (e: Exception) {
+                    toast("无法打开系统安装器：${e.message}")
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
         try { webView.destroy() } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    // ---------------- app update installer ----------------
+
+    /** Called by LocalServer /api/update/install; UI work is posted to the main thread. */
+    fun installUpdateApk(): JSONObject {
+        val file = AppUpdater.updateFile(this)
+        if (!file.isFile || file.length() <= 0) {
+            return JSONObject().put("ok", false)
+                .put("detail", "尚未下载更新包，请先点「下载更新」")
+        }
+        val needPermission = Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()
+        if (needPermission) pendingApkInstall = true
+        runOnUiThread {
+            try {
+                if (needPermission) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else {
+                    launchUpdateInstaller()
+                }
+            } catch (e: Exception) {
+                pendingApkInstall = false
+                toast(if (needPermission) "无法打开「安装未知应用」设置：${e.message}" else "无法调起系统安装器：${e.message}")
+            }
+        }
+        return if (needPermission) {
+            JSONObject().put("ok", true).put("need_permission", true)
+                .put("message", "请在系统设置里允许「安装未知应用」，返回后会自动打开安装界面")
+        } else {
+            JSONObject().put("ok", true).put("need_permission", false)
+                .put("message", "已打开系统安装界面，请点「更新」完成安装")
+        }
+    }
+
+    private fun launchUpdateInstaller() {
+        val file = AppUpdater.updateFile(this)
+        if (!file.isFile) throw IllegalStateException("更新包不存在，请重新下载")
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.clipData = ClipData.newRawUri("apk", uri)
+        if (intent.resolveActivity(packageManager) == null) throw IllegalStateException("未找到系统安装器")
+        startActivity(intent)
     }
 
     // ---------------- bridge ----------------
@@ -256,7 +315,27 @@ class MainActivity : ComponentActivity() {
                 .put("playbackSupported", Build.VERSION.SDK_INT >= 29)
                 .put("running", CaptureController.running)
                 .put("source", CaptureController.source.key)
-                .put("version", "1.53.0").toString()
+                .put("version", AppUpdater.VERSION_NAME)
+                .put("versionCode", AppUpdater.VERSION_CODE).toString()
+
+        @JavascriptInterface
+        fun openExternal(url: String) {
+            runOnUiThread {
+                try {
+                    val u = Uri.parse(url)
+                    val scheme = u.scheme?.lowercase()
+                    if (scheme != "https" && scheme != "http") return@runOnUiThread
+                    startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                    toast("无法打开链接：${e.message}")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openModelsUpdate() {
+            openPage("models")
+        }
 
         @JavascriptInterface
         fun toast(message: String) { runOnUiThread { toast(message) } }

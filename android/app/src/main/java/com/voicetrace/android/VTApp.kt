@@ -10,6 +10,7 @@ class VTApp : Application() {
         super.onCreate()
         instance = this
         AppPaths.init(this)
+        AppUpdater.init(this)
         // Start the local UI server immediately so the app opens at once; the three
         // bundled INT8 models are provisioned from APK assets on this worker thread.
         Thread({
@@ -18,6 +19,15 @@ class VTApp : Application() {
             } catch (e: Exception) {
                 Log.e("VTApp", "local server failed", e)
             }
+            // 应用自更新：启动约 8 秒后静默检查一次（之后每 6 小时一次），不阻塞模型部署
+            Thread({
+                try {
+                    Thread.sleep(8000)
+                    AppUpdater.autoCheckAsync(this)
+                } catch (e: Exception) {
+                    Log.w("VTApp", "auto update check failed: ${e.message}")
+                }
+            }, "vt-update-auto").start()
             provisionBundledModels()
             try {
                 // Preload sessions in the background; the capture thread never blocks on this.

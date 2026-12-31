@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 实时检测悬浮窗</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/float.css?v=1.53.0">
-<link rel="stylesheet" href="/static/android.css?v=1.53.0">
+<link rel="stylesheet" href="/static/float.css?v=1.53.1">
+<link rel="stylesheet" href="/static/android.css?v=1.53.1">
 </head>
 <body class="float-body">
 <canvas id="fx" aria-hidden="true"></canvas>
@@ -156,7 +156,7 @@
           <div class="micro" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 70% 触发报警 · 等待声音</div>
 
           <div class="palette-bar">
-            <span class="float-foot"><i></i><span id="footText">实时检测悬浮窗</span></span>
+            <button class="float-foot ver-foot" id="btnVer" type="button" aria-label="版本与更新"><i></i><span id="footText">实时检测悬浮窗</span><b class="ver-new hidden" id="verBadge">新</b></button>
             <div class="palette">
               <span class="plab">LAMP 灯光</span>
               <div class="lamp-knob" id="lampKnob" title="旋转选择灯光配色（随配色同步转动）" aria-hidden="true"><i></i></div>
@@ -220,6 +220,6 @@
   <span>悬浮窗</span>
 </button>
 
-<script src="/static/float.js?v=1.53.0"></script>
+<script src="/static/float.js?v=1.53.1"></script>
 </body>
 </html>

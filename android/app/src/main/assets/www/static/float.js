@@ -10,6 +10,7 @@
   const PREVIEW = QS.get('preview') || '';
   const HAS_HOST = !!(window.chrome && window.chrome.webview && window.chrome.webview.postMessage);
   const ANDROID = !!(window.NativeBridge);
+  let ANDROID_VERSION = '';
   // 原生 WebView2 宿主与 ?embed=1 预览共用同一套窗口嵌入式布局
   if (HAS_HOST || QS.get('embed') === '1') document.body.classList.add('embed');
   if (ANDROID) document.body.classList.add('android');
@@ -586,7 +587,7 @@
     $('fakeCnt').title = `本次归入假唱表单：${S.counts.fake} ${statUnit()}`;
   }
   function updateFooter() {
-    if (ANDROID) { setText($('footText'), '安卓离线版 · 端侧实时声鉴'); return; }
+    if (ANDROID) { setText($('footText'), (ANDROID_VERSION ? 'v' + ANDROID_VERSION + ' · ' : '') + '安卓离线版'); return; }
     const lite = S.edition === 'lite' || S.isLite === true;
     setText($('footText'), lite ? '极速轻量版 · 悬浮窗' : '完整版 · 悬浮窗');
   }
@@ -2133,6 +2134,31 @@
     if (jack) jack.textContent = 'INPUT JACK · 声音输入通道（手机麦克风 / 设备播放内录）';
     const ml = $('microLine');
     if (ml) ml.textContent = '端侧离线双旗舰 · 手机麦克风 / 设备播放内录 · 70% 触发报警';
+    // 左下角版本与更新入口：显示当前版本，点击进入“模型”页的版本与更新面板
+    try {
+      const cap = JSON.parse(NativeBridge.getCapabilities() || '{}');
+      if (cap.version) {
+        ANDROID_VERSION = String(cap.version).replace(/-android$/i, '');
+        const ft = $('footText');
+        if (ft) ft.textContent = 'v' + ANDROID_VERSION + ' · 安卓离线版';
+      }
+    } catch (e) { /* ignore */ }
+    const verBtn = $('btnVer');
+    if (verBtn) verBtn.addEventListener('click', () => {
+      if (S.running || S.starting) stopLive('stopped');
+      try { NativeBridge.openPage('models'); } catch (e) { showToast('页面切换失败：' + (e && e.message ? e.message : e), 'error'); }
+    });
+    const refreshVerBadge = () => {
+      fetch('/api/update/status', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
+        const b = $('verBadge');
+        if (!b) return;
+        const show = d.state === 'downloading' || d.state === 'verifying' || d.state === 'ready' || (d.available && d.state !== 'up_to_date');
+        b.classList.toggle('hidden', !show);
+        b.textContent = d.state === 'downloading' ? (Number(d.progress) || 0) + '%' : (d.state === 'ready' ? '装' : '新');
+      }).catch(() => {});
+    };
+    setTimeout(refreshVerBadge, 10000);
+    setInterval(refreshVerBadge, 30000);
     const launchOverlayFromUi = () => {
       if (!(S.running && !S.starting)) {
         showToast('请先点下方「开始检测」，再开启悬浮码表', 'warn');

@@ -202,3 +202,30 @@ body.page-body {
   opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; }
 .n-toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
 .n-toast.err { border-color: rgba(255,64,80,.6); color: #ffc2c8; }
+
+/* ================= 版本与更新面板（models.html） ================= */
+.upd-panel { border-color: #294056; background: linear-gradient(155deg, rgba(18,34,48,.97), rgba(7,13,20,.97)); }
+.upd-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.upd-ver { font-family: Consolas, "SF Mono", monospace; font-size: 15px; font-weight: 800; color: #ecfaff; letter-spacing: .2px; word-break: break-all; }
+.upd-sub { margin-top: 4px; font-size: 11.5px; line-height: 1.55; color: #8fa9bf; word-break: break-word; }
+.upd-badge { flex: 0 0 auto; font-size: 10px; font-weight: 800; letter-spacing: .4px; padding: 4px 9px; border-radius: 999px; border: 1px solid #2f4558; color: #8da6bb; background: rgba(10,18,26,.7); white-space: nowrap; }
+.upd-badge.busy { color: #9fe9ff; border-color: rgba(61,226,255,.55); background: rgba(61,226,255,.09); }
+.upd-badge.new { color: #06202b; border-color: transparent; background: linear-gradient(180deg, #8df0ff, #37cdec); box-shadow: 0 0 14px rgba(61,226,255,.35); }
+.upd-badge.ok { color: #9df3ce; border-color: rgba(98,240,180,.45); background: rgba(98,240,180,.08); }
+.upd-badge.err { color: #ffc2c8; border-color: rgba(255,64,80,.55); background: rgba(255,64,80,.10); }
+.upd-progress { margin-top: 11px; }
+.upd-bar { height: 9px; border-radius: 99px; background: #081017; border: 1px solid #1e3040; overflow: hidden; }
+.upd-bar i { display: block; height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, #29c9ea, #a58bff); box-shadow: 0 0 12px rgba(61,226,255,.55); transition: width .25s ease; }
+.upd-prog-txt { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 11px; color: #8ea9bf; }
+.upd-notes { margin-top: 10px; padding: 9px 10px; border-radius: 10px; border: 1px solid #1e3143; background: rgba(6,12,18,.65); font-size: 11.5px; line-height: 1.6; color: #98b2c7; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow: auto; user-select: text; -webkit-user-select: text; }
+.upd-actions { flex-wrap: wrap; }
+.upd-actions .btn { flex: 1 1 130px; }
+.upd-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 10.5px; line-height: 1.55; color: #71899e; }
+.upd-link { flex: 0 0 auto; border: 0; background: transparent; color: #66dcf7; font-size: 11px; font-weight: 700; padding: 4px 2px; text-decoration: underline; text-underline-offset: 3px; }
+
+/* 实时页左下角版本/更新入口（安卓端） */
+.ver-foot { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+body:not(.android) .ver-foot { pointer-events: none; }
+.ver-new { display: inline-block; margin-left: 3px; padding: 0 4px; border-radius: 6px; background: #37cdec; color: #04202a; font-size: 8px; font-weight: 900; line-height: 12px; vertical-align: 1px; }
+.ver-new.hidden { display: none; }
+

@@ -128,9 +128,36 @@ object LocalServer {
                 path == "/api/health" && method == "GET" -> {
                     sendJson(output, 200, JSONObject()
                         .put("edition", "full")
-                        .put("version", "1.53.0-android")
+                        .put("version", AppUpdater.VERSION_NAME)
+                        .put("version_code", AppUpdater.VERSION_CODE)
                         .put("android", true)
                         .put("models", ModelEngine.flagshipFilesPresent()))
+                    return
+                }
+                path == "/api/update/status" && method == "GET" -> {
+                    sendJson(output, 200, AppUpdater.statusJson())
+                    return
+                }
+                path == "/api/update/check" && method == "POST" -> {
+                    val force = query["force"] != "0"
+                    AppUpdater.checkAsync(ctx, force = force)
+                    sendJson(output, 200, AppUpdater.statusJson())
+                    return
+                }
+                path == "/api/update/download" && method == "POST" -> {
+                    val r = AppUpdater.downloadAsync(ctx)
+                    sendJson(output, if (r.optBoolean("ok", true)) 200 else 409, r)
+                    return
+                }
+                path == "/api/update/cancel" && method == "POST" -> {
+                    AppUpdater.cancelDownloadAsync()
+                    sendJson(output, 200, AppUpdater.statusJson())
+                    return
+                }
+                path == "/api/update/install" && method == "POST" -> {
+                    val res = MainActivity.instance?.installUpdateApk()
+                        ?: JSONObject().put("ok", false).put("detail", "请先回到 APP 主界面再点安装更新")
+                    sendJson(output, 200, res)
                     return
                 }
                 path == "/api/float/clips" && method == "GET" -> {

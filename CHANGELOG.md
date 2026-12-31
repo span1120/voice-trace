@@ -2,6 +2,17 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.53.1-android] — 2026-12-31
+
+### 安卓端应用自更新（versionCode 15301 / versionName 1.53.1-android）
+
+- **自动检查**：启动约 8 秒后及每 6 小时自动检查 GitHub Releases 中带 Android APK 附件的最高版本；实时页左下角新增版本/更新入口与「新」角标，模型页顶部新增「版本与更新」面板（检查更新、下载更新、安装更新、取消下载、打开发布页）。
+- **下载与校验**：原生 `AppUpdater.kt` 单线程下载 APK 到应用私有目录，实时回显进度，可取消；强制校验 SHA-256（优先 GitHub `digest: sha256:...`，否则读取同名 `.apk.sha256` 附件），缺校验值拒绝自动下载；校验失败自动删除临时文件；下载前检查存储空间。
+- **安装**：`MainActivity.installUpdateApk()` 调起系统安装器；Android 8+ 首次需在系统设置允许「安装未知应用」，返回 APP 后自动继续；Manifest 新增 `REQUEST_INSTALL_PACKAGES`；同 Debug 签名覆盖安装并保留数据，新版本首次启动自动删除旧更新包。
+- **接口**：`GET /api/update/status`、`POST /api/update/check?force=1|0`、`POST /api/update/download`、`POST /api/update/cancel`、`POST /api/update/install`；`NativeBridge.getCapabilities()` 返回 `1.53.1-android` / `15301`，新增 `openExternal(url)`。
+- **发布说明**：自动更新要求 GitHub Release 附件包含 `VoiceTrace-Android-v*.apk` 与同名 `.apk.sha256`；若发布页只有桌面端文件，安卓端会提示「尚未提供 Android APK 附件」，不提供下载按钮。
+- 其余端（Windows / macOS / Linux v1.53.0）的自动更新逻辑不变。
+
 ## [1.53.0-android] — 2026-12-31
 
 ### 安卓端（v1.53.0-android）
