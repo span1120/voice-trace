@@ -32,6 +32,9 @@ LIVE_INACTIVE_RESET_WINDOWS = 2  # 连续 2 窗无人声：解除报警并清空
 # 60%–88% 的中高分必须连续多窗站稳才允许把主码表抬过 60，避免段尾/换段时短暂误判把码表冲高。
 LIVE_HIGH_STRONG_PCT = 88.0
 LIVE_HIGH_PERSIST_WINDOWS = 4
+# 正在进行的歌声段里，模型会在真唱高潮句尾连续 2–3 窗误报高（如 70→93→60）；
+# 只要最近 3 个有效窗里出现过 singing，就不允许单窗强证据快速确认，必须走连续 4 窗确认。
+LIVE_KIND_HISTORY_WINDOWS = 3
 
 LIVE_VOCAL_RMS_FLOOR = 0.006  # 与 core/live_suspicion.py 的 LIVE_ACTIVE_RMS 对齐
 
@@ -151,6 +154,7 @@ class LiveScoreStabilizer:
         self._inactive_streak = 0
         self._high_confirmed = False
         self._moderate_high_streak = 0
+        self._kind_history: deque[str] = deque(maxlen=LIVE_KIND_HISTORY_WINDOWS)
 
     @property
     def last_score(self) -> float | None:
@@ -168,6 +172,7 @@ class LiveScoreStabilizer:
         self._inactive_streak = 0
         self._high_confirmed = False
         self._moderate_high_streak = 0
+        self._kind_history.clear()
 
     def _stable_value(self) -> float:
         vals = list(self._scores)  # 旧 → 新
@@ -178,9 +183,15 @@ class LiveScoreStabilizer:
         recent = list(self._scores)[-self.min_alarm_windows:]
         return sum(1 for v in recent if v >= self.alarm_on_pct)
 
-    def update(self, p_window: float | None, active: bool = True) -> dict[str, Any]:
-        """加入一个 4 秒窗口结果并返回给前端的稳定结果。"""
+    def update(self, p_window: float | None, active: bool = True, kind_name: str | None = None) -> dict[str, Any]:
+        """加入一个 4 秒窗口结果并返回给前端的稳定结果。
+
+        kind_name: 当前窗的声型（speech / singing / ...），用于识别「持续真唱段里
+        高潮句尾的短促误报」；不传时按非歌声处理，保持旧调用兼容。
+        """
+        kind_token = str(kind_name or "").strip().lower()
         if not active or p_window is None:
+            self._kind_history.append("")
             self._inactive_streak += 1
             if self._last_score is None:
                 return {
@@ -220,6 +231,9 @@ class LiveScoreStabilizer:
             }
 
         self._inactive_streak = 0
+        # 先看此前 3 个有效窗里是否出现过 singing，再记录当前窗。
+        recent_singing = any(k == "singing" for k in self._kind_history)
+        self._kind_history.append(kind_token)
         p = float(min(max(float(p_window), 0.0), 100.0))
         prev_score = self._last_score
         self._scores.append(p)
@@ -236,12 +250,21 @@ class LiveScoreStabilizer:
                 if p < self.alarm_on_pct:
                     self._alarm = False
                     display = stable
+                    # 刚结束未确认的中高分候选（pending）时，旧高分仍在滑动窗里，
+                    # 低分窗的稳定值可能短暂被顶过 60%；不能让它反跳，继续保持旧读数或更低。
+                    if prev_score is not None and float(prev_score) < self.alarm_on_pct:
+                        display = min(stable, float(prev_score))
                 else:
                     recent_ok = (
                         len(self._scores) >= self.min_alarm_windows
                         and self._recent_high_count() >= self.min_alarm_windows
                     )
-                    strong_ok = p >= self.strong_confirm_pct and stable >= self.alarm_on_pct and recent_ok
+                    strong_ok = (
+                        p >= self.strong_confirm_pct
+                        and stable >= self.alarm_on_pct
+                        and recent_ok
+                        and not recent_singing
+                    )
                     persist_ok = self._moderate_high_streak >= self.persist_confirm_windows and stable >= self.alarm_on_pct
                     if strong_ok or persist_ok:
                         self._high_confirmed = True

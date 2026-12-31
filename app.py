@@ -2861,7 +2861,7 @@ async def ws_mic(ws: WebSocket):
                 await send_safe({"type": "mic_window", **ev})
                 return
             p_window = float(res.get("p_window", res["p_ai"]))
-            stab = stabilizer.update(p_window, active=True)
+            stab = stabilizer.update(p_window, active=True, kind_name=str(kind.get("kind") or ""))
             p_ai = float(stab["p_ai"])
             ev = {
                 "index": idx, "start": round(max(0.0, start_t), 2), "end": round(end_t, 2),

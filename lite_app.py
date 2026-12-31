@@ -1468,7 +1468,7 @@ async def ws_mic(ws: WebSocket):
                 await send_safe({"type": "mic_window", **ev})
                 return
             p_window = float(res.get("p_window", res["p_ai"]))
-            stab = stabilizer.update(p_window, active=True)
+            stab = stabilizer.update(p_window, active=True, kind_name=str(kind.get("kind") or ""))
             p_ai = float(stab["p_ai"])
             record: dict[str, Any] | None = None
             actual_len = int(len(clip_audio))

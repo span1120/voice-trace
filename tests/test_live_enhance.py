@@ -216,6 +216,37 @@ class LiveEnhanceTests(unittest.TestCase):
         self.assertGreater(r["p_ai"], 60.0)
         self.assertTrue(r["alarm"])
 
+    def test_burst_guard_strong_windows_inside_ongoing_singing_do_not_confirm(self):
+        # 真唱段尾高潮句的典型形态：前 3 窗里已有 singing，随后 70→93→60 三窗高但段尾即回落。
+        st = LiveScoreStabilizer(burst_guard=True)
+        st.update(30.0, kind_name="singing")
+        st.update(35.0, kind_name="speech")
+        baseline = st.update(40.0, kind_name="singing")["p_ai"]
+        for v in (70.09, 92.96, 60.18):
+            r = st.update(v, kind_name="speech")
+            self.assertLess(r["p_ai"], 60.0)
+            self.assertTrue(r["pending"])
+            self.assertFalse(r["alarm"])
+        r = st.update(10.78, kind_name="speech")
+        # 低分窗到来时，旧高分滑出前稳定值不能被顶高反跳
+        self.assertLessEqual(r["p_ai"], baseline + 0.01)
+        self.assertFalse(r["alarm"])
+
+    def test_burst_guard_ongoing_singing_still_confirms_after_four_persistent_windows(self):
+        # 歌声段里真正持续的高分不会永远被压：连续 4 窗 ≥60 仍会确认。
+        st = LiveScoreStabilizer(burst_guard=True)
+        st.update(30.0, kind_name="singing")
+        st.update(35.0, kind_name="speech")
+        st.update(40.0, kind_name="singing")
+        for v in (70.0, 93.0, 80.0):
+            r = st.update(v, kind_name="speech")
+            self.assertLess(r["p_ai"], 60.0)
+            self.assertFalse(r["alarm"])
+        r = st.update(80.0, kind_name="speech")
+        self.assertGreaterEqual(r["p_ai"], 60.0)
+        self.assertTrue(r["alarm"])
+        self.assertFalse(r["pending"])
+
     def test_separate_vocals_live_cpu_rejected(self):
         with self.assertRaises(RuntimeError):
             singing.separate_vocals_live(np.zeros(64600, dtype=np.float32), 64600, device="cpu")
