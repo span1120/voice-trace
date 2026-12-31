@@ -31,7 +31,7 @@ jobs:
       - name: 发布前检查
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy librosa fastapi requests uvicorn python-multipart
+          python -m pip install numpy scipy pillow librosa fastapi requests uvicorn python-multipart
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m compileall -q app.py lite_app.py core scripts tests voice_trace_compute.py
           node --check static/app.js
