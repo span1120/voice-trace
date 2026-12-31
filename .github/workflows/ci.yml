@@ -66,7 +66,13 @@ jobs:
 
       - name: 编译 Swift 主壳与音频助手（release / arm64）
         run: |
-          swift build -c release --arch arm64 --package-path mac
+          set -o pipefail
+          if ! swift build -c release --arch arm64 --package-path mac 2>&1 | tee /tmp/swift-build.log; then
+            { grep -nE "error:" /tmp/swift-build.log | head -4; tail -4 /tmp/swift-build.log; } | while IFS= read -r line; do
+              echo "::error title=SwiftBuild::${line}"
+            done
+            exit 1
+          fi
           ls -lh mac/.build/arm64-apple-macosx/release/VoiceTrace mac/.build/arm64-apple-macosx/release/VoiceTraceAudioHelper
 
       - name: 校验 macOS 引导脚本与资源模板
