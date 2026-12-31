@@ -80,3 +80,16 @@ jobs:
           python3 -m py_compile scripts/mac_bootstrap.py core/mac_audio.py core/device.py
           plutil -lint mac/Resources/Info.plist || true
           bash -n scripts/build_macos_app.sh
+
+      - name: 试打包 VoiceTrace.app / DMG / ZIP
+        env:
+          GITHUB_REF_NAME: v1.46.0
+        run: |
+          set -o pipefail
+          if ! bash scripts/build_macos_app.sh 2>&1 | tee /tmp/mac-pack.log; then
+            { grep -nE "error|Error|异常|失败|No such file" /tmp/mac-pack.log | head -5; tail -5 /tmp/mac-pack.log; } | while IFS= read -r line; do
+              echo "::error title=MacPack::${line}"
+            done
+            exit 1
+          fi
+          ls -lh dist/VoiceTrace-v1.46.0-macOS-arm64.*
