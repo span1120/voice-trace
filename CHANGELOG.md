@@ -13,12 +13,14 @@
 ### 修复
 
 - **更新重启助手适配极速版**：`core/updater.py` 新增 `detect_profile(root)`；`schedule_restart_helper` 传递 `-AppModule lite_app:app`（极速版 profile）或 `app:app`（完整版），重启脚本兜底启动改用 `$AppModule`、同时检查 `lite_app:app` 进程，并在兜底启动前写入 `VOICETRACE_PORT`，避免极速版更新后错误回退到完整版入口；`LITE_PORT` 默认与启动器一致为 8766。
+- **GitHub API 限流回退**：未登录调用 GitHub API 触发限流（HTTP 403）时，`_fetch_release("github")` 自动改走公开 `releases/latest` 页面跳转识别最新版本 tag，并按 GitHub Release 附件命名规则推导 `VoiceTrace-<tag>-open-source.zip` 与 `.sha256` 下载地址，避免自动更新因 API 限额完全不可用。
+- **修复 `.sha256` 附件校验未生效**：`expected_sha_for_source` 对同源 `.sha256` 附件改为返回附件 URL 与 `sha256-asset` 标注，`apply_update` 会下载校验文本并强制比对 SHA-256；此前返回空哈希导致仅有 `.sha256` 附件（无 digest / 正文哈希）的更新包跳过校验，现已修正并通过单元测试与本地升级验收（`hash_verified=True`）。
 
 ### 测试
 
 - 新增 `tests/test_lite_update.py` 6 项（状态 / 检查委派、一键应用传递端口与版本、忙碌 409、错误映射 400、设置委派、空闲判定覆盖上传任务与实时检测）。
-- `tests/test_updater.py` 扩充到 13 项（新增安装配置识别、重启脚本 `AppModule` 参数与极速版重启模块测试）。
-- `node --check static/lite.js`、`py_compile lite_app.py app.py core/updater.py` 通过；全套单元测试见发布验证记录。
+- `tests/test_updater.py` 扩充到 14 项（新增安装配置识别、重启脚本 `AppModule` 参数、GitHub API 限流时公开页回退与附件 URL 推导、极速版重启模块测试）。
+- `node --check static/lite.js`、`py_compile lite_app.py app.py core/updater.py` 通过；全套单元测试 270 项通过；无头浏览器实测旧版极速版：顶栏显示「发现 v1.45.0」→ 更新弹层显示当前/最新版本与发行说明 → 点击「立即更新并自动重启」→ 更新遮罩 → 重启后页面自动刷新为 v1.45.0；同时验证默认自动更新开关下，旧版本启动后空闲时自动完成升级并重启。
 
 ## [1.44.0] — 2026-12-31
 

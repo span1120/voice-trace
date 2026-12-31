@@ -32,6 +32,7 @@ import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -45,6 +46,7 @@ GITHUB_REPO = "span1120/voice-trace"
 GITEE_LATEST_API = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/releases/latest"
 GITEE_RELEASES_API = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/releases"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_LATEST_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
 GITEE_RELEASE_PAGE = f"https://gitee.com/{GITEE_REPO}/releases/tag/{{tag}}"
 GITHUB_RELEASE_PAGE = f"https://github.com/{GITHUB_REPO}/releases/tag/{{tag}}"
 USER_AGENT = f"VoiceTrace-Updater/{UPDATE_VERSION}"
@@ -267,7 +269,7 @@ def expected_sha_for_source(release: dict[str, Any], asset: dict[str, Any]) -> t
     for a in release.get("assets") or []:
         an = str(a.get("name") or "")
         if an in (name + ".sha256", name + ".sha256.txt", name + ".sha256sum"):
-            return "", str(a.get("url") or "")  # 由调用方下载文本
+            return str(a.get("url") or ""), "sha256-asset"  # 由调用方下载文本
     h = parse_sha256_for_asset(release.get("body") or "", name)
     if h:
         return h, "release-body"
@@ -611,6 +613,48 @@ def _http_get_json(url: str, timeout: float = 6.0) -> dict[str, Any]:
     return data
 
 
+def _fetch_github_release_web(timeout: float = 8.0) -> dict[str, Any]:
+    """GitHub API 不可用（常见于未登录 API 限流）时，从公开发行页重定向识别最新版本。
+
+    GitHub Release 附件路径是确定的：`releases/download/<tag>/VoiceTrace-<tag>-open-source.zip`
+    及其 `.sha256`，因此只需解析 `/releases/latest` 最终跳转到的 tag，无需调用 API。
+    """
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    try:
+        r = requests.get(GITHUB_LATEST_PAGE, headers=headers, timeout=(4.0, timeout), allow_redirects=True)
+    except Exception as e:  # noqa: BLE001
+        raise UpdateError(f"GitHub 发行页不可达：{e}") from e
+    if r.status_code >= 400:
+        raise UpdateError(f"GitHub 发行页 HTTP {r.status_code}")
+    final_url = str(getattr(r, "url", "") or "")
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not m:
+        raise UpdateError("GitHub 发行页未跳转到具体版本标签")
+    tag = unquote(m.group(1)).strip()
+    version = normalize_version(tag)
+    if not version:
+        raise UpdateError(f"GitHub 发行页标签无法识别版本号：{tag}")
+    tag_q = quote(tag, safe="")
+    base = f"https://github.com/{GITHUB_REPO}/releases/download/{tag_q}"
+    zip_name = f"VoiceTrace-{tag}-open-source.zip"
+    sha_name = zip_name + ".sha256"
+    assets = [
+        {"name": zip_name, "url": f"{base}/{quote(zip_name, safe='')}", "size": 0, "digest": ""},
+        {"name": sha_name, "url": f"{base}/{quote(sha_name, safe='')}", "size": 0, "digest": ""},
+    ]
+    return {
+        "source": "github",
+        "tag": tag,
+        "version": version,
+        "title": f"声鉴 VoiceTrace {tag}",
+        "body": "",
+        "html_url": final_url or GITHUB_RELEASE_PAGE.format(tag=quote(tag, safe="")),
+        "published_at": "",
+        "assets": assets,
+        "prerelease": False,
+    }
+
+
 def _fetch_release(source: str, timeout: float = 6.0) -> dict[str, Any]:
     if source == "gitee":
         try:
@@ -626,7 +670,12 @@ def _fetch_release(source: str, timeout: float = 6.0) -> dict[str, Any]:
                 raise UpdateError("Gitee 没有发行版")
             payload = arr[0]
     elif source == "github":
-        payload = _http_get_json(GITHUB_LATEST_API, timeout=timeout)
+        try:
+            payload = _http_get_json(GITHUB_LATEST_API, timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            log.info("github api unavailable (%s), trying public release page", e)
+            return _fetch_github_release_web(timeout=max(timeout, 8.0))
+        return parse_release_payload(source, payload)
     else:
         raise UpdateError(f"未知发行源：{source}")
     return parse_release_payload(source, payload)

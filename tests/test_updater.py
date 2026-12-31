@@ -75,8 +75,8 @@ class ReleaseParsingTests(unittest.TestCase):
         self.assertEqual(rel["html_url"], "https://gitee.com/span98/voice-trace/releases/tag/v1.35.0")
         self.assertEqual(updater.parse_sha256_for_asset(body, picked["name"]), sha)
         h, note = updater.expected_sha_for_source(rel, picked)
-        self.assertIn(h, ("", "https://x/src.zip.sha256"))  # 同源 .sha256 附件优先
-        self.assertEqual(note, "https://x/src.zip.sha256") if note else self.assertEqual(h, "")
+        self.assertEqual(h, "https://x/src.zip.sha256")  # 同源 .sha256 附件优先，由调用方下载文本
+        self.assertEqual(note, "sha256-asset")
         # 去掉 .sha256 附件后应回退到发行版正文表格哈希
         assets2 = [a for a in assets if not a["name"].endswith(".sha256")]
         rel2 = updater.parse_release_payload("gitee", {"tag_name": "v1.35.0", "body": body, "assets": assets2})
@@ -96,6 +96,34 @@ class ReleaseParsingTests(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["size"], 12)
         self.assertEqual(out[1]["name"], "b.zip")
+
+    def test_github_api_rate_limit_falls_back_to_release_page(self):
+        class _Resp:
+            status_code = 200
+            url = "https://github.com/span1120/voice-trace/releases/tag/v1.45.0"
+
+        with mock.patch.object(updater, "_http_get_json", side_effect=updater.UpdateError("HTTP 403")), \
+             mock.patch.object(updater.requests, "get", return_value=_Resp()) as get:
+            rel = updater._fetch_release("github")
+            self.assertEqual(rel["source"], "github")
+            self.assertEqual(rel["tag"], "v1.45.0")
+            self.assertEqual(rel["version"], "1.45.0")
+            self.assertEqual(rel["html_url"], _Resp.url)
+            self.assertTrue(get.call_args.args[0].endswith("/releases/latest"))
+            asset = updater.pick_source_asset(rel["assets"], "1.45.0")
+            self.assertEqual(asset["name"], "VoiceTrace-v1.45.0-open-source.zip")
+            self.assertTrue(asset["url"].endswith("/releases/download/v1.45.0/VoiceTrace-v1.45.0-open-source.zip"))
+            sha, note = updater.expected_sha_for_source(rel, asset)
+            self.assertTrue(sha.endswith("/releases/download/v1.45.0/VoiceTrace-v1.45.0-open-source.zip.sha256"))
+            self.assertEqual(note, "sha256-asset")
+
+        class _NoTag:
+            status_code = 200
+            url = "https://github.com/span1120/voice-trace/releases"
+        with mock.patch.object(updater, "_http_get_json", side_effect=updater.UpdateError("HTTP 403")), \
+             mock.patch.object(updater.requests, "get", return_value=_NoTag()):
+            with self.assertRaises(updater.UpdateError):
+                updater._fetch_release("github")
 
 
 class InstallModeTests(unittest.TestCase):
