@@ -83,13 +83,13 @@ jobs:
 
       - name: 试打包 VoiceTrace.app / DMG / ZIP
         env:
-          GITHUB_REF_NAME: v1.46.0
+          VOICETRACE_TAG: v1.46.0
         run: |
           set -o pipefail
           if ! bash scripts/build_macos_app.sh 2>&1 | tee /tmp/mac-pack.log; then
-            { grep -nE "error|Error|异常|失败|No such file" /tmp/mac-pack.log | head -5; tail -5 /tmp/mac-pack.log; } | while IFS= read -r line; do
-              echo "::error title=MacPack::${line}"
-            done
+            set +e
+            msg=$(tail -n 12 /tmp/mac-pack.log | tr '\r\n' '  ' | cut -c1-1200 | sed 's/%/%25/g')
+            echo "::error title=MacPack::${msg}"
             exit 1
           fi
           ls -lh dist/VoiceTrace-v1.46.0-macOS-arm64.*

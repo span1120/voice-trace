@@ -7,7 +7,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 VERSION="$(tr -d ' \r\n' < VERSION)"
-TAG="${GITHUB_REF_NAME:-v${VERSION}}"
+TAG="${VOICETRACE_TAG:-${GITHUB_REF_NAME:-v${VERSION}}}"
 PY_RUNTIME_URL="${VOICETRACE_PYTHON_RUNTIME_URL:-https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz}"
 APP_NAME="VoiceTrace"
 BUNDLE_ID="com.voicetrace.app"
