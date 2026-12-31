@@ -30,6 +30,9 @@ from typing import Any, Callable, Iterator
 
 import numpy as np
 
+# WINFUNCTYPE 仅存在于 Windows；非 Windows 下用 CFUNCTYPE 占位，保证模块可在 Linux CI 导入。
+_WINFUN = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
+
 SAMPLE_RATE = 16000
 CHUNK_FRAMES = 1024
 # 进程回环需要 Windows 10 Build 20438+（Windows 11 全部支持）。
@@ -92,7 +95,7 @@ def _com_call(ptr: Any, index: int, restype: Any, argtypes: list[Any], *args: An
     if not addr:
         raise OSError("空 COM 指针")
     vtbl = ctypes.cast(addr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-    fn = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[index])
+    fn = _WINFUN(restype, ctypes.c_void_p, *argtypes)(vtbl[index])
     return fn(addr, *args)
 
 
@@ -231,7 +234,7 @@ def _process_name(pid: int) -> str:
 def _visible_windows() -> dict[int, str]:
     """可见顶层窗口 {pid: 标题}（同一进程取标题最长者）。"""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    EnumProc = _WINFUN(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
     user32.EnumWindows.restype = wintypes.BOOL
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -454,9 +457,9 @@ class _Handler(ctypes.Structure):
     _fields_ = [("vtbl", ctypes.POINTER(ctypes.c_void_p))]
 
 
-_CB_QI = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
-_CB_REF = ctypes.WINFUNCTYPE(ULONG, ctypes.c_void_p)
-_CB_COMPLETED = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.c_void_p)
+_CB_QI = _WINFUN(HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+_CB_REF = _WINFUN(ULONG, ctypes.c_void_p)
+_CB_COMPLETED = _WINFUN(HRESULT, ctypes.c_void_p, ctypes.c_void_p)
 
 
 def _activate_process_loopback(pid: int, timeout: float = 6.0) -> ctypes.c_void_p:
