@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 实时检测悬浮窗</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/float.css?v=1.48.0">
+<link rel="stylesheet" href="/static/float.css?v=1.49.0">
 </head>
 <body class="float-body">
 <canvas id="fx" aria-hidden="true"></canvas>
@@ -148,7 +148,15 @@
             </div>
           </div>
 
-          <div class="micro" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音</div>
+          <div class="micro micro-dock" id="microDock">
+            <span class="micro-txt" id="microLine">AASIST4 / SPECTRA 双旗舰 · 50% 真假分界 · 60% 触发报警 · 等待声音</span>
+            <button class="sys-chip compute" id="btnCompute" type="button" title="当前计算模式：点击切换 CPU / 显卡 / 混合">
+              <i aria-hidden="true"></i><span id="computeChip">计算 --</span>
+            </button>
+            <button class="sys-chip ver" id="btnVersion" type="button" title="当前版本：点击检查更新 / 一键更新">
+              <span id="versionChip">v--</span><em id="updateChip" class="hidden"></em>
+            </button>
+          </div>
 
           <div class="palette-bar">
             <span class="float-foot"><i></i><span id="footText">实时检测悬浮窗</span></span>
@@ -182,6 +190,39 @@
   </div>
 </div>
 
+<!-- 系统舱：计算模式（CPU / 显卡 / 混合）与版本更新 -->
+<div class="source-sheet system-sheet hidden" id="systemSheet" role="dialog" aria-modal="true" aria-labelledby="systemTitle">
+  <div class="sheet-panel system-panel">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <div><small>SYSTEM BAY · 系统舱</small><h3 id="systemTitle">计算模式与版本更新</h3></div>
+      <button id="systemClose" type="button" aria-label="关闭系统面板">✕</button>
+    </div>
+    <div class="sys-scroll">
+      <section class="sys-section">
+        <div class="sys-sec-head"><span>计算模式 · COMPUTE</span><b id="sysCurrentCompute">--</b></div>
+        <p class="sheet-sub">混合：显卡运行双旗舰模型与实时人声分离，CPU 负责音频采集、预处理与特征；显卡不可用时自动回退 CPU。切换会重载双旗舰模型，检测中会自动按新计算重新接入并保留本次计数。</p>
+        <div class="compute-opts" id="computeOpts"></div>
+        <div class="sys-note" id="computeNote">正在读取当前计算模式…</div>
+      </section>
+      <section class="sys-section">
+        <div class="sys-sec-head"><span>版本与更新 · UPDATE</span><b id="sysCurrentVersion">v--</b></div>
+        <div class="update-line"><span id="updateStatusText">读取更新状态…</span><em id="updateLatest"></em></div>
+        <div class="update-progress hidden" id="updateProgress">
+          <div class="up-bar"><i id="updateBar"></i></div>
+          <span id="updateProgressMsg">正在准备更新…</span>
+        </div>
+        <div class="update-actions">
+          <button id="btnCheckUpdate" type="button">检查更新</button>
+          <button id="btnApplyUpdate" type="button" class="primary" disabled>一键更新并重启</button>
+        </div>
+        <div class="sys-note" id="updateNote">更新在本机下载并校验 SHA256，完成后自动重启，保留配置与模型。</div>
+      </section>
+    </div>
+    <div class="sheet-foot"><span id="systemFoot">设置保存于本机 · 完整版与极速版共用</span><button id="systemRefresh" type="button">↻ 刷新状态</button></div>
+  </div>
+</div>
+
 <!-- 录音档案舱：最近 3 分钟缓存保存、列表、打开目录、送去网页音频鉴定 -->
 <div class="source-sheet archive-sheet hidden" id="archiveSheet" role="dialog" aria-modal="true" aria-labelledby="archiveTitle">
   <div class="sheet-panel archive-panel">
@@ -204,6 +245,6 @@
   </div>
 </div>
 
-<script src="/static/float.js?v=1.48.0"></script>
+<script src="/static/float.js?v=1.49.0"></script>
 </body>
 </html>

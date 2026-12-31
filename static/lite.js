@@ -1907,9 +1907,9 @@
       sel.innerHTML = opts.map((o) => `<option value="${esc(o.key)}"${o.available === false ? ' disabled' : ''}>${esc(o.label || o.key)}</option>`).join('');
       state.deviceOptions = opts;
     }
-    const pref = String(s.device_pref || state.devicePref || 'auto');
+    const pref = String(s.device_pref || state.devicePref || 'hybrid');
     sel.value = pref;
-    if (sel.value !== pref) sel.value = 'auto';
+    if (sel.value !== pref) sel.value = 'hybrid';
     state.devicePref = sel.value;
     sel.disabled = !!state.deviceBusy;
   }
@@ -1925,7 +1925,7 @@
       return;
     }
     if (pill) pill.className = 'status-pill ok';
-    const deviceLabel = s.device_label || (s.device === 'cuda' || s.device === 'mps' ? ('显卡 · ' + (s.gpu_hardware || s.gpu || 'GPU')) : 'CPU');
+    const deviceLabel = s.compute_label || s.device_label || (s.device === 'cuda' || s.device === 'mps' ? ('显卡 · ' + (s.gpu_hardware || s.gpu || 'GPU')) : 'CPU');
     if (txt) txt.textContent = `${deviceLabel} · v${s.version}`;
   }
 
@@ -1933,12 +1933,12 @@
     if (state.deviceBusy) return;
     const sel = $('deviceSelect');
     if (!sel) return;
-    const prev = state.devicePref || 'auto';
+    const prev = state.devicePref || 'hybrid';
     const next = sel.value;
     if (next === prev) return;
     state.deviceBusy = true;
     setDeviceBusy(true);
-    const nextName = next === 'cpu' ? 'CPU' : (next === 'gpu' ? '显卡' : '自动');
+    const nextName = next === 'cpu' ? 'CPU' : (next === 'gpu' ? '显卡' : '混合（显卡 + CPU）');
     showToast(`正在切换到 ${nextName} 并重新加载双旗舰模型，请稍候…（实时检测与文件上传会稍作等待）`, 0);
     try {
       const resp = await fetch('/api/lite/device', {
@@ -1952,7 +1952,7 @@
       renderDeviceSelect(data);
       await loadStatus();
       if (data.warning) showToast(data.warning, 6500, 'warn');
-      else showToast((data.device === 'cuda' || data.device === 'mps') ? `已切换到显卡计算：${data.gpu_hardware || data.gpu || 'GPU'}` : '已切换到 CPU 计算', 3000);
+      else showToast(`已切换到${data.compute_label || ((data.device === 'cuda' || data.device === 'mps') ? ('显卡 · ' + (data.gpu_hardware || data.gpu || 'GPU')) : 'CPU')}计算`, 3000);
     } catch (err) {
       if (sel) sel.value = prev;
       state.devicePref = prev;

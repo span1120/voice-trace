@@ -15,6 +15,8 @@ from core import updater
 def _make_source_zip(path: Path, version: str = "1.35.0", wrapper: str = "VoiceTrace-v1.35.0") -> str:
     files = {
         "app.py": "# app v" + version + "\n",
+        "lite_app.py": "# lite app v" + version + "\n",
+        "requirements-lite.txt": "fastapi\n",
         "voice_trace_compute.py": "# compute\n",
         "VERSION": version + "\n",
         "core/config.py": f'APP_VERSION = "{version}"\n',
@@ -251,6 +253,8 @@ class ZipApplyTests(unittest.TestCase):
             sr = updater.safe_extract_source_zip(z, td / "staging", "1.35.0")
             rels = updater.collect_update_files(sr)
             self.assertIn("app.py", rels)
+            self.assertIn("lite_app.py", rels)
+            self.assertIn("requirements-lite.txt", rels)
             self.assertIn("core/new_module.py", rels)
             self.assertIn("docs/guide.md", rels)
             self.assertNotIn("data/keep.txt", rels)
@@ -262,6 +266,7 @@ class ZipApplyTests(unittest.TestCase):
             info = updater.apply_staged_source(sr, root, backup, "1.35.0")
             self.assertGreater(info["files"], 5)
             self.assertIn("1.35.0", (root / "app.py").read_text(encoding="utf-8"))
+            self.assertIn("lite app v1.35.0", (root / "lite_app.py").read_text(encoding="utf-8"))
             self.assertIn('APP_VERSION = "1.35.0"', (root / "core" / "config.py").read_text(encoding="utf-8"))
             self.assertTrue((root / "docs" / "guide.md").is_file())
             # 旧文件不删除；受保护目录与元数据不被覆盖

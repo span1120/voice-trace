@@ -810,6 +810,7 @@
   function openSourceSheet() {
     if (S.sheetOpen) return;
     if (S.archiveOpen) closeArchiveSheet();
+    if (S.systemOpen) closeSystemSheet();
     S.sheetOpen = true;
     const sheet = $('sourceSheet');
     sheet.classList.remove('hidden');
@@ -835,6 +836,7 @@
     if (e.key !== 'Escape') return;
     if (S.sheetOpen) closeSourceSheet();
     if (S.archiveOpen) closeArchiveSheet();
+    if (S.systemOpen) closeSystemSheet();
   });
   $('sourceList').addEventListener('click', (e) => {
     const row = e.target.closest('.src-row');
@@ -1220,6 +1222,7 @@
     }
     closeSourceSheet();
     closeArchiveSheet();
+    if (S.systemOpen) closeSystemSheet();
     S.starting = true;
     S.running = false;
     resetSessionForStart();
@@ -1635,6 +1638,7 @@
   function openArchiveSheet() {
     if (S.archiveOpen) return;
     if (S.sheetOpen) closeSourceSheet();
+    if (S.systemOpen) closeSystemSheet();
     S.archiveOpen = true;
     const sh = $('archiveSheet');
     if (sh) sh.classList.remove('hidden');
@@ -2056,6 +2060,455 @@
   // ------------------------------------------------------------------ //
   // 健康检查 / 预览 / 初始化
   // ------------------------------------------------------------------ //
+  // ------------------------------------------------------------------ //
+  // 系统舱：计算模式（CPU / 显卡 / 混合）与版本更新
+  // ------------------------------------------------------------------ //
+  S.compute = null; S.computeBusy = false; S.systemOpen = false;
+  S.appVersion = ''; S.loadedVersion = ''; S.updateStatus = null;
+  S.updateChecking = false; S.updateApplying = false; S.updatePolling = false;
+  S.updateCheckedAt = 0; S.updateProgress = null;
+
+  const COMPUTE_META = {
+    hybrid: { icon: '混', title: '混合（显卡 + CPU 协同）', desc: '显卡运行双旗舰模型与实时人声分离，CPU 负责采集、预处理与特征；显卡不可用或加载失败时自动回退 CPU。' },
+    gpu: { icon: 'GPU', title: '显卡', desc: '强制使用 NVIDIA CUDA / Apple MPS 加速，速度最快；没有可用加速器时不可选。' },
+    cpu: { icon: 'CPU', title: 'CPU', desc: '全部用本机 CPU 计算，兼容性最好，但比显卡慢、占用更多处理器。' },
+  };
+
+  function shortComputeLabel(d) {
+    if (!d) return '计算 --';
+    if (d.remote) return '远程算力';
+    const pref = String(d.device_pref || 'hybrid');
+    let short = String(d.gpu_hardware || '').replace(/^NVIDIA GeForce\s+/i, '').replace(/^NVIDIA\s+/i, '').trim();
+    if (short.length > 14) short = short.slice(0, 13) + '…';
+    if (pref === 'cpu') return 'CPU';
+    if (pref === 'gpu') return d.device === 'cpu' ? '显卡不可用' : ('显卡 · ' + short);
+    return d.device === 'cpu' ? '混合 · CPU' : ('混合 · ' + short);
+  }
+
+  function updateComputeUI() {
+    const d = S.compute;
+    const chip = $('computeChip'), btn = $('btnCompute');
+    if (!chip || !btn) return;
+    chip.textContent = shortComputeLabel(d);
+    btn.classList.toggle('is-cpu', !!(d && !d.remote && d.device_pref === 'cpu'));
+    btn.classList.toggle('is-hybrid', !!(d && !d.remote && d.device_pref === 'hybrid'));
+    btn.classList.toggle('is-remote', !!(d && d.remote));
+    btn.disabled = !!S.computeBusy;
+    if (!d) btn.title = '当前计算模式：读取失败（点击重试 / 打开系统舱）';
+    else if (d.remote) btn.title = '当前为远程算力模式（点击查看系统舱）';
+    else btn.title = `当前计算：${d.compute_label || shortComputeLabel(d)}（点击切换 CPU / 显卡 / 混合）`;
+  }
+
+  async function refreshCompute() {
+    if (S.preview) {
+      if (!S.compute) {
+        S.compute = {
+          ok: true, remote: false, version: S.appVersion || '1.49.0',
+          device_pref: 'hybrid', device: 'cuda', device_label: '显卡 · NVIDIA GeForce RTX 5070 Ti',
+          compute_label: '混合 · RTX 5070 Ti + CPU', gpu: 'NVIDIA GeForce RTX 5070 Ti',
+          gpu_hardware: 'NVIDIA GeForce RTX 5070 Ti', gpu_vram_mb: 16384,
+          gpu_available: true, cuda_available: true, mps_available: false,
+          device_options: [
+            { key: 'hybrid', label: '混合（显卡 + CPU 协同）', available: true },
+            { key: 'cpu', label: 'CPU', available: true },
+            { key: 'gpu', label: '显卡 · RTX 5070 Ti', available: true },
+          ],
+        };
+      }
+      updateComputeUI();
+      if (S.systemOpen) renderComputeSheet();
+      return;
+    }
+    try {
+      const r = await fetch('/api/compute', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      S.compute = await r.json();
+    } catch (e) {
+      if (!S.compute) S.compute = null;
+    }
+    updateComputeUI();
+    if (S.systemOpen) renderComputeSheet();
+  }
+
+  function renderComputeSheet() {
+    const box = $('computeOpts');
+    if (!box) return;
+    const d = S.compute;
+    const curEl = $('sysCurrentCompute'), noteEl = $('computeNote');
+    if (curEl) curEl.textContent = d ? (d.compute_label || d.device_label || shortComputeLabel(d)) : '读取中…';
+    if (noteEl) {
+      if (!d) noteEl.textContent = '未能读取计算状态：请确认本地检测服务仍在运行后点「刷新状态」。';
+      else if (d.remote) noteEl.textContent = '当前为远程算力模式：实时检测与本地 CPU / 显卡 / 混合切换不可用。请先在网页「算力设置」切回本机算力。';
+      else {
+        const vram = d.device !== 'cpu' && Number(d.gpu_vram_mb) > 0 ? ` · ${Math.round(Number(d.gpu_vram_mb) / 1024)} GB 显存` : '';
+        let txt = `当前实际运行：${d.compute_label || d.device_label || '--'} · 显卡硬件：${d.gpu_hardware || '未检测到'}${vram}`;
+        if (!d.gpu_available) txt += ' · 未检测到可用的 CUDA / Apple MPS 加速器';
+        if (S.computeBusy) txt += ' · 正在切换并重载双旗舰模型…';
+        noteEl.textContent = txt;
+      }
+    }
+    if (!d) { box.innerHTML = '<div class="src-empty">计算状态读取失败</div>'; return; }
+    if (d.remote) { box.innerHTML = '<div class="src-empty">远程算力模式 · 不支持本地计算切换</div>'; return; }
+    const opts = Array.isArray(d.device_options) ? d.device_options : [];
+    const order = ['hybrid', 'gpu', 'cpu'];
+    const map = {};
+    opts.forEach((o) => { if (o && o.key) map[o.key] = o; });
+    const keys = order.filter((k) => map[k]).concat(opts.map((o) => o.key).filter((k) => k && !order.includes(k)));
+    box.innerHTML = keys.map((key) => {
+      const o = map[key] || { key, available: true };
+      const meta = COMPUTE_META[key] || { icon: key.slice(0, 3).toUpperCase(), title: o.label || key, desc: '' };
+      const active = String(d.device_pref || '') === key;
+      const unavailable = o.available === false;
+      let title = meta.title;
+      let desc = meta.desc;
+      if (key === 'gpu' && o.label) title = o.label;
+      if (key === 'hybrid' && !d.gpu_available) desc = '当前未检测到可用显卡，混合模式会按 CPU 运行；装好显卡加速后会自动优先使用显卡。';
+      if (key === 'gpu' && unavailable) desc = '当前没有可用的 NVIDIA CUDA 或 Apple MPS 加速器，暂不可选。';
+      const disabled = unavailable || S.computeBusy || S.updateApplying;
+      const icon = key === 'gpu' ? 'GPU' : (key === 'cpu' ? 'CPU' : '混');
+      return `<button class="compute-opt${active ? ' active' : ''}" type="button" data-mode="${esc(key)}"${disabled ? ' disabled' : ''} aria-pressed="${active}">
+        <span class="co-ico" aria-hidden="true">${esc(icon)}</span>
+        <span class="co-txt"><b>${esc(title)}</b><small>${esc(desc)}</small></span>
+        <span class="co-check" aria-hidden="true">✓</span>
+      </button>`;
+    }).join('');
+  }
+
+  async function switchCompute(mode) {
+    if (S.computeBusy || S.updateApplying) return;
+    if (!S.compute || S.compute.remote) return;
+    if (String(S.compute.device_pref || '') === mode) return;
+    const names = { hybrid: '混合（显卡 + CPU）', gpu: '显卡', cpu: 'CPU' };
+    const wasActive = S.running || S.starting;
+    let keepCounts = null, keepTotal = 0, keepModel = 0, keepFast = 0;
+    if (wasActive) {
+      keepCounts = { real: S.counts.real, fake: S.counts.fake };
+      keepTotal = S.total; keepModel = S.modelCount; keepFast = S.fastCount;
+      stopLive('switch');
+    }
+    S.computeBusy = true;
+    updateComputeUI(); renderComputeSheet();
+    showToast(`正在切换到 ${names[mode] || mode} 并重载双旗舰模型，请稍候…`, '');
+    try {
+      const r = await fetch('/api/compute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: mode }),
+      });
+      let d = null; try { d = await r.json(); } catch (e) { d = null; }
+      if (!r.ok) throw new Error((d && d.detail) ? String(d.detail) : ('HTTP ' + r.status));
+      S.compute = d;
+      S.computeBusy = false;
+      updateComputeUI(); renderComputeSheet();
+      if (S.systemOpen) renderComputeSheet();
+      if (d.warning) showToast(d.warning, 'warn');
+      else showToast(`已切换到 ${d.compute_label || names[mode] || mode} 计算`, '');
+      if (S.running || S.starting) {
+        stopLive('switch');
+      }
+      if (wasActive) {
+        resetSessionForStart();
+        S.counts = keepCounts || { real: 0, fake: 0 }; S.total = keepTotal; S.modelCount = keepModel; S.fastCount = keepFast;
+        updateStatsUI(); refreshPrimary();
+        if (S.systemOpen) closeSystemSheet();
+        startLive();
+        showToast(`已按新计算重新接入检测：${d.compute_label || names[mode] || mode}`, '');
+      }
+    } catch (err) {
+      S.computeBusy = false;
+      updateComputeUI(); renderComputeSheet();
+      showToast('计算模式切换失败：' + ((err && err.message) || String(err)), 'error');
+      if (wasActive && !S.running && !S.starting) {
+        resetSessionForStart();
+        S.counts = keepCounts || { real: 0, fake: 0 }; S.total = keepTotal; S.modelCount = keepModel; S.fastCount = keepFast;
+        updateStatsUI(); refreshPrimary();
+        if (S.systemOpen) closeSystemSheet();
+        startLive();
+      }
+    } finally {
+      S.computeBusy = false;
+      updateComputeUI();
+      if (S.systemOpen) renderComputeSheet();
+    }
+  }
+
+  function versionText() {
+    const v = S.appVersion || S.loadedVersion || '';
+    return v ? ('v' + v) : 'v--';
+  }
+
+  function updateVersionUI() {
+    const chip = $('versionChip'), btn = $('btnVersion'), badge = $('updateChip');
+    if (!chip || !btn || !badge) return;
+    chip.textContent = versionText();
+    const st = S.updateStatus;
+    let badgeText = '';
+    if (S.updateApplying) badgeText = '更新中';
+    else if (S.updateChecking) badgeText = '检测中';
+    else if (st && st.available) badgeText = st.latest_version ? ('新 v' + st.latest_version) : '可更新';
+    if (badgeText) { badge.textContent = badgeText; badge.classList.remove('hidden'); }
+    else { badge.textContent = ''; badge.classList.add('hidden'); }
+    btn.classList.toggle('has-update', !!(st && st.available));
+    btn.classList.toggle('checking', !!(S.updateChecking || S.updateApplying));
+    btn.title = `当前版本 ${versionText()} · 点击检查更新或一键更新`;
+  }
+
+  function renderUpdateSheet() {
+    const st = S.updateStatus;
+    const cur = S.appVersion || (st && st.current_version) || '';
+    const curEl = $('sysCurrentVersion');
+    if (curEl) curEl.textContent = cur ? ('v' + cur) : 'v--';
+    const statusEl = $('updateStatusText'), latestEl = $('updateLatest');
+    const checkBtn = $('btnCheckUpdate'), applyBtn = $('btnApplyUpdate'), noteEl = $('updateNote');
+    if (!statusEl || !checkBtn || !applyBtn) return;
+    const avail = !!(st && st.available);
+    const install = (st && st.install) || {};
+    const canApply = !!install.can_apply;
+    if (S.updateApplying) statusEl.textContent = '正在更新，请保持悬浮窗开启…';
+    else if (S.updateChecking) statusEl.textContent = '正在向 Gitee / GitHub 检查最新版本…';
+    else if (st && st.check_error) statusEl.textContent = '检查更新失败：' + st.check_error;
+    else if (avail) statusEl.textContent = `发现新版本 v${st.latest_version}`;
+    else if (st && st.checked_at) statusEl.textContent = '当前已是最新版本';
+    else statusEl.textContent = '尚未检查更新，点击下方按钮检查';
+    if (latestEl) latestEl.textContent = (st && st.latest_version && avail) ? `最新 v${st.latest_version}` : '';
+    checkBtn.disabled = !!(S.updateChecking || S.updateApplying);
+    checkBtn.textContent = S.updateChecking ? '正在检查…' : '检查更新';
+    if (st && st.install && !canApply) {
+      applyBtn.textContent = '打开发布页';
+      applyBtn.disabled = !!S.updateApplying;
+      if (noteEl) noteEl.textContent = `当前形态：${install.label || install.mode || '源码 / 便携'}，不支持应用内一键覆盖更新；点击「打开发布页」手动下载新版本。`;
+    } else {
+      applyBtn.textContent = S.updateApplying ? '正在更新…' : (avail ? `一键更新到 v${st.latest_version}` : '一键更新并重启');
+      applyBtn.disabled = !!(S.updateApplying || S.updateChecking || !avail);
+      if (noteEl) noteEl.textContent = '更新在本机下载并校验 SHA256，完成后自动重启，保留配置与模型。';
+    }
+    const prog = S.updateProgress || (st && st.progress && (st.progress.active || st.progress.stage === 'restarting') ? st.progress : null);
+    const box = $('updateProgress'), bar = $('updateBar'), msg = $('updateProgressMsg');
+    if (box && bar && msg) {
+      const show = !!(prog && (S.updateApplying || prog.active || prog.stage === 'restarting' || prog.stage === 'error'));
+      box.classList.toggle('hidden', !show);
+      if (show) {
+        const pct = clamp(Number(prog.percent) || 0, 0, 100);
+        bar.style.width = pct.toFixed(1) + '%';
+        msg.textContent = prog.message || (pct ? `正在更新… ${pct.toFixed(0)}%` : '正在更新…');
+      }
+    }
+  }
+
+  function applyStatusProgress(st) {
+    const prog = (st && st.progress) || {};
+    if (prog.stage && ['preparing', 'downloading', 'extracting', 'installing', 'restarting'].includes(prog.stage) && (prog.active || prog.stage === 'restarting')) {
+      S.updateProgress = { percent: Number(prog.percent) || 0, message: prog.message || '正在更新…' };
+    }
+  }
+
+  async function refreshUpdateStatus() {
+    if (S.preview) {
+      if (!S.appVersion) S.appVersion = '1.49.0';
+      if (!S.updateStatus) {
+        S.updateStatus = {
+          ok: true, current_version: S.appVersion || '1.49.0', latest_version: S.appVersion || '1.49.0',
+          available: false, checked_at: '2026-12-31T12:00:00', install: { can_apply: true, label: '本机安装版' },
+          progress: {}, settings: { auto_update: true },
+        };
+      }
+      updateVersionUI();
+      if (S.systemOpen) renderUpdateSheet();
+      return S.updateStatus;
+    }
+    try {
+      const r = await fetch('/api/update/status', { cache: 'no-store' });
+      if (!r.ok) return null;
+      const st = await r.json();
+      S.updateStatus = st;
+      if (st && st.current_version && !S.appVersion) S.appVersion = String(st.current_version);
+      applyStatusProgress(st);
+      updateVersionUI();
+      if (S.systemOpen) renderUpdateSheet();
+      return st;
+    } catch (e) {
+      updateVersionUI();
+      return null;
+    }
+  }
+
+  async function checkUpdate(manual) {
+    if (S.updateChecking || S.updateApplying) return null;
+    S.updateChecking = true;
+    updateVersionUI(); renderUpdateSheet();
+    try {
+      const r = await fetch('/api/update/check', { method: 'POST' });
+      let data = {}; try { data = await r.json(); } catch (e) { data = {}; }
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      S.updateCheckedAt = Date.now();
+      await refreshUpdateStatus();
+      if (manual) {
+        if (!data.ok) showToast('检查更新失败：' + (data.error || '网络不可用'), 'warn');
+        else if (data.available) showToast(`发现新版本 v${data.latest_version}，可一键更新并自动重启`, '');
+        else showToast('当前已是最新版本 ' + (data.current_version ? ('v' + data.current_version) : versionText()), '');
+      }
+      return data;
+    } catch (err) {
+      if (manual) showToast('检查更新失败：' + ((err && err.message) || String(err)), 'error');
+      return null;
+    } finally {
+      S.updateChecking = false;
+      updateVersionUI();
+      if (S.systemOpen) renderUpdateSheet();
+    }
+  }
+
+  function updateReleaseUrl() {
+    const st = S.updateStatus;
+    return (st && st.result && st.result.release_url) || 'https://github.com/span1120/voice-trace/releases';
+  }
+
+  function openReleasePage() {
+    const url = updateReleaseUrl();
+    try { window.open(url, '_blank', 'noopener'); } catch (e) { /* ignore */ }
+    showToast('发布页：' + url, 'warn');
+  }
+
+  function waitForUpdateRestart(targetVersion) {
+    if (S.updatePolling) return;
+    S.updatePolling = true;
+    const target = String(targetVersion || '');
+    const startedAt = Date.now();
+    const poll = async () => {
+      if (!S.updateApplying) { S.updatePolling = false; return; }
+      try {
+        const r = await fetch('/api/update/status', { cache: 'no-store' });
+        if (r.ok) {
+          const st = await r.json();
+          S.updateStatus = st;
+          const prog = st.progress || {};
+          if (prog.stage === 'error') {
+            S.updateApplying = false; S.updatePolling = false;
+            S.updateProgress = { percent: 0, message: '更新失败：' + (prog.error || '未知错误') };
+            updateVersionUI(); renderUpdateSheet();
+            showToast('更新失败：' + (prog.error || '未知错误'), 'error');
+            return;
+          }
+          if (prog.message || prog.percent != null) {
+            S.updateProgress = { percent: Number(prog.percent) || 0, message: prog.message || '正在更新…' };
+          }
+          if (target && String(st.current_version || '') === target) {
+            S.updateProgress = { percent: 100, message: '新版本已启动，正在刷新悬浮窗…' };
+            renderUpdateSheet();
+            S.updateApplying = false; S.updatePolling = false;
+            setTimeout(() => { location.reload(); }, 700);
+            return;
+          }
+          renderUpdateSheet();
+        }
+      } catch (e) { /* 服务重启中 */ }
+      try {
+        const h = await fetch('/api/health', { cache: 'no-store' });
+        if (h.ok) {
+          const d = await h.json();
+          if (target && String(d.version || '') === target) {
+            S.updateProgress = { percent: 100, message: '新版本已启动，正在刷新悬浮窗…' };
+            renderUpdateSheet();
+            S.updateApplying = false; S.updatePolling = false;
+            setTimeout(() => { location.reload(); }, 700);
+            return;
+          }
+        }
+      } catch (e) { /* 服务重启中 */ }
+      if (Date.now() - startedAt > 150000) {
+        S.updateApplying = false; S.updatePolling = false;
+        S.updateProgress = { percent: 0, message: '等待自动重启超时：若软件已重启，请关闭并重新打开悬浮窗。' };
+        updateVersionUI(); renderUpdateSheet();
+        return;
+      }
+      setTimeout(poll, 1500);
+    };
+    setTimeout(poll, 1200);
+  }
+
+  async function applyUpdate() {
+    if (S.updateApplying || S.updateChecking) return;
+    const st = S.updateStatus;
+    if (!st || !st.available) {
+      showToast('请先点击「检查更新」获取最新版本', 'warn');
+      return;
+    }
+    const install = st.install || {};
+    if (!install.can_apply) { openReleasePage(); return; }
+    const target = String(st.latest_version || '');
+    if (S.running || S.starting) {
+      stopLive('stopped');
+      showToast('已停止实时检测，开始更新…', '');
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    S.updateApplying = true;
+    S.updateProgress = { percent: 2, message: `正在准备更新到 v${target}…` };
+    updateVersionUI(); renderUpdateSheet();
+    try {
+      const r = await fetch('/api/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: target }),
+      });
+      let data = {}; try { data = await r.json(); } catch (e) { data = {}; }
+      if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+      if (data.restarting) {
+        S.updateProgress = { percent: 100, message: data.message || '更新已安装，正在自动重启…' };
+        renderUpdateSheet();
+        waitForUpdateRestart(target);
+      } else {
+        S.updateApplying = false;
+        S.updateProgress = { percent: 100, message: data.message || '更新已安装，请重新打开悬浮窗' };
+        updateVersionUI(); renderUpdateSheet();
+        showToast(data.message || '更新已安装，请重新打开悬浮窗', 'warn');
+      }
+    } catch (err) {
+      S.updateApplying = false;
+      S.updateProgress = { percent: 0, message: '更新失败：' + ((err && err.message) || String(err)) };
+      updateVersionUI(); renderUpdateSheet();
+      showToast('更新失败：' + ((err && err.message) || String(err)), 'error');
+    }
+  }
+
+  function openSystemSheet(section) {
+    if (S.systemOpen) return;
+    if (S.sheetOpen) closeSourceSheet();
+    if (S.archiveOpen) closeArchiveSheet();
+    S.systemOpen = true;
+    const sh = $('systemSheet');
+    if (sh) sh.classList.remove('hidden');
+    renderComputeSheet(); renderUpdateSheet(); updateVersionUI(); updateComputeUI();
+    refreshCompute();
+    refreshUpdateStatus().then(() => {
+      const stale = !S.updateCheckedAt || (Date.now() - S.updateCheckedAt > 30000);
+      if (section === 'update' && stale && !S.updateChecking && !S.updateApplying && !S.preview) checkUpdate(false);
+    });
+  }
+
+  function closeSystemSheet() {
+    if (!S.systemOpen) return;
+    S.systemOpen = false;
+    const sh = $('systemSheet');
+    if (sh) sh.classList.add('hidden');
+  }
+
+  if ($('btnCompute')) $('btnCompute').addEventListener('click', () => openSystemSheet('compute'));
+  if ($('btnVersion')) $('btnVersion').addEventListener('click', () => openSystemSheet('update'));
+  if ($('systemClose')) $('systemClose').addEventListener('click', closeSystemSheet);
+  if ($('systemSheet')) $('systemSheet').addEventListener('click', (e) => { if (e.target === $('systemSheet')) closeSystemSheet(); });
+  if ($('computeOpts')) $('computeOpts').addEventListener('click', (e) => {
+    const row = e.target.closest ? e.target.closest('.compute-opt') : null;
+    if (!row || row.disabled) return;
+    switchCompute(row.getAttribute('data-mode') || '');
+  });
+  if ($('btnCheckUpdate')) $('btnCheckUpdate').addEventListener('click', () => checkUpdate(true));
+  if ($('btnApplyUpdate')) $('btnApplyUpdate').addEventListener('click', () => applyUpdate());
+  if ($('systemRefresh')) $('systemRefresh').addEventListener('click', async () => {
+    await refreshCompute();
+    await refreshUpdateStatus();
+    showToast('已刷新计算与版本状态', '');
+  });
+
   async function fetchHealth() {
     if (S.preview) return;
     try {
@@ -2064,7 +2517,11 @@
       const d = await r.json();
       S.edition = d && d.edition === 'lite' ? 'lite' : 'full';
       S.isLite = S.edition === 'lite';
-      updateStatsUI(); updateFooter(); updateMicroUI();
+      if (d && d.version) {
+        S.appVersion = String(d.version);
+        if (!S.loadedVersion) S.loadedVersion = S.appVersion;
+      }
+      updateStatsUI(); updateFooter(); updateMicroUI(); updateVersionUI(); updateComputeUI();
     } catch (e) { /* ignore */ }
   }
 
@@ -2125,6 +2582,9 @@
   initDust();
   refreshDevices(true);
   fetchHealth();
+  refreshCompute();
+  refreshUpdateStatus();
+  updateVersionUI();
   refreshPrimary();
   updateStatsUI();
   updateFooter();

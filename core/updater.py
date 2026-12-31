@@ -298,6 +298,7 @@ def _sha256_file(path: Path) -> str:
 # 允许覆盖的白名单（安全边界：绝不碰 data/models/tools/runtime/.venv/.cache/.git/dist/portable.json）
 ALLOWED_TOP_FILES = {
     "app.py",
+    "lite_app.py",
     "voice_trace_compute.py",
     "VERSION",
     "README.md",
@@ -317,6 +318,7 @@ ALLOWED_TOP_FILES = {
     "SUPPORT.md",
     "LICENSE",
     "requirements.txt",
+    "requirements-lite.txt",
     "requirements-dev.txt",
     "快速上手.txt",
     "配置清单.md",

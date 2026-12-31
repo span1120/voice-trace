@@ -65,6 +65,8 @@ from core.config import (
     SR,
 )
 from core.models import ModelManager, calibrate_p_fake, sigmoid
+from core import compute_device as compute_utils
+from core import device_prefs
 from core.live_suspicion import (
     LIVE_FIRST_SCORE_SAMPLES,
     LIVE_HOP_SAMPLES,
@@ -130,6 +132,69 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 log = logging.getLogger("voicetrace.app")
 
 manager = ModelManager()
+_device_pref = device_prefs.read_device_pref()
+_device_switching = False
+
+
+def _compute_is_remote() -> bool:
+    try:
+        return str(load_compute_settings().get("mode") or "local") == "remote"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _full_device_payload() -> dict[str, Any]:
+    if _compute_is_remote():
+        return compute_utils.device_payload(
+            manager, "hybrid", version=APP_VERSION, switching=_device_switching,
+            remote=True, remote_label="远程算力",
+        )
+    return compute_utils.device_payload(
+        manager, _device_pref, version=APP_VERSION, switching=_device_switching
+    )
+
+
+def _apply_full_initial_device_pref() -> None:
+    """启动时应用已保存的 CPU / 显卡 / 混合偏好；VOICETRACE_DEVICE 环境变量优先。"""
+    global _device_pref
+    env_pref = str(os.environ.get("VOICETRACE_DEVICE", "") or "").strip()
+    if env_pref:
+        try:
+            _device_pref = device_prefs.canonical_device_pref(env_pref)
+        except ValueError:
+            _device_pref = "hybrid"
+    if _device_pref == "gpu" and not compute_utils.gpu_available(manager):
+        _device_pref = "cpu"
+        if not env_pref:
+            device_prefs.save_device_pref("cpu")
+    try:
+        target = compute_utils.resolve_target(manager, _device_pref)
+        if str(manager.device) != target:
+            manager.set_device(target)
+    except Exception:  # noqa: BLE001
+        log.exception("完整版初始化计算设备失败，回退 CPU")
+        manager.set_device("cpu")
+        _device_pref = "cpu"
+        if not env_pref:
+            device_prefs.save_device_pref("cpu")
+
+
+_apply_full_initial_device_pref()
+
+
+def _switch_full_device_pref(pref: str) -> dict[str, Any]:
+    global _device_pref, _device_switching
+    if _compute_is_remote():
+        raise ValueError("当前为远程算力模式，请先在「算力设置」切回本机算力，再切换 CPU / 显卡 / 混合。")
+    key = device_prefs.canonical_device_pref(pref)
+    _device_switching = True
+    try:
+        res = compute_utils.switch_device(manager, key, version=APP_VERSION)
+        _device_pref = str(res.get("device_pref") or "cpu")
+        return res
+    finally:
+        _device_switching = False
+
 MAIN_LOOP: asyncio.AbstractEventLoop | None = None
 JOB_STATE: dict[str, dict[str, Any]] = {}
 JOB_EVENTS: dict[str, list[dict[str, Any]]] = {}
@@ -1699,6 +1764,35 @@ async def auth_access(request: Request):
 
 
 # --------------------------------------------------------------------------- #
+# 计算模式（CPU / 显卡 / 混合）——悬浮窗与状态条随时切换
+# --------------------------------------------------------------------------- #
+@app.get("/api/compute")
+def api_compute_get() -> dict[str, Any]:
+    """返回当前计算偏好、实际后端、可选模式与版本。"""
+    return _full_device_payload()
+
+
+@app.post("/api/compute")
+async def api_compute_set(payload: dict[str, Any]) -> JSONResponse:
+    """切换 CPU / 显卡 / 混合；成功前预加载双旗舰模型，失败自动回退 CPU。"""
+    pref = str((payload or {}).get("device", "") or (payload or {}).get("mode", "") or "").strip()
+    try:
+        pref = device_prefs.canonical_device_pref(pref)
+    except ValueError:
+        return JSONResponse({"detail": "未知的计算设备选项，可选：hybrid（混合）/ cpu / gpu"}, status_code=400)
+    if _compute_is_remote():
+        return JSONResponse({"detail": "当前为远程算力模式，请先在「算力设置」切回本机算力，再切换 CPU / 显卡 / 混合。"}, status_code=409)
+    try:
+        res = await asyncio.to_thread(_switch_full_device_pref, pref)
+        return JSONResponse(res)
+    except ValueError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("完整版切换计算模式失败")
+        return JSONResponse({"detail": f"切换计算模式失败：{exc}", **_full_device_payload()}, status_code=500)
+
+
+# --------------------------------------------------------------------------- #
 # v1.34 更新检测与自动更新
 # --------------------------------------------------------------------------- #
 @app.get("/api/update/status")
@@ -1778,6 +1872,8 @@ def health():
             "name": APP_NAME,
             "version": APP_VERSION,
             "device": "remote_api",
+            "device_pref": "remote",
+            "compute_label": "远程算力",
             "gpu": remote.get("gpu") or "远程算力",
             "vram": {},
             "ffmpeg": True,
@@ -1799,6 +1895,8 @@ def health():
         "name": APP_NAME,
         "version": APP_VERSION,
         "device": st["device"],
+        "device_pref": _device_pref,
+        "compute_label": compute_utils.compute_label(manager, _device_pref),
         "gpu": st["gpu"],
         "vram": vram,
         "ffmpeg": ff_ok,

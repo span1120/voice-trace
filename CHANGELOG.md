@@ -2,6 +2,30 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.49.0] — 2026-12-31
+
+### 新增
+
+- **悬浮窗显示当前算力并随时切换 CPU / 显卡 / 混合**（`static/float.html`、`static/float.css`、`static/float.js`、`core/compute_device.py`、`core/device_prefs.py`）：悬浮窗底栏 `.micro-dock` 左侧保留实时状态，右侧新增「计算」胶囊（如「混合 · RTX 5070 Ti」「CPU」「显卡 · RTX 5070 Ti」）。点击打开「SYSTEM BAY · 系统舱」，三选一即可切换：
+  - **混合（默认）**：双旗舰模型与实时人声分离优先使用显卡（CUDA / Apple MPS），音频采集、预处理、特征由 CPU 完成；显卡不可用或加载失败自动回退 CPU。
+  - **显卡**：强制 GPU，加速器不可用时选项置灰并说明原因。
+  - **CPU**：全部本地 CPU 计算，兼容性最好。
+  切换时先停止当前实时连接，进入模型锁内切换设备并预加载 AASIST4 / Spectra（失败自动回退 CPU 并保存为 CPU 并提示），随后自动重连继续检测并保留真唱/假唱计数；实时文件任务期间切换会先让检测暂停再恢复。偏好保存到 `data/device_settings.json`（兼容读取旧 `data/lite_settings.json`）。
+- **悬浮窗显示当前版本，支持检查更新与一键更新并重启**：右侧「版本」胶囊显示当前 `v1.49.0`，有新版时亮「新 vX」徽标；点击打开系统舱的「版本与更新」区，可「检查更新」→「一键更新到 vX」：先让检测空出服务，调用既有 `/api/update/apply` 下载校验并安装，面板内显示进度条与状态，随后自动重启服务并刷新悬浮窗到新版本；安装形态不支持应用内覆盖（源码 / 便携）时按钮变为「打开发布页」。
+- **完整版与极速版统一算力接口**：新增 `GET /api/compute`、`POST /api/compute`（接受 `device` 或 `mode`：`hybrid` / `cpu` / `gpu`，也兼容 `auto`/`自动`/`混合`）；`/api/health` 新增 `device_pref` 与 `compute_label`；极速版原 `/api/lite/device` 保留并共用同一套逻辑，`static/lite.js` 的设备下拉同步为混合 / 显卡 / CPU。完整版处于远程算力模式时 `GET /api/compute` 返回远程状态，`POST` 返回 409 提示先切回本机算力。
+
+- **修复在线更新白名单遗漏极速版入口**（`core/updater.py`）：`collect_update_files` 此前未包含 `lite_app.py` 与 `requirements-lite.txt`，导致在线更新 / 一键更新不会覆盖极速版后端文件，极速版停留在旧 `lite_app.py`；现已加入白名单并补充回归测试，保证 v1.49 起极速版的算力接口和后续更新随包生效。
+
+### 测试
+
+- 新增 `tests/test_compute_device.py`（13 项）：偏好归一与持久化、计算标签、混合/显卡/CPU 切换、显卡不可用报错、GPU 加载失败自动回退 CPU 并保存、`/api/compute` 读写与错误码。
+- `tests/test_updater.py` 白名单与覆盖测试新增 `lite_app.py` / `requirements-lite.txt` 断言。
+- 全套单元测试与 `node --check static/{app,lite,float}.js` 通过。
+
+### 边界
+
+- 本次不改任何模型权重、校准函数或 50% 真假分界；「混合」是自动调度策略，不是把单个模型拆到两块设备上执行；切换只影响后续推理，不会改写历史检测结果。
+
 ## [1.48.0] — 2026-12-31
 
 ### 修复

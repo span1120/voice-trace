@@ -82,7 +82,8 @@ from core.float_clips import (
     resolve_clip as float_resolve_clip,
     save_clip as float_save_clip,
 )
-from core import device as device_utils
+from core import compute_device as compute_utils
+from core import device_prefs
 from core import lite_review
 from core import updater as vt_updater
 from core.updater import UpdateError
@@ -97,7 +98,6 @@ LITE_LIVE_DIR = DATA_DIR / "lite_live"
 LITE_LIVE_DIR.mkdir(parents=True, exist_ok=True)
 
 LITE_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024         # 2 GB 上限：本地读取，常见录像/演唱会视频可直接上传
-LITE_SETTINGS_PATH = DATA_DIR / "lite_settings.json"   # 计算设备偏好（auto / cpu / cuda）
 LITE_MAX_ANALYSIS_SECONDS = 600                  # 轻量版最多分析前 10 分钟
 LITE_MAX_WINDOWS = 16                            # 文件报告最多取 16 个 4 秒窗口（CPU 友好）
 LITE_CURVE_POINTS = 96                           # 快速初筛曲线最多 96 个点
@@ -149,114 +149,54 @@ manager = ModelManager()
 MODEL_LOCK = threading.Lock()  # 文件任务与实时复核共享同一组模型，串行推理避免显存/内存峰值叠加
 
 
-def _read_saved_device_pref() -> str:
-    try:
-        data = json.loads(LITE_SETTINGS_PATH.read_text(encoding="utf-8"))
-        pref = str(data.get("device", "auto")).strip().lower()
-        if pref in ("auto", "cpu", "gpu", "cuda", "mps", "显卡"):
-            if pref in ("cuda", "mps", "gpu", "显卡"):
-                return "gpu"
-            return pref
-    except Exception:  # noqa: BLE001
-        pass
-    return "auto"
+_device_pref = device_prefs.read_device_pref()
+_device_switching = False
 
 
 def _save_device_pref(pref: str) -> None:
-    try:
-        LITE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = LITE_SETTINGS_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"device": pref}, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(LITE_SETTINGS_PATH)
-    except Exception:  # noqa: BLE001
-        log.warning("保存计算设备偏好失败", exc_info=True)
-
-
-_device_pref = _read_saved_device_pref()
+    device_prefs.save_device_pref(pref)
 
 
 def _canonical_device_pref(pref: str) -> str:
-    key = str(pref or "").strip().lower()
-    if key in ("auto", "自动"):
-        return "auto"
-    if key == "cpu":
-        return "cpu"
-    if key in ("gpu", "显卡", "cuda", "mps"):
-        return "gpu"
-    raise ValueError("未知的计算设备选项，可选：auto / cpu / gpu")
+    return device_prefs.canonical_device_pref(pref)
 
 
 def _gpu_available() -> bool:
-    return bool(getattr(manager, "cuda_available", False) or getattr(manager, "mps_available", False))
+    return compute_utils.gpu_available(manager)
 
 
 def _resolve_device_pref(pref: str) -> str:
-    key = _canonical_device_pref(pref)
-    if key == "cpu":
-        return "cpu"
-    if key == "gpu":
-        return device_utils.resolve_device("gpu", strict=True)
-    return device_utils.resolve_device("auto")
+    return compute_utils.resolve_target(manager, pref)
 
 
 def _active_device() -> str:
-    backend = str(getattr(manager, "device", "cpu"))
-    if backend.startswith("cuda"):
-        return "cuda"
-    if backend.startswith("mps"):
-        return "mps"
-    return "cpu"
+    return compute_utils.active_backend(manager)
 
 
 def _active_device_label() -> str:
-    if _active_device() in ("cuda", "mps"):
-        return f"显卡 · {manager.gpu_name}"
-    return "CPU"
+    return compute_utils.active_device_label(manager)
 
 
 def _short_gpu_name() -> str:
-    name = str(getattr(manager, "gpu_name", "CPU") or "CPU")
-    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-    return name
+    return compute_utils.short_gpu_name(manager)
 
 
 def _device_options() -> list[dict[str, Any]]:
-    gpu_ok = _gpu_available()
-    gpu_label = "显卡（不可用）"
-    if gpu_ok:
-        gpu_label = f"显卡 · {_short_gpu_name()}"
-    return [
-        {"key": "auto", "label": "自动（显卡优先）" if gpu_ok else "自动（CPU）", "available": True},
-        {"key": "cpu", "label": "CPU", "available": True},
-        {"key": "gpu", "label": gpu_label, "available": gpu_ok},
-    ]
+    return compute_utils.device_options(manager)
 
 
 def _device_payload() -> dict[str, Any]:
-    active_gpu = _active_device() in ("cuda", "mps")
-    return {
-        "device_pref": _device_pref,
-        "device": _active_device(),
-        "device_label": _active_device_label(),
-        "gpu": manager.gpu_name if active_gpu else "CPU",
-        "gpu_hardware": manager.gpu_name,
-        "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
-        "cuda_available": bool(getattr(manager, "cuda_available", False)),
-        "mps_available": bool(getattr(manager, "mps_available", False)),
-        "gpu_available": _gpu_available(),
-        "device_options": _device_options(),
-        "torch_device": str(manager.device),
-    }
+    return compute_utils.device_payload(
+        manager, _device_pref, version=APP_VERSION, switching=_device_switching
+    )
 
 
 def _apply_initial_device_pref() -> None:
-    """启动时按已保存偏好（或自动优先显卡）确定推理设备。"""
+    """启动时按已保存偏好（混合默认显卡优先）确定推理设备。"""
     global _device_pref
     if _device_pref == "gpu" and not _gpu_available():
-        # 保存的是显卡偏好但当前环境没有可用加速器：回退 CPU，不阻塞启动
         _device_pref = "cpu"
+        _save_device_pref("cpu")
     try:
         target = _resolve_device_pref(_device_pref)
         if str(manager.device) != target:
@@ -265,56 +205,27 @@ def _apply_initial_device_pref() -> None:
         log.exception("初始化计算设备失败，回退 CPU")
         manager.set_device("cpu")
         _device_pref = "cpu"
+        _save_device_pref("cpu")
 
 
 def _switch_device_pref(pref: str) -> dict[str, Any]:
-    """切换推理设备并预加载双旗舰模型；显卡/MPS 加载失败时自动回退 CPU。"""
-    global _device_pref
+    """切换推理设备并预加载双旗舰模型；显卡加载失败时自动回退 CPU。"""
+    global _device_pref, _device_switching
     key = _canonical_device_pref(pref)
-    if key == "gpu":
-        if not getattr(manager, "cuda_available", False) and not getattr(manager, "mps_available", False):
-            raise ValueError("当前环境没有可用的 CUDA 或 Apple MPS 加速器；请选择 CPU。")
-        if getattr(manager, "cuda_available", False):
-            device_utils.resolve_device("cuda", strict=True)
-        else:
-            device_utils.resolve_device("mps", strict=True)
-    target = _resolve_device_pref(key)
-    with MODEL_LOCK:
-        manager.set_device(target)
-        lite_review.reset_sofia_cache()
-        load_errors: dict[str, str] = {}
-        for k in ("aasist4", "spectra"):
-            try:
-                ok = manager.available(k)
-            except Exception:  # noqa: BLE001
-                ok = False
-            if not ok:
-                load_errors[k] = manager.errors.get(k, "模型加载失败")
-        if target != "cpu" and load_errors:
-            # 显存不足 / 驱动异常 / MPS 算子不兼容等情况：自动回退 CPU，保证界面和检测仍可用
-            detail = "；".join(f"{k}: {v}" for k, v in load_errors.items())
-            try:
-                manager.set_device("cpu")
-                lite_review.reset_sofia_cache()
-                for k in ("aasist4", "spectra"):
-                    try:
-                        manager.available(k)
-                    except Exception:  # noqa: BLE001
-                        pass
-            except Exception:  # noqa: BLE001
-                log.exception("回退 CPU 失败")
-            _device_pref = "cpu"
-            _save_device_pref("cpu")
-            _tune_cpu_runtime()
-            return {
-                "ok": False,
-                "warning": "显卡/MPS 加载模型失败，已自动回退 CPU（" + detail + "）",
-                **_device_payload(),
-            }
-        _device_pref = key
-        _save_device_pref(key)
-        _tune_cpu_runtime()
-        return {"ok": True, "warning": "", **_device_payload()}
+    _device_switching = True
+    try:
+        res = compute_utils.switch_device(
+            manager,
+            key,
+            version=APP_VERSION,
+            lock=MODEL_LOCK,
+            before_reload=lite_review.reset_sofia_cache,
+            after_switch=_tune_cpu_runtime,
+        )
+        _device_pref = str(res.get("device_pref") or "cpu")
+        return res
+    finally:
+        _device_switching = False
 
 
 _apply_initial_device_pref()
@@ -553,6 +464,7 @@ def _health_payload() -> dict[str, Any]:
         "device": _active_device(),
         "device_pref": _device_pref,
         "device_label": _active_device_label(),
+        "compute_label": compute_utils.compute_label(manager, _device_pref),
         "gpu": manager.gpu_name if _active_device() in ("cuda", "mps") else "CPU",
         "gpu_hardware": manager.gpu_name,
         "gpu_vram_mb": int(getattr(manager, "gpu_vram_mb", 0) or 0),
@@ -680,7 +592,7 @@ async def api_lite_set_device(payload: dict[str, Any]) -> JSONResponse:
     try:
         pref = _canonical_device_pref(pref)
     except ValueError:
-        return JSONResponse({"detail": "未知的计算设备选项，可选：auto / cpu / gpu"}, status_code=400)
+        return JSONResponse({"detail": "未知的计算设备选项，可选：hybrid（混合）/ cpu / gpu"}, status_code=400)
     try:
         res = await asyncio.to_thread(_switch_device_pref, pref)
         return JSONResponse(res)
@@ -689,6 +601,32 @@ async def api_lite_set_device(payload: dict[str, Any]) -> JSONResponse:
     except Exception as exc:  # noqa: BLE001
         log.exception("切换计算设备失败")
         return JSONResponse({"detail": f"切换计算设备失败：{exc}", **_device_payload()}, status_code=500)
+
+
+@app.get("/api/compute")
+def api_compute_get() -> dict[str, Any]:
+    """悬浮窗/状态条读取当前计算模式（CPU / 显卡 / 混合）与版本。"""
+    return compute_utils.device_payload(
+        manager, _device_pref, version=APP_VERSION, switching=_device_switching
+    )
+
+
+@app.post("/api/compute")
+async def api_compute_set(payload: dict[str, Any]) -> JSONResponse:
+    """随时切换计算模式：hybrid（混合）/ cpu / gpu（显卡）。"""
+    pref = str((payload or {}).get("device", "") or (payload or {}).get("mode", "") or "").strip()
+    try:
+        pref = _canonical_device_pref(pref)
+    except ValueError:
+        return JSONResponse({"detail": "未知的计算设备选项，可选：hybrid（混合）/ cpu / gpu"}, status_code=400)
+    try:
+        res = await asyncio.to_thread(_switch_device_pref, pref)
+        return JSONResponse(res)
+    except ValueError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("切换计算模式失败")
+        return JSONResponse({"detail": f"切换计算模式失败：{exc}", **_device_payload()}, status_code=500)
 
 
 @app.get("/api/lite/live/{session_id}/clips/{filename}", response_model=None)
