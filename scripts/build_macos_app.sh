@@ -69,7 +69,7 @@ if [ ! -s "$RUNTIME_CACHE" ]; then
 fi
 cp "$RUNTIME_CACHE" "$RES_DIR/python-runtime.tar.gz"
 # 校验归档内确有 python/bin/python3（install_only 归档顶层为 python/）
-if ! tar -tzf "$RES_DIR/python-runtime.tar.gz" | grep -q '^python/bin/python3$'; then
+if ! tar -tzf "$RES_DIR/python-runtime.tar.gz" | grep '^python/bin/python3$' >/dev/null; then
   echo "Python 运行时归档结构异常：缺少 python/bin/python3" >&2
   tar -tzf "$RES_DIR/python-runtime.tar.gz" | head -20 >&2 || true
   exit 1
@@ -97,7 +97,7 @@ COPYFILE_DISABLE=1 tar -czf "$SRC_TAR" \
   --exclude='*.log' \
   --exclude='.DS_Store' \
   -C "$REPO_ROOT" .
-if ! tar -tzf "$SRC_TAR" | grep -Eq '^(\./)?app\.py$'; then
+if ! tar -tzf "$SRC_TAR" | grep -E '^(\./)?app\.py$' >/dev/null; then
   echo "源码归档结构异常：缺少 ./app.py" >&2
   exit 1
 fi
