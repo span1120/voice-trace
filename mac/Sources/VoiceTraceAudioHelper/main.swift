@@ -161,7 +161,7 @@ final class TapCapture {
             mElement: kAudioObjectPropertyElementMain
         )
         var aggSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        if AudioDeviceGetProperty(newAggregate, 0, false, &aggAddr, &aggSize, &aggFmt) == noErr, aggFmt.mSampleRate > 0, aggFmt.mChannelsPerFrame > 0 {
+        if AudioObjectGetPropertyData(newAggregate, &aggAddr, 0, nil, &aggSize, &aggFmt) == noErr, aggFmt.mSampleRate > 0, aggFmt.mChannelsPerFrame > 0 {
             self.format = aggFmt
         }
 

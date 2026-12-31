@@ -68,7 +68,7 @@ jobs:
         run: |
           set -o pipefail
           if ! swift build -c release --arch arm64 --package-path mac 2>&1 | tee /tmp/swift-build.log; then
-            { grep -nE "error:" /tmp/swift-build.log | head -4; tail -4 /tmp/swift-build.log; } | while IFS= read -r line; do
+            grep -nE "error:" /tmp/swift-build.log | head -7 | while IFS= read -r line; do
               echo "::error title=SwiftBuild::${line}"
             done
             exit 1
