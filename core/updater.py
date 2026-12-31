@@ -153,6 +153,23 @@ def detect_install_mode(root: Path, public_mode: bool = PUBLIC_MODE) -> dict[str
     }
 
 
+def detect_profile(root: Path) -> str:
+    """识别安装配置：lite（极速轻量版）或 full（完整版）。"""
+    root = Path(root)
+    try:
+        info = root / "data" / "install_info.txt"
+        if info.is_file():
+            for line in info.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if s.lower().startswith("profile="):
+                    return "lite" if s.split("=", 1)[1].strip().lower() == "lite" else "full"
+    except Exception:  # noqa: BLE001
+        pass
+    if (root / "lite_app.py").is_file() and not (root / "app.py").is_file():
+        return "lite"
+    return "full"
+
+
 def pick_source_asset(assets: list[dict[str, Any]], version: str = "") -> dict[str, Any] | None:
     """从发行版附件中选出源码包（open-source.zip）。"""
     norm = normalize_version(version)
@@ -1066,7 +1083,8 @@ def _build_restart_script() -> str:
   [string]$Root = '',
   [string]$PythonExe = '',
   [string]$ExePath = '',
-  [string]$Mode = 'source'
+  [string]$Mode = 'source',
+  [string]$AppModule = 'app:app'
 )
 $ErrorActionPreference = 'SilentlyContinue'
 Start-Sleep -Milliseconds 2300
@@ -1090,7 +1108,7 @@ function Test-VoiceTracePython([int]$procId) {
     if (-not $p -or -not $p.Name) { return $false }
     if ($p.Name -notmatch '^pythonw?\.exe$') { return $false }
     $cmd = [string]$p.CommandLine
-    return ($cmd -match 'uvicorn' -and $cmd -match 'app:app')
+    return ($cmd -match 'uvicorn' -and $cmd -match '(lite_)?app:app')
   } catch { return $false }
 }
 $launcher = $null
@@ -1134,12 +1152,13 @@ $env:TORCH_HOME = Join-Path $Root '.cache\torch'
 $env:MPLCONFIGDIR = Join-Path $Root 'data\.mplconfig'
 $env:NUMBA_CACHE_DIR = Join-Path $Root 'data\.numba_cache'
 $env:PYTHONPATH = $Root + [IO.Path]::PathSeparator + (Join-Path $Root 'tools\mp_libs')
+$env:VOICETRACE_PORT = "$Port"
 if (Test-Path Env:PYTHONHOME) { Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue }
 $outLog = Join-Path $Root 'data\server.out.log'
 $errLog = Join-Path $Root 'data\server.err.log'
 try { Set-Content -LiteralPath $outLog -Value '' -Encoding UTF8 } catch {}
 try { Set-Content -LiteralPath $errLog -Value '' -Encoding UTF8 } catch {}
-Start-Process -FilePath $PythonExe -ArgumentList @('-m','uvicorn','app:app','--host','127.0.0.1','--port',"$Port") -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
+Start-Process -FilePath $PythonExe -ArgumentList @('-m','uvicorn',$AppModule,'--host','127.0.0.1','--port',"$Port") -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
 '''
 
 
@@ -1177,7 +1196,7 @@ def schedule_restart_helper(
     ]
     if exe_path:
         args += ["-ExePath", str(exe_path)]
-    args += ["-Mode", mode_name]
+    args += ["-Mode", mode_name, "-AppModule", ("lite_app:app" if detect_profile(root) == "lite" else "app:app")]
     creationflags = 0
     # 注意：powershell.exe 在 DETACHED_PROCESS 下会直接退出不执行脚本；
     # 使用 CREATE_NO_WINDOW 隐藏窗口更可靠。

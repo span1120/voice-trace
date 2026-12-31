@@ -29,12 +29,13 @@ import threading
 import time
 import uuid
 import wave
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -71,6 +72,8 @@ from core.float_clips import (
     save_clip as float_save_clip,
 )
 from core import lite_review
+from core import updater as vt_updater
+from core.updater import UpdateError
 from core.models import ModelManager, calibrate_p_fake, sigmoid, slice_windows
 
 log = logging.getLogger("voicetrace.lite")
@@ -98,6 +101,10 @@ LITE_REVIEW_MIN_SECONDS = 1.0                    # 不足 1 秒不做歌曲复�
 LITE_REVIEW_SINGING_MIN_CONF = 35.0              # 轻量唱歌识别置信度达到该值 → 触发复核
 LIVE_CLIP_RE = re.compile(r"^w_\d{4}\.wav$")
 LIVE_SESSION_RE = re.compile(r"^[0-9a-f]{12}$")
+try:
+    LITE_PORT = int(os.environ.get("VOICETRACE_PORT", "8766"))
+except ValueError:
+    LITE_PORT = 8766
 
 FAST_COMPONENT_LABELS = {
     "hf_damping": "高频阻尼（4–8 kHz 能量收缩）",
@@ -106,7 +113,23 @@ FAST_COMPONENT_LABELS = {
     "prosody_regularity": "微韵律过稳（F0 抖动过小）",
 }
 
-app = FastAPI(title="声鉴 VoiceTrace 极速轻量版", version=APP_VERSION)
+@asynccontextmanager
+async def _lite_lifespan(_app: FastAPI):
+    # v1.45：启动后后台检查更新；安装版在空闲且开启自动更新时自动安装并重启
+    try:
+        vt_updater.start_auto_update_loop(
+            ROOT, APP_VERSION, LITE_PORT, is_idle=_system_idle_for_update, startup_delay=10.0
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("极速版启动自动更新检查失败（不影响使用）：%s", e)
+    yield
+    try:
+        vt_updater.stop_auto_update_loop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+app = FastAPI(title="声鉴 VoiceTrace 极速轻量版", version=APP_VERSION, lifespan=_lite_lifespan)
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -255,6 +278,19 @@ _apply_initial_device_pref()
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+_LIVE_WS_LOCK = threading.Lock()
+_LIVE_WS_COUNT = 0
+
+
+def _system_idle_for_update() -> bool:
+    """自动更新重启前确认没有正在上传鉴定的文件任务，也没有正在运行的实时检测。"""
+    with _jobs_lock:
+        if any(str(j.get("status") or "") in ("queued", "running") for j in _jobs.values()):
+            return False
+    with _LIVE_WS_LOCK:
+        if _LIVE_WS_COUNT > 0:
+            return False
+    return True
 
 
 def _tune_cpu_runtime() -> None:
@@ -1178,6 +1214,65 @@ def api_lite_report_html(job_id: str):
 
 
 # --------------------------------------------------------------------------- #
+# v1.45 检测更新与自动更新（与完整版共用 core.updater）
+# --------------------------------------------------------------------------- #
+@app.get("/api/update/status")
+def update_status():
+    """轻量轮询：返回当前/最新版本、安装形态、自动更新设置与安装进度。"""
+    return vt_updater.status(ROOT, APP_VERSION)
+
+
+@app.post("/api/update/check")
+def update_check():
+    """主动向 Gitee / GitHub 检查最新 Release（带缓存与超时回退）。"""
+    return vt_updater.check_for_update(ROOT, APP_VERSION, force=True)
+
+
+@app.post("/api/update/apply")
+async def update_apply(request: Request):
+    """一键下载、校验并覆盖为最新版，随后自动重启启动器与极速版引擎。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    target = str((body or {}).get("version") or "").strip() if isinstance(body, dict) else ""
+    if not _system_idle_for_update():
+        raise HTTPException(409, "当前有实时检测或文件鉴定正在进行，请先停止后再更新")
+    try:
+        port = int(request.url.port or LITE_PORT)
+    except Exception:  # noqa: BLE001
+        port = LITE_PORT
+    try:
+        res = await asyncio.to_thread(
+            vt_updater.apply_update,
+            ROOT,
+            APP_VERSION,
+            port,
+            target or None,
+            "manual",
+            True,
+        )
+    except UpdateError as e:
+        raise HTTPException(400, str(e)) from e
+    log.info("lite update applied via API: %s", res)
+    return res
+
+
+@app.post("/api/update/settings")
+async def update_settings(request: Request):
+    """开关「启动时自动检查并自动安装更新」。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    updates: dict[str, Any] = {}
+    if isinstance(body, dict) and "auto_update" in body:
+        updates["auto_update"] = bool(body.get("auto_update"))
+    settings = vt_updater.save_settings(ROOT, updates)
+    return {"ok": True, "settings": settings, "install": vt_updater.detect_install_mode(ROOT)}
+
+
+# --------------------------------------------------------------------------- #
 # 按应用监听声音（Windows 进程回环：不需要安装虚拟声卡）
 # --------------------------------------------------------------------------- #
 @app.get("/api/audio/apps")
@@ -1196,7 +1291,10 @@ async def ws_app_audio(ws: WebSocket, pid: int = 0):
 # --------------------------------------------------------------------------- #
 @app.websocket("/ws/mic")
 async def ws_mic(ws: WebSocket):
+    global _LIVE_WS_COUNT
     await ws.accept()
+    with _LIVE_WS_LOCK:
+        _LIVE_WS_COUNT += 1
     send_lock = asyncio.Lock()
 
     async def send_safe(payload: dict[str, Any]) -> None:
@@ -1528,9 +1626,11 @@ async def ws_mic(ws: WebSocket):
         log.warning("lite ws_mic error: %s", exc)
     finally:
         await cancel_model_tasks()
+        with _LIVE_WS_LOCK:
+            _LIVE_WS_COUNT = max(0, _LIVE_WS_COUNT - 1)
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("lite_app:app", host="127.0.0.1", port=int(os.environ.get("VOICETRACE_PORT", "8765")), log_level="info")
+    uvicorn.run("lite_app:app", host="127.0.0.1", port=LITE_PORT, log_level="info")

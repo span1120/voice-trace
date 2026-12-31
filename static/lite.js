@@ -28,6 +28,7 @@
     timerId: 0,
     stopping: false,
     sessionId: '',
+    loadedVersion: '',
     stopTimeout: 0,
     currentKind: null,
     lastKindAt: 0,
@@ -47,6 +48,18 @@
     devicePref: 'auto',
     deviceBusy: false,
     deviceOptions: [],
+    update: {
+      status: null,
+      checking: false,
+      checkedOnce: false,
+      applying: false,
+      waiting: false,
+      overlayError: false,
+      targetVersion: '',
+      timer: 0,
+      seenError: null,
+      reloading: false,
+    },
   };
   const MAX_TREND = 260;
 
@@ -1459,6 +1472,301 @@
     if (!w) location.href = url;
   }
 
+  // ------------------------------------------------------------------ //
+  // v1.45 检测更新 / 自动更新 / 一键更新
+  // ------------------------------------------------------------------ //
+  function hideUpdateOverlay() {
+    const ov = $('updateOverlay');
+    if (ov) ov.classList.add('hidden');
+  }
+  function showUpdateOverlay(msg, pct, isErr) {
+    const ov = $('updateOverlay');
+    if (!ov) return;
+    state.update.overlayError = !!isErr;
+    ov.classList.remove('hidden');
+    ov.classList.toggle('err', !!isErr);
+    const spinner = $('updOverlaySpinner');
+    if (spinner) spinner.style.display = isErr ? 'none' : '';
+    const title = $('updOverlayTitle');
+    if (title) title.textContent = isErr ? '更新未完成' : '正在更新声鉴 VoiceTrace 极速版';
+    const m = $('updOverlayMsg');
+    if (m) m.textContent = msg || '正在准备更新…';
+    const log = $('updOverlayLog');
+    if (log) log.textContent = isErr
+      ? (msg || '请稍后重试，或前往发行页手动下载新版本。')
+      : (typeof pct === 'number' && pct > 0
+        ? `进度 ${Math.round(pct)}% · 更新完成后会自动重启并刷新页面。`
+        : '请保持页面打开，更新完成后会自动重启并刷新页面。');
+    const close = $('updOverlayClose');
+    if (close) close.classList.toggle('hidden', !isErr);
+  }
+  function setUpdateOverlayMsg(msg, pct) {
+    const m = $('updOverlayMsg');
+    if (m && msg) m.textContent = msg;
+    const log = $('updOverlayLog');
+    if (log && typeof pct === 'number' && pct > 0) log.textContent = `进度 ${Math.round(pct)}% · 更新完成后会自动重启并刷新页面。`;
+  }
+  function showUpdateOverlayError(msg) {
+    state.update.applying = false;
+    state.update.waiting = false;
+    showUpdateOverlay(msg || '更新失败，请稍后重试', 0, true);
+  }
+  function updateChipCurrentVersion() {
+    const st = state.update.status;
+    return (st && st.current_version) || '';
+  }
+  function renderUpdateUI() {
+    const chip = $('updateChip');
+    const st = state.update.status;
+    if (!st) {
+      if (chip) chip.classList.add('hidden');
+      return;
+    }
+    const cur = st.current_version || '';
+    const latest = st.latest_version || '';
+    const avail = !!st.available;
+    const prog = st.progress || {};
+    const install = st.install || {};
+    if (chip) {
+      chip.classList.remove('hidden');
+      const hasNew = avail && !!latest;
+      chip.classList.toggle('has-new', hasNew && !state.update.applying);
+      if (prog.active && prog.stage !== 'idle') chip.textContent = `更新中 ${Math.round(Number(prog.percent) || 0)}%`;
+      else if (hasNew) chip.textContent = `发现 v${latest}`;
+      else chip.textContent = cur ? `v${cur}` : '检查更新';
+      chip.title = `当前版本 v${cur || '?'}${hasNew ? ` · 最新版本 v${latest}` : ''} · 点击检查更新 / 一键更新`;
+    }
+    const curEl = $('updCur');
+    if (curEl) curEl.textContent = cur ? `v${cur}` : '—';
+    const latestEl = $('updLatest');
+    if (latestEl) latestEl.textContent = latest ? `v${latest}` : (st.check_error ? '检查失败' : (state.update.checking ? '检查中…' : '尚未检查'));
+    const notesEl = $('updNotes');
+    if (notesEl) {
+      if (st.check_error) notesEl.textContent = `检查更新失败：${st.check_error}\n\n可稍后重试；如当前网络无法访问 GitHub / Gitee，请检查代理或前往发行页手动下载。`;
+      else if (avail) notesEl.textContent = ((st.result && st.result.notes) ? st.result.notes : `新版本 v${latest} 已发布，包含功能优化与问题修复。`) + (!install.can_apply && install.hint ? `\n\n${install.hint}` : '');
+      else if (st.checked_at) notesEl.textContent = `当前已是最新版本 v${cur}。\n\n更新机制：自动检查 Gitee / GitHub 最新发行版 → 下载源码更新包 → 校验 SHA-256 与版本号 → 按白名单覆盖程序文件（保留 models / data / runtime / .venv）→ 自动重启。`;
+      else notesEl.textContent = '正在读取版本信息…';
+    }
+    const linkEl = $('updReleaseLink');
+    if (linkEl) {
+      const url = (st.result && st.result.release_url) || 'https://gitee.com/span98/voice-trace/releases';
+      linkEl.href = url;
+      linkEl.style.display = (st.checked_at || st.result) ? '' : 'none';
+    }
+    const applyBtn = $('updApplyBtn');
+    if (applyBtn) {
+      if (state.update.applying) { applyBtn.disabled = true; applyBtn.textContent = '正在更新…'; }
+      else if (avail && install.can_apply) { applyBtn.disabled = false; applyBtn.textContent = '立即更新并自动重启'; }
+      else if (avail) { applyBtn.disabled = false; applyBtn.textContent = '打开发行页手动更新'; }
+      else { applyBtn.disabled = true; applyBtn.textContent = '已是最新版本'; }
+    }
+    const autoEl = $('updAuto');
+    if (autoEl) {
+      autoEl.checked = !!(st.settings && st.settings.auto_update);
+      autoEl.disabled = !(st.settings && st.settings.can_toggle_auto);
+    }
+    const modeHint = $('updModeHint');
+    if (modeHint) modeHint.textContent = `${install.label || '本地版'}${install.can_apply ? ' · 支持在线更新 / 自动更新' : ' · 不自动覆盖'}`;
+    const checkBtn = $('updCheckBtn');
+    if (checkBtn) {
+      checkBtn.disabled = !!state.update.checking;
+      checkBtn.textContent = state.update.checking ? '正在检查…' : '重新检查更新';
+    }
+  }
+  function applyUpdateStatus(st) {
+    state.update.status = st;
+    if (st && st.checked_at) state.update.checkedOnce = true;
+    renderUpdateUI();
+    // 后台自动更新完成后：若页面还是旧版本，直接提示并自动刷新，避免继续用旧界面
+    if (state.loadedVersion && st && st.current_version && String(st.current_version) !== String(state.loadedVersion)) {
+      if (!state.update.reloading) {
+        state.update.reloading = true;
+        showUpdateOverlay(`新版本 v${st.current_version} 已启动，正在刷新页面…`, 100, false);
+        setTimeout(() => { location.reload(); }, 800);
+      }
+      return;
+    }
+    const prog = (st && st.progress) || {};
+    const activeStages = ['preparing', 'downloading', 'extracting', 'installing', 'restarting'];
+    if (prog.stage && activeStages.includes(prog.stage) && (prog.active || prog.stage === 'restarting')) {
+      const target = prog.target_version || st.latest_version || '';
+      if (!state.update.waiting) {
+        state.update.applying = true;
+        state.update.targetVersion = target;
+        showUpdateOverlay(prog.message || '正在更新…', prog.percent || 0, false);
+        waitForUpdateRestart(target);
+      } else {
+        setUpdateOverlayMsg(prog.message || '正在更新…', prog.percent || 0);
+      }
+    } else if (prog.stage === 'error' && prog.error && !state.update.applying && state.update.seenError !== prog.updated_at) {
+      state.update.seenError = prog.updated_at;
+      showUpdateOverlayError(prog.error);
+    }
+  }
+  async function fetchUpdateStatus() {
+    try {
+      const r = await fetch('/api/update/status', { cache: 'no-store' });
+      if (!r.ok) return null;
+      const st = await r.json();
+      applyUpdateStatus(st);
+      return st;
+    } catch (e) { return null; }
+  }
+  async function checkUpdate(manual) {
+    if (state.update.checking) return null;
+    state.update.checking = true;
+    renderUpdateUI();
+    try {
+      const r = await fetch('/api/update/check', { method: 'POST' });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      state.update.checkedOnce = true;
+      if (manual) {
+        if (!data.ok) showToast(`检查更新失败：${data.error || '网络不可用'}`, 5500, 'err');
+        else if (data.available) showToast(`发现新版本 v${data.latest_version}${data.can_apply ? '，可一键更新并自动重启' : ''}`, 4200);
+        else showToast(`当前已是最新版本 v${data.current_version || updateChipCurrentVersion()}`, 3200);
+      }
+      await fetchUpdateStatus();
+      return data;
+    } catch (e) {
+      if (manual) showToast(`检查更新失败：${e.message || e}`, 5500, 'err');
+      return null;
+    } finally {
+      state.update.checking = false;
+      renderUpdateUI();
+    }
+  }
+  function waitForUpdateRestart(targetVersion) {
+    if (state.update.waiting) return;
+    state.update.waiting = true;
+    const target = String(targetVersion || '');
+    const poll = async () => {
+      for (let i = 0; i < 150; i++) {
+        await new Promise((res) => setTimeout(res, 1500));
+        try {
+          const r = await fetch('/api/health', { cache: 'no-store' });
+          if (r.ok) {
+            const h = await r.json();
+            if (target && String(h.version) === target) {
+              if (state.update.reloading) return;
+              state.update.reloading = true;
+              showUpdateOverlay('新版本已启动，正在刷新页面…', 100, false);
+              setTimeout(() => { location.reload(); }, 900);
+              return;
+            }
+          }
+        } catch (e) { /* 服务重启中 */ }
+        if (i % 4 === 3) {
+          try {
+            const r2 = await fetch('/api/update/status', { cache: 'no-store' });
+            if (r2.ok) {
+              const st = await r2.json();
+              const prog = st.progress || {};
+              if (prog.stage === 'error') {
+                showUpdateOverlayError(prog.error || '更新失败，请稍后重试');
+                return;
+              }
+              if (prog.message) setUpdateOverlayMsg(prog.message, prog.percent || 0);
+            }
+          } catch (e) { /* ignore */ }
+        }
+      }
+      showUpdateOverlayError('等待自动重启超时。若软件已重启，请手动刷新页面；否则请关闭并重新打开声鉴 VoiceTrace。');
+    };
+    poll();
+  }
+  async function startUpdateApply() {
+    const st = state.update.status;
+    if (!st) { showToast('请先检查更新', 3000); return; }
+    if (!st.available) { showToast('当前已是最新版本', 3000); return; }
+    const install = st.install || {};
+    if (!install.can_apply) {
+      const url = (st.result && st.result.release_url) || 'https://gitee.com/span98/voice-trace/releases';
+      window.open(url, '_blank', 'noopener');
+      return;
+    }
+    if (state.update.applying || state.update.waiting) return;
+    const target = st.latest_version || '';
+    state.update.applying = true;
+    state.update.targetVersion = target;
+    closeUpdateModal();
+    showUpdateOverlay(`正在准备更新到 v${target}…`, 2, false);
+    renderUpdateUI();
+    try {
+      const r = await fetch('/api/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: target }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      state.update.applying = false;
+      if (data.restarting) {
+        showUpdateOverlay(data.message || '更新已安装，正在自动重启…', 100, false);
+        fetchUpdateStatus().catch(() => {});
+        waitForUpdateRestart(data.installed_version || target);
+      } else {
+        showUpdateOverlayError(data.message || '更新已安装，请关闭并重新打开声鉴 VoiceTrace 后刷新页面。');
+      }
+    } catch (e) {
+      showUpdateOverlayError(e.message || '更新失败，请稍后重试');
+      fetchUpdateStatus().catch(() => {});
+    }
+  }
+  function openUpdateModal() {
+    const modal = $('updateModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    renderUpdateUI();
+    fetchUpdateStatus().then(() => {
+      if (!state.update.checkedOnce && !state.update.checking) checkUpdate(false);
+    }).catch(() => {});
+  }
+  function closeUpdateModal() {
+    const modal = $('updateModal');
+    if (modal) modal.classList.add('hidden');
+  }
+  function initUpdater() {
+    const chip = $('updateChip');
+    if (chip) chip.addEventListener('click', openUpdateModal);
+    const close = $('updateClose');
+    if (close) close.addEventListener('click', closeUpdateModal);
+    const modal = $('updateModal');
+    if (modal) modal.addEventListener('mousedown', (e) => { if (e.target === modal) closeUpdateModal(); });
+    const checkBtn = $('updCheckBtn');
+    if (checkBtn) checkBtn.addEventListener('click', () => checkUpdate(true));
+    const applyBtn = $('updApplyBtn');
+    if (applyBtn) applyBtn.addEventListener('click', startUpdateApply);
+    const autoEl = $('updAuto');
+    if (autoEl) autoEl.addEventListener('change', async (e) => {
+      const want = !!e.target.checked;
+      e.target.disabled = true;
+      try {
+        const r = await fetch('/api/update/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auto_update: want }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+        showToast(want ? '已开启自动检查并安装更新（空闲时执行）' : '已关闭自动安装更新，仍会提示新版本', 3600);
+        await fetchUpdateStatus();
+      } catch (err) {
+        e.target.checked = !want;
+        showToast(`保存自动更新设置失败：${err.message || err}`, 5500, 'err');
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    const ovClose = $('updOverlayClose');
+    if (ovClose) ovClose.addEventListener('click', hideUpdateOverlay);
+    fetchUpdateStatus().then(() => {
+      if (!state.update.checkedOnce && !state.update.checking) checkUpdate(false);
+    }).catch(() => {});
+    if (state.update.timer) clearInterval(state.update.timer);
+    state.update.timer = setInterval(() => { if (!document.hidden) fetchUpdateStatus().catch(() => {}); }, 5000);
+  }
+
   function bind() {
     buildGauge();
     updateRunningUI(false);
@@ -1611,6 +1919,7 @@
       const resp = await fetch('/api/lite/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const s = await resp.json();
+      if (s && s.version) state.loadedVersion = String(s.version);
       renderDeviceSelect(s);
       renderEnvStatus(s);
     } catch (e) {
@@ -1629,5 +1938,6 @@
     bind();
     loadInputs();
     loadStatus();
+    initUpdater();
   }
 })();

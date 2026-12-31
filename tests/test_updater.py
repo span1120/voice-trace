@@ -121,6 +121,21 @@ class InstallModeTests(unittest.TestCase):
             self.assertTrue(m["auto_update_default"])
             self.assertEqual(m["restart"], "launcher")
 
+    def test_detect_profile_and_restart_app_module(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "lite_app.py", "x")
+            self.assertEqual(updater.detect_profile(root), "lite")
+            _write(root / "app.py", "x")
+            self.assertEqual(updater.detect_profile(root), "full")
+            _write(root / "data" / "install_info.txt", "profile=lite\nport=8766\n")
+            self.assertEqual(updater.detect_profile(root), "lite")
+            script = updater._build_restart_script()
+            self.assertIn("[string]$AppModule = 'app:app'", script)
+            self.assertIn("'(lite_)?app:app'", script)
+            self.assertIn("@('-m','uvicorn',$AppModule", script)
+            self.assertIn("$env:VOICETRACE_PORT = \"$Port\"", script)
+
 
 class SettingsTests(unittest.TestCase):
     def test_settings_toggle_only_for_installed(self):
@@ -346,10 +361,25 @@ class RestartHelperTests(unittest.TestCase):
             self.assertIn("8899", cmd)
             self.assertIn("-Mode", cmd)
             self.assertNotIn("-ExePath", cmd)  # 空启动器路径不应传入
+            self.assertEqual(cmd[cmd.index("-AppModule") + 1], "app:app")
             flags = kwargs.get("creationflags", 0)
             self.assertTrue(flags & updater.subprocess.CREATE_NO_WINDOW)
             if hasattr(updater.subprocess, "DETACHED_PROCESS"):
                 self.assertFalse(flags & updater.subprocess.DETACHED_PROCESS)
+
+    @unittest.skipUnless(os.name == "nt", "Windows restart helper test")
+    def test_restart_helper_passes_lite_module(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "lite_app.py", "x")
+            _write(root / "app.py", "x")
+            _write(root / "data" / "install_info.txt", "profile=lite\n")
+            fake_proc = mock.Mock(pid=4322)
+            with mock.patch("core.updater.subprocess.Popen", return_value=fake_proc) as popen:
+                out = updater.schedule_restart_helper(root, port=8766, mode={"mode": "source", "can_apply": True}, old_pid=99)
+            self.assertTrue(out["spawned"])
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("-AppModule") + 1], "lite_app:app")
 
 
 if __name__ == "__main__":

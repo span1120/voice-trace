@@ -151,10 +151,12 @@ _UPDATE_LOOP_STARTED = False
 
 
 def _system_idle_for_update() -> bool:
-    """自动更新重启前确认没有正在运行或排队的检测任务。"""
+    """自动更新重启前确认没有正在运行或排队的检测任务，也没有实时麦克风检测。"""
     with _SEGMENT_GUARD:
         if _SEGMENT_ACTIVE:
             return False
+    if MIC_CONNS:
+        return False
     for st in list(JOB_STATE.values()):
         if isinstance(st, dict) and st.get("status") in ("queued", "running"):
             return False

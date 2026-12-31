@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.45.0] — 2026-12-31
+
+### 新增
+
+- **极速轻量版在线更新 / 自动更新 / 一键更新**：`lite_app.py` 接入 `core/updater.py`，新增 `GET /api/update/status`、`POST /api/update/check`、`POST /api/update/apply`、`POST /api/update/settings`；启动后 10 秒后台检查 Gitee / GitHub 最新 Release，每 6 小时复查；安装版默认开启自动更新，在空闲时自动下载源码包、校验 SHA-256、按白名单覆盖程序文件（保留 models / data / runtime / .venv，带备份与失败回滚）并自动重启。
+- **极速版更新界面（`static/lite.html / lite.js / lite.css`）**：顶栏新增版本号 /「发现 vX.Y.Z」按钮（有新版本时高亮提示）；点击打开更新弹层，显示当前版本、最新版本、发行说明、打开发行页、自动更新开关与「立即更新并自动重启」按钮；更新过程显示下载 / 解压 / 安装 / 重启阶段进度遮罩，新版本启动后自动刷新页面；后端检测到新版本已运行时页面也会自动刷新。
+- **忙碌保护**：极速版有实时检测连接或文件上传鉴定任务进行中时，`POST /api/update/apply` 返回 409 并提示先停止，不会打断检测；完整版 `_system_idle_for_update` 同步把正在运行的实时麦克风连接（`MIC_CONNS`）计为忙碌。
+
+### 修复
+
+- **更新重启助手适配极速版**：`core/updater.py` 新增 `detect_profile(root)`；`schedule_restart_helper` 传递 `-AppModule lite_app:app`（极速版 profile）或 `app:app`（完整版），重启脚本兜底启动改用 `$AppModule`、同时检查 `lite_app:app` 进程，并在兜底启动前写入 `VOICETRACE_PORT`，避免极速版更新后错误回退到完整版入口；`LITE_PORT` 默认与启动器一致为 8766。
+
+### 测试
+
+- 新增 `tests/test_lite_update.py` 6 项（状态 / 检查委派、一键应用传递端口与版本、忙碌 409、错误映射 400、设置委派、空闲判定覆盖上传任务与实时检测）。
+- `tests/test_updater.py` 扩充到 13 项（新增安装配置识别、重启脚本 `AppModule` 参数与极速版重启模块测试）。
+- `node --check static/lite.js`、`py_compile lite_app.py app.py core/updater.py` 通过；全套单元测试见发布验证记录。
+
 ## [1.44.0] — 2026-12-31
 
 ### 新增
