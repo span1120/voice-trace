@@ -326,7 +326,9 @@
   function setGauge(pct, opts) {
     const o = opts || {};
     const v = clamp(Number(pct) || 0, 0, 100);
-    const info = levelInfo(v);
+    const idle = !!o.idle;
+    const neutral = '#8fa6bd';
+    const info = idle ? { label: '分析中…', color: neutral, cls: '' } : levelInfo(v);
     const rot = `rotate(${(v * 1.8).toFixed(2)} 180 190)`;
     ['needleLine', 'needleShadow'].forEach((id) => {
       const el = $(id);
@@ -338,15 +340,15 @@
     if (needle) needle.setAttribute('stroke', info.color);
     if (tail) tail.setAttribute('fill', info.color);
     const big = $('bigScore');
-    if (big) { big.textContent = String(Math.round(v)); big.style.color = info.color; }
+    if (big) { big.textContent = idle ? '--' : String(Math.round(v)); big.style.color = info.color; }
     const label = $('scoreLabel');
     if (label) { label.textContent = o.label || info.label; label.style.color = info.color; }
     const stage = $('gaugeStage');
     if (stage && o.stageText) stage.textContent = o.stageText;
     const wrap = $('gaugeWrap');
     if (wrap) {
-      wrap.classList.toggle('hot', info.cls === 'hot');
-      wrap.classList.toggle('warm', info.cls === 'warm');
+      wrap.classList.toggle('hot', !idle && info.cls === 'hot');
+      wrap.classList.toggle('warm', !idle && info.cls === 'warm');
     }
     SEGMENTS.forEach((seg, i) => {
       const el = $(`seg-${i}`);
@@ -369,7 +371,7 @@
     state.currentKind = null;
     state.lastKindAt = 0;
     setKindBadge(null, '当前类型：待识别');
-    setGauge(0, { label: '正在连接声音输入…', stageText: '快速声学初筛 · 速度优先', spark: false });
+    setGauge(0, { idle: true, label: '正在连接声音输入…', stageText: '双旗舰模型分析中 · 约 4 秒出首个结果', spark: false });
     ['cHf', 'cPurity', 'cPeriod', 'cProsody'].forEach((id) => { if ($(id)) $(id).textContent = '0'; });
     ['bHf', 'bPurity', 'bPeriod', 'bProsody'].forEach((id) => { if ($(id)) { $(id).style.width = '0%'; $(id).className = ''; } });
     ['mAi', 'mSp'].forEach((id) => { if ($(id)) $(id).textContent = '—'; });
@@ -634,13 +636,15 @@
     } else if (msg.active && state.running && !state.currentKind) {
       setKindBadge(null, '当前类型：识别中…');
     }
-    // 主表盘：双旗舰复核接管后，快速结果只更新四分量和趋势，不再抢主指针
+    // 主表盘：只有双旗舰模型复核结果才驱动码表和数字。
+    // 首窗前的 0.75 秒声学初筛对真实说话经常给 70–98，但它不是模型 AI 概率，只用于后台电平/分量参考。
     if (state.stage !== 'model') {
       const active = !!msg.active;
-      const pct = active ? state.fastPct : 0;
-      setGauge(pct, {
-        label: active ? (msg.label || levelInfo(pct).label) : '环境过静 / 未检测到有效声音',
-        stageText: '快速声学初筛 · 速度优先',
+      setGauge(0, {
+        idle: true,
+        label: active ? '正在分析人声…' : '环境过静 / 未检测到有效声音',
+        stageText: '双旗舰模型分析中 · 约 4 秒出首个结果',
+        spark: false,
       });
     }
     drawTrend();
@@ -682,6 +686,11 @@
           ? `当前无人声（${reason}）· 保持上次结论 ${p.toFixed(1)}%（${info.label}）`
           : `当前无人声（${reason}）· 尚无可保持的复核结论`;
         mv.className = 'model-verdict ok';
+      }
+      if (!hasHold) {
+        // 连续两窗无人声：后端已清空旧分并解除报警，前端回到「分析中」，不把旧高分继续挂在码表上
+        state.stage = 'fast';
+        setGauge(0, { idle: true, label: '等待有效人声', stageText: '当前无人声 · 等待下一段有效人声', spark: false });
       }
       const sb = $('speedBadge');
       if (sb) { sb.classList.add('review'); sb.innerHTML = `<i></i>${hasHold ? '间奏保持' : '等待人声'}`; }
@@ -977,7 +986,7 @@
         state.proc = proc;
       }
       startTimer();
-      setLiveStatus('声音已接入，正在实时计算并录制切片：先看快速初筛，4 秒后由双旗舰模型复核并自动判断唱歌 / 说话。');
+      setLiveStatus('声音已接入，正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新，并自动判断唱歌 / 说话。');
       if (state.modelTimer) clearInterval(state.modelTimer);
       // 语音提示模型状态（仅首次复核时更新一次）
       state.modelTimer = setInterval(() => {

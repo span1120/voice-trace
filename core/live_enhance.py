@@ -5,11 +5,11 @@
 - 实时复核不再直接给原始混音打分：有 GPU 时先用 Demucs 对 8 秒上下文做短窗人声分离，
   只取末尾 4.04 秒人声窗送 AASIST4 + Spectra；CPU 环境自动跳过，保持低延迟。
 - 环境过静 / 纯噪声 / 无清晰人声的窗口不参与打分，悬浮窗保持上次结论，不把 0 分打到码表上。
-- 活跃窗口用最近 3 窗中位数稳定输出；60% 报警线带迟滞（稳定分 ≥60 至少 2 窗才亮，稳定分 <50 才解除）。
+- 活跃窗口按「越新越重」加权稳定输出（0.55/0.30/0.15）；60% 报警线带迟滞：
+  最近连续 2 个原始窗 ≥60 才报警，最新原始窗 <50 或稳定分 <50 立即解除；连续 2 窗无人声清空旧分。
 """
 from __future__ import annotations
 
-import statistics
 from collections import deque
 from typing import Any
 
@@ -21,11 +21,27 @@ LIVE_SEPARATION_CONTEXT_SECONDS = 8.0
 LIVE_SEPARATION_CONTEXT_SAMPLES = int(LIVE_SEPARATION_CONTEXT_SECONDS * SR)
 
 LIVE_STABLE_WINDOW_COUNT = 3
+# 稳定分按「越新越重」加权：最新窗 0.55、上一窗 0.30、再上一窗 0.15。
+# 中位数在段尾会多拖 1–2 个 hop，新鲜低分会晚 1.5–3 秒才反映到码表上；加权后段尾/换段能更快回落。
+LIVE_STABLE_RECENCY_WEIGHTS = (0.55, 0.30, 0.15)
 LIVE_ALARM_ON_PCT = 60.0
 LIVE_ALARM_OFF_PCT = 50.0
 LIVE_ALARM_MIN_WINDOWS = 2
+LIVE_INACTIVE_RESET_WINDOWS = 2  # 连续 2 窗无人声：解除报警并清空旧分，不再无限期保持
 
 LIVE_VOCAL_RMS_FLOOR = 0.006  # 与 core/live_suspicion.py 的 LIVE_ACTIVE_RMS 对齐
+
+
+def _recency_weights(n: int) -> list[float]:
+    """返回从最新到最旧的归一化权重，长度 n。"""
+    n = max(1, int(n))
+    base = list(LIVE_STABLE_RECENCY_WEIGHTS)
+    if n <= len(base):
+        w = base[:n]
+    else:
+        w = base + [0.05] * (n - len(base))
+    total = sum(w) or 1.0
+    return [x / total for x in w]
 
 
 def assess_vocal_activity(window: np.ndarray, kind: dict[str, Any] | None, rms: float | None = None) -> tuple[bool, str]:
@@ -102,7 +118,7 @@ def prepare_live_window(
 
 
 class LiveScoreStabilizer:
-    """活跃窗口多窗中位数 + 60% 报警迟滞 + 无人声窗口保持上次结论。"""
+    """活跃窗口近因加权稳定分 + 60% 报警迟滞 + 无人声短暂保持/连续两窗清空。"""
 
     def __init__(
         self,
@@ -110,15 +126,18 @@ class LiveScoreStabilizer:
         alarm_on_pct: float = LIVE_ALARM_ON_PCT,
         alarm_off_pct: float = LIVE_ALARM_OFF_PCT,
         min_alarm_windows: int = LIVE_ALARM_MIN_WINDOWS,
+        inactive_reset_windows: int = LIVE_INACTIVE_RESET_WINDOWS,
     ) -> None:
         self.window_count = max(1, int(window_count))
         self.alarm_on_pct = float(alarm_on_pct)
         self.alarm_off_pct = float(alarm_off_pct)
         self.min_alarm_windows = max(1, int(min_alarm_windows))
+        self.inactive_reset_windows = max(1, int(inactive_reset_windows))
         self._scores: deque[float] = deque(maxlen=self.window_count)
         self._alarm = False
         self._last_score: float | None = None
         self._active_updates = 0
+        self._inactive_streak = 0
 
     @property
     def last_score(self) -> float | None:
@@ -133,18 +152,21 @@ class LiveScoreStabilizer:
         self._alarm = False
         self._last_score = None
         self._active_updates = 0
+        self._inactive_streak = 0
 
     def _stable_value(self) -> float:
-        vals = list(self._scores)
-        if len(vals) == 1:
-            return float(vals[0])
-        if len(vals) == 2:
-            return float(sum(vals) / 2.0)
-        return float(statistics.median(vals))
+        vals = list(self._scores)  # 旧 → 新
+        weights = _recency_weights(len(vals))  # 新 → 旧
+        return float(sum(v * w for v, w in zip(reversed(vals), weights)))
+
+    def _recent_high_count(self) -> int:
+        recent = list(self._scores)[-self.min_alarm_windows:]
+        return sum(1 for v in recent if v >= self.alarm_on_pct)
 
     def update(self, p_window: float | None, active: bool = True) -> dict[str, Any]:
         """加入一个 4 秒窗口结果并返回给前端的稳定结果。"""
         if not active or p_window is None:
+            self._inactive_streak += 1
             if self._last_score is None:
                 return {
                     "active": False,
@@ -153,6 +175,22 @@ class LiveScoreStabilizer:
                     "p_window": None,
                     "alarm": False,
                     "score_windows": 0,
+                    "inactive_streak": self._inactive_streak,
+                }
+            if self._inactive_streak >= self.inactive_reset_windows:
+                # 连续无人声（换段/歌曲结束/静音）：清空旧分并解除报警，避免高分一直挂在表盘上
+                self._scores.clear()
+                self._alarm = False
+                self._last_score = None
+                self._active_updates = 0
+                return {
+                    "active": False,
+                    "hold": False,
+                    "p_ai": 0.0,
+                    "p_window": None,
+                    "alarm": False,
+                    "score_windows": 0,
+                    "inactive_streak": self._inactive_streak,
                 }
             return {
                 "active": False,
@@ -161,15 +199,23 @@ class LiveScoreStabilizer:
                 "p_window": None,
                 "alarm": bool(self._alarm),
                 "score_windows": len(self._scores),
+                "inactive_streak": self._inactive_streak,
             }
 
+        self._inactive_streak = 0
         p = float(min(max(float(p_window), 0.0), 100.0))
         self._scores.append(p)
         self._active_updates += 1
         stable = self._stable_value()
-        if stable >= self.alarm_on_pct and len(self._scores) >= self.min_alarm_windows:
+        # 开报警必须最近连续 min_alarm_windows 个原始窗都 ≥ 60，防止单个尖峰把稳定分拉过 60；
+        # 解除只需最新原始窗 < 50（或加权稳定分 < 50），让段尾/换段回落更快。
+        if (
+            stable >= self.alarm_on_pct
+            and len(self._scores) >= self.min_alarm_windows
+            and self._recent_high_count() >= self.min_alarm_windows
+        ):
             self._alarm = True
-        elif stable < self.alarm_off_pct:
+        elif p < self.alarm_off_pct or stable < self.alarm_off_pct:
             self._alarm = False
         self._last_score = stable
         return {
@@ -179,6 +225,7 @@ class LiveScoreStabilizer:
             "p_window": round(p, 2),
             "alarm": bool(self._alarm),
             "score_windows": len(self._scores),
+            "inactive_streak": 0,
         }
 
 

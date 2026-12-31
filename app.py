@@ -2788,7 +2788,7 @@ async def ws_mic(ws: WebSocket):
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("mic flagship window failed: %s", exc)
-            await send_safe({"type": "mic_error", "fatal": False, "message": f"旗舰模型复核暂时失败（快速码表继续运行）：{exc}"})
+            await send_safe({"type": "mic_error", "fatal": False, "message": f"旗舰模型复核暂时失败，将在下一窗口自动重试：{exc}"})
         finally:
             model_busy = False
 

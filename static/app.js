@@ -954,7 +954,7 @@ function renderHome() {
         <div class="eyebrow">LIVE MIC · 实时声纹听诊</div>
         <div class="mic-wave">${Array.from({ length: 28 }).map((_, i) => `<i style="height:${8 + ((i * 7) % 18)}px"></i>`).join('')}</div>
         <div class="m-title">声音一接入，可疑度码表就动</div>
-        <p>速度优先：约 0.5 秒起、每 0.25 秒刷新一次轻量声学可疑度，越可疑指针越向右摆；4 秒后 AASIST4 + Spectra-AASIST3 双旗舰在后台复核并接管主表盘，不阻塞码表。支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线；停止后仍生成完整报告，录音可保存或剪辑另存为。快速初筛不等同于双旗舰 AI 概率。</p>
+        <p>声音接入后先显示输入电平并录制切片；约 4 秒后 AASIST4 + Spectra-AASIST3 双旗舰给出首个 AI 倾向结果，之后每 1.5 秒推进一窗（近因加权 3 窗稳定 + 报警迟滞）。支持实体麦克风 / 立体声混音 / VB-CABLE / VoiceMeeter / OBS 等虚拟通道与跳线，以及直接监听某个应用的声音；停止后仍生成完整报告，录音可保存或剪辑另存为。首窗前的 0.75 秒声学初筛只作电平/曲线参考，不等同于双旗舰 AI 概率，也不会触发 AI 报警。</p>
         <button class="btn btn-mic btn-lg" id="micBtn" type="button" title="选择实体麦克风或虚拟声卡/跳线通道，实时检测并可保存/剪辑录音">${icon('mic', 17)} 开始实时检测</button>
         <button class="btn btn-ghost btn-lg rec-side-btn" id="recBtnSide" type="button">${icon('mic', 17)} 录音鉴定（可选虚拟声卡 / 跳线）</button>
       </div>
@@ -6089,7 +6089,7 @@ async function renderHistory(token) {
    实时麦克风
    ========================================================================== */
 const MIC_SPEEDO = { W: 480, H: 300, cx: 240, cy: 168, R: 134, start: Math.PI * 5 / 6, sweep: Math.PI * 4 / 3 };
-const MIC_CHART_HINT_FAST = '快速初筛 0.25 s/次；4 秒后主表盘切到双旗舰模型复核';
+const MIC_CHART_HINT_FAST = '声学初筛 0.25 s/次仅作参考（非 AI 概率）；约 4 秒后双旗舰模型接管主表盘';
 function micColorFor(pct) {
   const v = clamp(Number(pct) || 0, 0, 100);
   if (v >= 80) return '#ff5f6d';
@@ -6141,14 +6141,14 @@ function resetMicUI() {
     startedAt: 0, timer: null, windows: [], models: {}, lastPct: 0, inRate: 0, chunks: [], total: 0, sampleRate: 48000,
     deviceLabel: '', rawMode: true, localRecording: null, appWs: null, appPid: 0,
     fastTrace: [], fastCount: 0, fastPct: 0, rawPct: 0, fastActive: false, silentStreak: 0, gotFirstFast: false, gotFirstModel: false,
-    modelPct: null, modelLatency: null, modelAt: 0, primaryMode: 'fast', currentMode: '',
+    modelPct: null, modelLatency: null, modelAt: 0, primaryMode: 'warmup', currentMode: '',
     targetPct: 0, needlePct: 0, needleVel: 0, peakPct: 0, hasData: false, lastShownPct: -1, lastShownVerdict: '',
     audioLevel: 0, gaugeRaf: 0, gaugeBgKey: '', gaugeBg: null, lastTs: 0, chartHint: MIC_CHART_HINT_FAST,
   };
   const pctEl = $('#micPct'); if (pctEl) { pctEl.textContent = '--'; pctEl.style.color = ''; pctEl.style.textShadow = ''; }
   const verdictEl = $('#micVerdict'); if (verdictEl) { verdictEl.textContent = '等待开始'; verdictEl.style.color = ''; verdictEl.style.borderColor = ''; }
   const peakEl = $('#micPeak'); if (peakEl) peakEl.textContent = '--';
-  const modeEl = $('#micMode'); if (modeEl) { modeEl.className = 'speedo-mode'; modeEl.innerHTML = '<i></i>速度优先 · 声学快速初筛'; }
+  const modeEl = $('#micMode'); if (modeEl) { modeEl.className = 'speedo-mode'; modeEl.innerHTML = '<i></i>双旗舰模型分析中'; }
   const modelState = $('#micModelState'); if (modelState) { modelState.textContent = '等待 4 秒窗口'; modelState.className = ''; }
   const card = $('#micModal .mic-card'); if (card) card.classList.remove('is-alert');
   $('#micCanvasEmpty')?.classList.remove('hidden');
@@ -6173,9 +6173,9 @@ function micSetButtons(mode) {
 }
 function micRefreshModeBadge(m) {
   const badge = $('#micMode'); if (!badge || !m) return;
-  const mode = m.modelPct != null ? 'model' : 'fast';
+  const mode = m.modelPct != null ? 'model' : 'warmup';
   if (m.currentMode !== mode) {
-    badge.innerHTML = mode === 'model' ? '<i></i>双旗舰复核 · 模型主导' : '<i></i>速度优先 · 声学快速初筛';
+    badge.innerHTML = mode === 'model' ? '<i></i>双旗舰复核 · 模型主导' : '<i></i>双旗舰模型分析中';
     badge.classList.toggle('is-model', mode === 'model');
     m.currentMode = mode;
   }
@@ -6266,7 +6266,7 @@ function drawMicSpeedoFrame(ts) {
   }
   m.needlePct = clamp(m.needlePct, -2.5, 102.5);
   const disp = clamp(m.needlePct, 0, 100);
-  const active = m.hasData && (m.primaryMode === 'model' || (m.fastActive && m.silentStreak < 8));
+  const active = m.hasData && m.primaryMode === 'model' && m.modelPct != null;
   const color = micColorFor(disp);
   const G = MIC_SPEEDO, cx = G.cx, cy = G.cy, R = G.R;
   const tremble = disp >= 68 ? (Math.sin(ts * 0.022) * 0.34 + Math.sin(ts * 0.047) * 0.15) * ((disp - 68) / 32) : 0;
@@ -6320,10 +6320,9 @@ function drawMicSpeedoFrame(ts) {
   ctx.beginPath(); ctx.arc(cx, cy, 7.5, 0, Math.PI * 2); ctx.fillStyle = active ? color : '#57708c';
   ctx.shadowColor = color; ctx.shadowBlur = active ? 10 : 0; ctx.fill(); ctx.restore();
   const pctEl = $('#micPct'), verdictEl = $('#micVerdict');
-  if (m.hasData) {
+  if (m.hasData && active) {
     const rounded = Math.round(disp);
-    const verdictActive = m.primaryMode === 'model' || m.fastActive;
-    const verdict = micVerdictFor(disp, verdictActive);
+    const verdict = micVerdictFor(disp, true);
     if (pctEl && m.lastShownPct !== rounded) {
       pctEl.textContent = String(rounded); pctEl.style.color = color; pctEl.style.textShadow = `0 0 24px ${color}55`; m.lastShownPct = rounded;
     }
@@ -6332,6 +6331,15 @@ function drawMicSpeedoFrame(ts) {
     }
     const badge = $('#micMode'); if (badge) badge.classList.toggle('is-alert', disp >= 80);
     const card = $('#micModal .mic-card'); if (card) card.classList.toggle('is-alert', disp >= 80);
+  } else if (m.hasData) {
+    // 首窗模型结果到达前（或连续无人声清空后）：只显示电平与「分析中」，不把声学初筛数字当 AI 分数
+    if (m.lastShownPct !== -2) {
+      m.lastShownPct = -2; m.lastShownVerdict = '';
+      if (pctEl) { pctEl.textContent = '--'; pctEl.style.color = '#BFD4E6'; pctEl.style.textShadow = 'none'; }
+      if (verdictEl) { verdictEl.textContent = m.fastActive ? '分析中…' : '等待人声'; verdictEl.style.color = '#BFD4E6'; verdictEl.style.borderColor = 'rgba(191,212,230,.4)'; }
+    }
+    const badge = $('#micMode'); if (badge) badge.classList.remove('is-alert');
+    const card = $('#micModal .mic-card'); if (card) card.classList.remove('is-alert');
   } else if (m.lastShownPct !== -1) {
     if (pctEl) { pctEl.textContent = '--'; pctEl.style.color = ''; pctEl.style.textShadow = ''; }
     if (verdictEl) { verdictEl.textContent = '等待开始'; verdictEl.style.color = ''; verdictEl.style.borderColor = ''; }
@@ -6433,7 +6441,7 @@ function beginAppCapture(pid, label) {
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (!msg) return;
       if (msg.type === 'app_audio_ready') {
-        if (mm.active) micSetStatus(`已通过应用「${label}」开始采集（无需虚拟声卡、不占用麦克风）· 声音接入即计算：约 0.5 秒起每 0.25 秒刷新一次快速可疑度；4 秒后双旗舰模型复核接管主表盘。应用暂停播放时会自动按静音处理。`);
+        if (mm.active) micSetStatus(`已通过应用「${label}」开始采集（无需虚拟声卡、不占用麦克风）· 正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。应用暂停播放时会自动按静音处理。`);
       } else if (msg.type === 'app_audio_error') {
         mm.sending = false;
         micSetStatus(msg.message || '无法监听该应用的声音，请刷新设备后重试。', true);
@@ -6495,7 +6503,7 @@ function beginCapture() {
   m.src.connect(proc); proc.connect(m.ctx.destination);
   micSetButtons('active');
   startMicGaugeLoop();
-  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 声音接入即计算：约 0.5 秒起每 0.25 秒刷新一次快速可疑度；4 秒后双旗舰模型复核接管主表盘。`);
+  micSetStatus(`已通过「${m.deviceLabel || '音频输入设备'}」开始采集 · 正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。`);
   const tick = () => { const mm = state.mic; if (!mm) return; const s = Math.floor((Date.now() - mm.startedAt) / 1000); $('#micTimer').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
   m.timer = setInterval(tick, 300); tick();
 }
@@ -6538,7 +6546,7 @@ function handleMicMessage(ev) {
   if (msg.type === 'mic_ready') {
     m.liveSep = msg.live_separation === true;
     if (!m.active) micSetStatus('通道已就绪，正在启动采集…');
-    else if (m.liveSep && !m.firstModelStatusShown) micSetStatus('已启用 GPU 实时人声分离：先分离人声再送双旗舰模型，每窗约 4 秒、每 1.5 秒推进；结果稳定输出，间奏/无人声自动保持上次结论。');
+    else if (m.liveSep && !m.firstModelStatusShown) micSetStatus('已启用 GPU 实时人声分离：先分离人声再送双旗舰模型，每窗约 4 秒、每 1.5 秒推进；首窗结果约 4 秒后显示，间奏/无人声短暂保持、连续两窗无人声自动清空旧分。');
     return;
   }
   if (msg.type === 'mic_fast') {
@@ -6555,21 +6563,21 @@ function handleMicMessage(ev) {
     $('#micLatency').textContent = `${Number(msg.latency_ms || 0).toFixed(1)} ms`;
     if (!m.gotFirstFast) {
       m.gotFirstFast = true;
-      if (m.fastActive) micSetStatus('快速码表正在实时计算：越可疑指针越向右摆；约 4 秒后双旗舰模型复核接管主表盘，继续说话可保持更新。');
+      if (m.fastActive) micSetStatus('已采集到声音，正在录制切片并由双旗舰模型分析：约 4 秒后给出首个 AI 倾向结果，之后每 1.5 秒更新。');
       else micSetStatus('已采集到音频，但当前声音过小或没有有效人声；请确认所选麦克风 / 虚拟通道 / 应用声音与输入音量。');
     }
     if (m.modelPct == null) {
-      m.primaryMode = 'fast';
-      setMicGaugeTarget(m.fastActive ? m.fastPct : 0);
+      m.primaryMode = 'warmup';
+      setMicGaugeTarget(0);
       micRefreshModeBadge(m);
       const ms = $('#micModelState');
       if (ms && !m.gotFirstModel && !ms.classList.contains('is-fail')) {
         ms.className = '';
-        ms.textContent = t < 4.0 ? `快速初筛中 · ${t.toFixed(1)}s / 4.0s` : '正在启动双旗舰复核…';
+        ms.textContent = t < 4.0 ? `人声分析中 · ${t.toFixed(1)}s / 4.0s` : '正在完成首个模型窗口…';
       }
     } else if (!msg.active && m.silentStreak >= 8) {
       // 静音超过约 2 秒：不让旧的模型高分一直挂在表盘上
-      m.modelPct = null; m.modelLatency = null; m.modelAt = 0; m.primaryMode = 'fast'; m.currentMode = '';
+      m.modelPct = null; m.modelLatency = null; m.modelAt = 0; m.primaryMode = 'warmup'; m.currentMode = '';
       setMicGaugeTarget(0);
       micRefreshModeBadge(m);
       const ms = $('#micModelState'); if (ms) { ms.className = ''; ms.textContent = '等待有效声音 / 4 秒窗口'; }
@@ -6582,7 +6590,18 @@ function handleMicMessage(ev) {
     m.gotFirstModel = true; m.silentStreak = 0;
     const lastPct = Number(msg.p_ai) || 0;
     const active = msg.active !== false;
-    const hold = !!msg.hold || !active;
+    const hold = !!msg.hold;
+    if (!active && !hold) {
+      // 连续两窗无人声：后端已清空旧分并解除报警，前端回到「分析中」，不把旧高分继续挂在码表上
+      m.modelPct = null; m.modelLatency = null; m.modelAt = 0; m.primaryMode = 'warmup'; m.currentMode = '';
+      m.lastPct = null;
+      setMicGaugeTarget(0);
+      micRefreshModeBadge(m);
+      const ms = $('#micModelState');
+      if (ms) { ms.className = ''; ms.textContent = '当前无人声 · 等待下一段有效人声'; }
+      drawMicChart();
+      return;
+    }
     if (hold) {
       // 间奏 / 无人声 / 纯噪声窗口：不打 0 分拉低码表，保持上一次模型结论
       const prev = m.modelPct;
@@ -6610,10 +6629,10 @@ function handleMicMessage(ev) {
       const tag = `${msg.separated ? ' · 人声分离' : ''}${Number(msg.score_windows) > 1 ? ' · ' + msg.score_windows + ' 窗稳定' : ''}`;
       ms.className = 'is-ready'; ms.textContent = `稳定 ${m.modelPct.toFixed(1)}%${tag} · ${msg.latency_ms} ms`;
     }
-    const hint = $('#micChartHint'); if (hint) hint.textContent = '快速初筛 0.25 s/次（细线）· 双旗舰模型复核 1.5 s/次（菱形点，3 窗中位稳定）';
+    const hint = $('#micChartHint'); if (hint) hint.textContent = '双旗舰模型复核 1.5 s/次（菱形点，近因加权 3 窗稳定）· 青色细线为声学初筛参考（非 AI 概率）';
     if (!m.firstModelStatusShown) {
       m.firstModelStatusShown = true;
-      if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由稳定可疑度主导；快速初筛仍在后台每 0.25 秒刷新。说完后点击「停止并生成完整报告」。');
+      if (m.active) micSetStatus('双旗舰模型复核已接入，主表盘由稳定可疑度主导；说完后点击「停止并生成完整报告」。');
     }
     Object.entries(msg.models || {}).forEach(([k, v]) => {
       const row = $(`#micModels [data-mm="${k}"]`); if (!row) return;
@@ -6625,7 +6644,7 @@ function handleMicMessage(ev) {
   if (msg.type === 'mic_finalizing') { micSetStatus(msg.message || '正在生成完整取证报告…'); return; }
   if (msg.type === 'mic_error' || msg.type === 'error') {
     if (msg.type === 'mic_error' && msg.fatal === false) {
-      const ms = $('#micModelState'); if (ms) { ms.className = 'is-fail'; ms.textContent = '复核暂不可用 · 快速初筛继续'; }
+      const ms = $('#micModelState'); if (ms) { ms.className = 'is-fail'; ms.textContent = '复核暂不可用 · 将在下一窗重试'; }
       return;
     }
     const extra = m.localRecording ? ' 本次已采集的本地录音仍可用下方按钮保存或剪辑另存为。' : '';

@@ -14,35 +14,46 @@ from core.live_enhance import (
 
 
 class LiveEnhanceTests(unittest.TestCase):
-    def test_stabilizer_median_and_alarm_needs_two_windows(self):
+    def test_stabilizer_recency_weighted_and_alarm_needs_two_high_windows(self):
         st = LiveScoreStabilizer(window_count=3)
         r1 = st.update(90.0)
         self.assertEqual(r1["p_ai"], 90.0)
         self.assertFalse(r1["alarm"])
         r2 = st.update(88.0)
-        self.assertEqual(r2["p_ai"], 89.0)
+        # 两窗时按近因权重 0.55/0.30 归一化：88×0.647 + 90×0.353 ≈ 88.71
+        self.assertAlmostEqual(r2["p_ai"], 88.71, places=1)
         self.assertTrue(r2["alarm"])
         r3 = st.update(30.0)
-        self.assertEqual(r3["p_ai"], 88.0)
+        # 最新低分权重最大：30×0.55 + 88×0.30 + 90×0.15 = 56.4；最新原始窗 <50 立即解除报警
+        self.assertAlmostEqual(r3["p_ai"], 56.4, places=1)
         self.assertEqual(r3["p_window"], 30.0)
-        self.assertTrue(r3["alarm"])
+        self.assertFalse(r3["alarm"])
         r4 = st.update(31.0)
-        self.assertEqual(r4["p_ai"], 31.0)
+        self.assertAlmostEqual(r4["p_ai"], 39.25, places=1)
+
+    def test_stabilizer_single_spike_does_not_alarm(self):
+        st = LiveScoreStabilizer(window_count=3)
+        st.update(20.0)
+        st.update(20.0)
+        r = st.update(98.0)
+        self.assertAlmostEqual(r["p_ai"], 62.9, places=1)  # 最新高分把稳定分拉过 60
+        self.assertFalse(r["alarm"])                      # 但只有一个原始窗 ≥60，不报警
+        r2 = st.update(8.0)
+        self.assertLess(r2["p_ai"], 50.0)
+        self.assertFalse(r2["alarm"])
 
     def test_stabilizer_alarm_hysteresis_between_50_and_60(self):
         st = LiveScoreStabilizer(window_count=3)
         st.update(70.0); st.update(72.0); st.update(68.0)
         self.assertTrue(st.alarm)
         r = st.update(55.0)
-        self.assertEqual(r["p_ai"], 68.0)
+        self.assertAlmostEqual(r["p_ai"], 61.45, places=1)
         self.assertTrue(r["alarm"])
-        st.update(55.0)
         r = st.update(55.0)
-        self.assertEqual(r["p_ai"], 55.0)
-        self.assertTrue(r["alarm"])
-        st.update(45.0)
+        self.assertAlmostEqual(r["p_ai"], 56.95, places=1)
+        self.assertTrue(r["alarm"])  # 50–60 之间延续警示
         r = st.update(45.0)
-        self.assertEqual(r["p_ai"], 45.0)
+        self.assertLess(r["p_ai"], 50.0)
         self.assertFalse(r["alarm"])
 
     def test_stabilizer_hold_on_inactive_without_previous_score(self):
@@ -56,7 +67,22 @@ class LiveEnhanceTests(unittest.TestCase):
         self.assertEqual(r["p_ai"], 82.0)
         self.assertFalse(r["active"])
         r2 = st.update(84.0)
-        self.assertEqual(r2["p_ai"], 83.0)
+        self.assertAlmostEqual(r2["p_ai"], 83.29, places=1)
+        self.assertTrue(r2["alarm"])
+        # 连续 2 窗无人声：清空旧高分解除报警，不再无限期保持
+        h1 = st.update(None, active=False)
+        self.assertTrue(h1["hold"])
+        self.assertTrue(h1["alarm"])
+        h2 = st.update(None, active=False)
+        self.assertFalse(h2["hold"])
+        self.assertFalse(h2["alarm"])
+        self.assertEqual(h2["p_ai"], 0.0)
+        self.assertEqual(h2["score_windows"], 0)
+        # 重新有人声后从零开始：需要 2 个 ≥60 窗才再报警
+        n1 = st.update(85.0)
+        self.assertFalse(n1["alarm"])
+        n2 = st.update(86.0)
+        self.assertTrue(n2["alarm"])
 
     def test_stabilizer_reset(self):
         st = LiveScoreStabilizer()

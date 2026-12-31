@@ -420,7 +420,8 @@
 
   let lastBigText = '';
   function updateDynamicDisplay() {
-    const active = S.hasScore && (S.stage === 'fast' || S.stage === 'model');
+    // 只有双旗舰模型结果才驱动大数字；首窗前显示「-- / 分析中」，不再把 0.25 秒声学初筛指数当 AI 分数
+    const active = S.stage === 'model' && S.hasScore && S.modelPct != null;
     if (!active) {
       if (lastBigText !== '--') {
         lastBigText = '--';
@@ -459,9 +460,8 @@
   function applyDynamicText() {
     if (S.stage === 'fast') {
       if (S.fastActive) {
-        const info = levelInfo(S.targetPct);
-        setVerdict(info.label, info.color);
-        setSub('快速声学初筛 · 4 秒后双旗舰复核');
+        setVerdict('分析中…', '#BFD4E6');
+        setSub('双旗舰模型分析中 · 约 4 秒后给出首个 AI 倾向结果');
       } else {
         setVerdict('环境过静', '#C9DCEC');
         setSub('未检测到有效人声 · 请确认输入源与音量');
@@ -485,7 +485,7 @@
         sb = '正在请求输入设备权限并连接实时服务…'; ls = '正在接入输入源'; lv = 'LINKING';
         break;
       case 'fast':
-        eb = '声学初筛 · FAST SCAN'; ls = S.fastActive ? '快速初筛 · 速度优先' : '环境过静 · 等待人声';
+        eb = '人声分析 · WARMING UP'; ls = S.fastActive ? '正在分析人声 · 模型计算中' : '环境过静 · 等待人声';
         lv = formatLive();
         break;
       case 'model':
@@ -512,7 +512,7 @@
     setLiveSub(ls);
     setLive(lv);
     const isLive = (S.stage === 'fast' || S.stage === 'model');
-    const hotNow = S.stage === 'model' ? (!!S.hasScore && !!S.alarm) : (S.fastActive && S.targetPct >= 60);
+    const hotNow = S.stage === 'model' && !!S.hasScore && !!S.alarm;
     document.body.classList.toggle('hot', isLive && hotNow);
     document.body.classList.toggle('stopped', S.stage === 'stopped');
     updateButtons();
@@ -534,7 +534,7 @@
       const stab = S.scoreWindows > 1 ? `稳定 ${S.modelPct.toFixed(1)}` : `融合 ${S.modelPct.toFixed(1)}`;
       txt = `AASIST4 ${fmt1(S.models.aasist4)} · SPECTRA ${fmt1(S.models.spectra)} → ${stab}${extra} · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'fast' || S.stage === 'starting') {
-      txt = `AASIST4 — · SPECTRA — → 融合 待复核 · 输入 ${rmsTxt()}`;
+      txt = `双旗舰分析中 · 约 4 秒出首个结果 · 输入 ${rmsTxt()}`;
     } else if (S.stage === 'stopped' && S.modelCount > 0) {
       txt = `本次复核 ${S.modelCount} 窗 · 真唱 ${pad2(S.counts.real)} / 假唱 ${pad2(S.counts.fake)} · 结果保存在网页端`;
     } else if (S.stage === 'error') {
@@ -1079,18 +1079,19 @@
     } else if (!S.currentKind) updateKindUI();
 
     if (S.stage !== 'model') {
-      S.targetPct = msg.active ? p : 0;
-      S.hasScore = true;
+      // 首窗前不显示声学初筛数值：真实说话在 0.75 秒初筛里经常 70–98，但它不是模型 AI 概率
+      S.targetPct = 0;
+      S.hasScore = false;
       applyDynamicText();
-      setLiveSub(S.fastActive ? '快速初筛 · 速度优先' : '环境过静 · 等待人声');
-      document.body.classList.toggle('hot', S.fastActive && S.targetPct >= 60);
+      setLiveSub(S.fastActive ? '正在分析人声 · 模型计算中' : '环境过静 · 等待人声');
+      document.body.classList.remove('hot');
     } else {
       if (!msg.active && S.silentStreak >= 8) {
-        S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = true;
+        // 静音超过约 2 秒：清空旧结论，回到「分析中」，不再把旧高分挂在表盘上
+        S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = false;
         S.hold = false; S.alarm = false; S.separated = false; S.sepMs = null; S.scoreWindows = 0;
         S.currentKind = null; updateKindUI();
-        applyDynamicText(); setEyebrow('声学初筛 · FAST SCAN'); setLiveSub('环境过静 · 等待人声');
-        document.body.classList.remove('hot');
+        refreshPrimary();
       }
     }
     updateMicroUI();
@@ -1113,7 +1114,7 @@
     if (isLite) S.isLite = true;
     else if (S.isLite === null) S.isLite = false;
     const active = msg.active !== false;
-    const hold = !!msg.hold || !active;
+    const hold = !!msg.hold;
     S.separated = !!msg.separated;
     S.sepMs = msg.separation_ms != null ? Number(msg.separation_ms) : null;
     S.scoreWindows = Math.max(1, Number(msg.score_windows) || 1);
@@ -1122,6 +1123,17 @@
     S.silentStreak = 0; S.lastModelAt = performance.now();
     if (msg.latency_ms != null) S.latency = Number(msg.latency_ms);
     const kindInfo = msg.kind || {};
+
+    if (!active && !hold) {
+      // 连续两窗无人声：后端已清空旧分并解除报警，前端同步回到「分析中」
+      S.hold = false; S.inactiveReason = msg.inactive_reason || '';
+      S.stage = 'fast'; S.modelPct = null; S.targetPct = 0; S.hasScore = false;
+      S.alarm = false; S.separated = false; S.sepMs = null; S.scoreWindows = 0;
+      S.currentKind = null; updateKindUI();
+      refreshPrimary();
+      setLiveSub('当前无人声 · 等待下一段人声');
+      return;
+    }
 
     if (hold) {
       S.hold = true;
@@ -1132,7 +1144,7 @@
         setVerdict(info.label, info.color);
         setSub(`当前无人声（${S.inactiveReason || '间奏 / 停顿'}）· 保持上次结论 ${S.modelPct.toFixed(1)}%`);
       } else {
-        S.hasScore = true; S.modelPct = null; S.targetPct = 0;
+        S.hasScore = false; S.modelPct = null; S.targetPct = 0;
         setVerdict('等待人声', '#C9DCEC');
         setSub('当前无人声 · 暂无可保持的复核结论');
       }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>声鉴 VoiceTrace · 极速轻量版</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/lite.css?v=1.47.0">
+<link rel="stylesheet" href="/static/lite.css?v=1.48.0">
 </head>
 <body class="lite-body">
 <div class="bg-layer bg-grid"></div>
@@ -65,9 +65,9 @@
         <div class="card-head">
           <div>
             <h2>实时声音可疑度</h2>
-            <p>声音接入约 0.5 秒后起算，每 0.25 秒刷新；4 秒后双旗舰模型在后台复核并接管主表盘。</p>
+            <p>声音接入后先显示电平并录制切片；约 4 秒后双旗舰模型给出首个 AI 倾向结果，之后每 1.5 秒更新。</p>
           </div>
-          <span id="speedBadge" class="speed-badge"><i></i>速度优先</span>
+          <span id="speedBadge" class="speed-badge"><i></i>双旗舰模型</span>
         </div>
 
         <div class="source-row">
@@ -100,7 +100,7 @@
           <div class="gauge-readout">
             <div class="readout-num"><span id="bigScore">0</span><small>%</small></div>
             <div id="scoreLabel" class="score-label">等待声音输入</div>
-            <div id="gaugeStage" class="gauge-stage">快速声学初筛 · 速度优先</div>
+            <div id="gaugeStage" class="gauge-stage">双旗舰模型分析中 · 约 4 秒出首个结果</div>
           </div>
           <div class="gauge-legend"><span>0 · 暂未见异常</span><span>声音可疑 → 指针向右</span><span>100 · 高度可疑</span></div>
         </div>
@@ -254,6 +254,6 @@
 </div>
 
 <div id="liteToast" class="lite-toast hidden" role="status" aria-live="polite"></div>
-<script src="/static/lite.js?v=1.47.0"></script>
+<script src="/static/lite.js?v=1.48.0"></script>
 </body>
 </html>
