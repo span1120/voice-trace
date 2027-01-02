@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 文件鉴定</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.53.1">
+<link rel="stylesheet" href="/static/android.css?v=1.53.2">
 </head>
 <body class="page-body">
 <div class="page-wrap">
@@ -59,7 +59,7 @@
   function toast(t, err) { const el = $('toast'); el.textContent = t; el.className = 'n-toast on' + (err ? ' err' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'n-toast' + (err ? ' err' : ''); }, 3200); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtBytes(b) { b = Number(b) || 0; if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB'; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
-  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/float.html' : '/' + page + '.html'; }
+  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/live.html' : '/' + page + '.html'; }
   document.querySelectorAll('.android-dock [data-page]').forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('active')) go(b.getAttribute('data-page')); }));
   $('btnBack').addEventListener('click', () => go('live'));
 
@@ -141,7 +141,7 @@
   function toneClass(t) { return ['warn', 'ok', 'mid', 'info', 'muted'].includes(t) ? t : 'info'; }
   function renderReport(d) {
     const p = Number(d.p_ai) || 0;
-    const color = p >= 80 ? '#FF4050' : (p >= 70 ? '#FF7A45' : (p >= 50 ? '#FFB23E' : '#3DE2FF'));
+    const color = p >= 80 ? '#E1272E' : (p >= 70 ? '#E5484D' : (p >= 50 ? '#D9830A' : '#0FA39B'));
     const models = d.models || {};
     const aOn = models.aasist4 && models.aasist4.available, sOn = models.spectra && models.spectra.available, sofOn = models.sofia && models.sofia.available;
     const modeLabel = d.mode === 'dual_flagship_int8' ? '双旗舰 INT8 端侧融合' : (d.mode === 'flagship_partial_int8' ? '单旗舰 INT8 端侧复核' : (d.mode === 'sofia_only' ? '仅 SOFIA 旁证' : '仅声学初筛（未安装双旗舰）'));
@@ -174,7 +174,7 @@
             <div style="margin-top:8px">${modeTag}${modelBits.join('')}</div>
           </div>
         </div>
-        <div class="sub" style="margin-top:10px;font-size:11.5px;color:#8fa8bd;line-height:1.65">时长 ${Number(d.duration_s).toFixed(1)} 秒 · 抽取 ${d.window_count}/${d.max_windows} 窗 · 端侧总耗时 ${(Number(d.latency_ms) / 1000).toFixed(1)} 秒 · ${esc(d.name || '')}</div>
+        <div class="sub" style="margin-top:10px;font-size:11.5px;color:var(--muted);line-height:1.65">时长 ${Number(d.duration_s).toFixed(1)} 秒 · 抽取 ${d.window_count}/${d.max_windows} 窗 · 端侧总耗时 ${(Number(d.latency_ms) / 1000).toFixed(1)} 秒 · ${esc(d.name || '')}</div>
       </section>
       <section class="panel"><h2>多维证据链</h2><div class="evidence-list">${evHtml}</div></section>
       <section class="panel"><h2>逐窗复核（每窗 4.04 秒）</h2><div class="win-grid">${winHtml || '<div class="empty-note">无窗口数据</div>'}</div>

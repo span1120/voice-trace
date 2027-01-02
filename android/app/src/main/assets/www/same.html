@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 同曲鉴定</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.53.1">
+<link rel="stylesheet" href="/static/android.css?v=1.53.2">
 </head>
 <body class="page-body">
 <div class="page-wrap">
@@ -59,7 +59,7 @@
   function toast(t, err) { const el = $('toast'); el.textContent = t; el.className = 'n-toast on' + (err ? ' err' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'n-toast' + (err ? ' err' : ''); }, 3200); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtBytes(b) { b = Number(b) || 0; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
-  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/float.html' : '/' + page + '.html'; }
+  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/live.html' : '/' + page + '.html'; }
   document.querySelectorAll('.android-dock [data-page]').forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('active')) go(b.getAttribute('data-page')); }));
   $('btnBack').addEventListener('click', () => go('live'));
 
@@ -110,7 +110,7 @@
   }
   function renderReport(d) {
     const c = Number(d.consistency) || 0;
-    const color = c >= 80 ? '#FF7A45' : (c >= 65 ? '#FFB23E' : (c >= 45 ? '#3DE2FF' : '#62F0B4'));
+    const color = c >= 80 ? '#E1272E' : (c >= 65 ? '#D9830A' : (c >= 45 ? '#0FA39B' : '#0B8881'));
     const m = d.metrics || {};
     const pctOrNull = (v) => v == null ? null : Number(v);
     const bars = [

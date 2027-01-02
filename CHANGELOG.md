@@ -2,6 +2,18 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.53.2-android] — 2027-01-02
+
+### 安卓端界面与悬浮窗重做：白瓷轻卡 + 胶囊 / 圆形 + 设置交互（versionCode 15302 / versionName 1.53.2-android）
+
+- **原生悬浮窗重做为「白瓷轻卡」**：`OverlayDialView.kt` 重写为 `FrameLayout` 承载 + 内部 `GaugeView` 自绘；白瓷浅色卡片、细描边、装饰声波线条、大号百分比与判决；正常为青绿，接近报警线转为琥珀预警，达到报警线（默认 70%）整卡切换为**红白故障风**（红色横纹底纹、红色数字、故障抖动），≥80% 进入高危加强脉动；回落到报警线 −10%（默认 60%）以下解除。
+- **胶囊 / 圆形两种形态**：默认胶囊（约 170×56 dp），双击切换圆形（约 104 dp）；「小 / 中 / 大」三档尺寸（系数 0.86 / 1.0 / 1.16），整体比旧版（220×96 dp）更小。
+- **手势交互**：单击展开快捷条（设置 / 收起 / 回 APP / 关闭）；双击切换形状；拖动移动并抬手贴边；长按 480 ms 打开设置面板；锁定位置后禁止拖动；单击判定延迟 270 ms 以区分双击。
+- **设置面板（`OverlaySettingsView.kt` + `OverlaySettings.kt`）**：纯原生构建，分「外观 / 交互 / 报警」三组——形状、尺寸、透明度 40–100%、锁定位置、点击穿透、震动提醒、报警线 60–85%、恢复默认；即时生效并写入 SharedPreferences `vt_overlay_prefs`；点击穿透开启时提示「回到声鉴 APP 点悬浮窗可恢复交互」，`MainActivity.launchOverlay()` 在悬浮窗已存在时调用 `CaptureService.restoreOverlayInteraction()` 恢复。
+- **震动提醒**：新进入报警时触发一次 45 ms 震动（新增 `android.permission.VIBRATE`），可在设置关闭。
+- **APP 整体界面重做为同一套白瓷浅色简约风**：新增独立实时页 `assets/www/live.html` + `static/android_live.js`，不再复用桌面 `float.html`：顶部品牌铭牌 + 版本角标，大数字主卡（SVG 声波曲线、报警线刻度、正常 / 预警 / 报警 / 高危视觉切换），监听来源（手机麦克风 / 系统播放声音二选一），开始 / 停止检测、悬浮窗、录制、存前 3 分、录音档案入口，当前声型与本次复核统计；保留 `/ws/mic`、WAV 上传、前 3 分钟滚动缓存、录音档案弹层、版本与更新角标轮询。`static/android.css` 全量重写并同步覆盖 `analyze.html` / `same.html` / `models.html` 全部样式；主题改为浅色 `Theme.AppCompat.Light.NoActionBar`，状态栏深色图标，WebView 背景 `#F4F6F4`。版本号、更新接口与桌面 / 其他端逻辑不变。
+- **验证**：`:app:compileDebugKotlin` 通过；本地 mock 服务 + 无头 Chrome 500×900 验证实时页正常 / 报警配色、预警过渡与录音档案弹层，以及文件鉴定、同曲鉴定、模型页新配色无加载错误（无头环境截图分数未收敛为 rAF 帧数限制，非逻辑问题）；原生悬浮窗与设置面板未在真机 / 模拟器实测，首次真机安装请按「开始检测 → 悬浮窗 → 单击 / 双击 / 长按 / 拖动 → 设置各项 → 点击穿透恢复」自检。
+
 ## [1.53.1-android] — 2026-12-31
 
 ### 安卓端应用自更新（versionCode 15301 / versionName 1.53.1-android）

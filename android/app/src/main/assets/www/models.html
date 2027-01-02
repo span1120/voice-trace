@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 模型舱</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.53.1">
+<link rel="stylesheet" href="/static/android.css?v=1.53.2">
 </head>
 <body class="page-body">
 <div class="page-wrap">
@@ -19,7 +19,7 @@
     <h2>版本与更新</h2>
     <div class="upd-top">
       <div>
-        <div class="upd-ver" id="updVer">v1.53.1-android</div>
+        <div class="upd-ver" id="updVer">v1.53.2-android</div>
         <div class="upd-sub" id="updSub">正在读取更新状态…</div>
       </div>
       <span class="upd-badge" id="updBadge">未检查</span>
@@ -61,14 +61,14 @@
     <h2>校准与判定口径（与桌面版一致）</h2>
     <p>· AASIST4：阈值 <span class="mono">-0.8046875</span>，温度 <span class="mono">1.05</span>；Spectra-AASIST3：阈值 <span class="mono">-1.0625009</span>，温度 <span class="mono">1.10</span>。</p>
     <p>· 单模型校准公式：<span class="mono">p = sigmoid((threshold - score) / T)</span>；双旗舰按语音融合权重 <span class="mono">AASIST4 0.72 / Spectra 0.28</span> 取 logit 加权融合。</p>
-    <p>· SOFIA 输出 <span class="mono">P(AI)</span> 作为歌声专项旁证；实时可疑度 ≥70% 触发报警、回落到 60% 以下解除、≥80% 进入高危警报（与桌面 v1.53 同口径）。</p>
+    <p>· SOFIA 输出 <span class="mono">P(AI)</span> 作为歌声专项旁证；默认实时可疑度 ≥70% 触发报警、回落到 60% 以下解除、≥80% 进入高危警报（与桌面 v1.53 同口径，悬浮窗内可自定义报警线）。</p>
     <p>· 安卓端与电脑版采用同一套模型校准与稳定器，但安卓使用 INT8 量化模型且不含桌面实时 Demucs 人声分离，数值可能有小幅差异，以同一平台前后对比为准。</p>
   </section>
 
   <section class="panel">
     <h2>端侧能力清单</h2>
     <p>✓ 双通道实时检测：手机麦克风 / 获取本设备发出到扬声器的声音（Android 10+ 系统播放内录，二选一）。</p>
-    <p>✓ 透明空背景原生悬浮窗：开始检测后点击右侧常驻「悬浮窗」按钮即可开启（只显示实时码表：可疑度弧、刻度、指针、百分比、来源；≥70% 黄色三角警示、≥80% 红色脉动），可拖动、长按关闭。</p>
+    <p>✓ 白瓷轻卡原生悬浮窗：开始检测后点击「悬浮窗」按钮即可开启，支持胶囊 / 圆形自由切换；白底青绿声波线条，数值升高逐步转为琥珀色、报警线以上进入红白故障风；轻点展开快捷条（设置 / 收起 / 回APP / 关闭），双击切形状，拖动移动并自动贴边，长按打开设置。设置面板可调形状、尺寸（小 / 中 / 大）、透明度、报警线（60–85%）、锁定位置、点击穿透与震动提醒；退出重开仍记住上次设置。</p>
     <p>✓ 实时主码表只显示端侧双旗舰模型融合分（每约 0.75 秒提交最新 4 秒窗口，受手机算力限制时自动跳过排队），不把快速声学启发式当成 AI 概率。</p>
     <p>✓ 录前 3 分钟滚动缓存、录制起止、存入录音档案、查看清单、打开保存目录、点击进入端侧文件鉴定。</p>
     <p>✓ 文件鉴定：解码音轨 → 双旗舰 INT8 逐窗复核 + SOFIA + 声学特征证据链（长音频最多抽 24 个 4 秒窗口）。</p>
@@ -92,7 +92,7 @@
   function toast(t, err) { const el = $('toast'); el.textContent = t; el.className = 'n-toast on' + (err ? ' err' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'n-toast' + (err ? ' err' : ''); }, 3600); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function fmtBytes(b) { b = Number(b) || 0; if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; if (b >= 1024) return Math.round(b / 1024) + ' KB'; return b + ' B'; }
-  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/float.html' : '/' + page + '.html'; }
+  function go(page) { if (window.NativeBridge) window.NativeBridge.openPage(page); else location.href = page === 'live' ? '/live.html' : '/' + page + '.html'; }
   document.querySelectorAll('.android-dock [data-page]').forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('active')) go(b.getAttribute('data-page')); }));
   $('btnBack').addEventListener('click', () => go('live'));
   $('btnImport').addEventListener('click', () => {

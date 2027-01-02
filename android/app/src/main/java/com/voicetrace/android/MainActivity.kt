@@ -105,10 +105,10 @@ class MainActivity : ComponentActivity() {
         instance = this
         CaptureController.init(applicationContext)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(0xFF05070B.toInt()) }
+        val root = FrameLayout(this).apply { setBackgroundColor(0xFFF4F6F4.toInt()) }
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setBackgroundColor(0xFF05070B.toInt())
+            setBackgroundColor(0xFFF4F6F4.toInt())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val u = webView.url ?: ""
-                if (webView.canGoBack() && !u.contains("/float.html")) webView.goBack()
+                if (webView.canGoBack() && !u.contains("/live.html") && !u.contains("/float.html")) webView.goBack()
                 else moveTaskToBack(true)
             }
         })
@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
             while (LocalServer.port == 0 && waited < 8000) {
                 Thread.sleep(60); waited += 60
             }
-            val url = if (LocalServer.port != 0) "${LocalServer.baseUrl()}/float.html?form=case"
+            val url = if (LocalServer.port != 0) "${LocalServer.baseUrl()}/live.html"
             else "file:///android_asset/www/fallback.html"
             runOnUiThread { webView.loadUrl(url) }
         }.start()
@@ -267,6 +267,8 @@ class MainActivity : ComponentActivity() {
                         pendingOverlayAfterPermission = false
                         eval("window.__vtOverlayReady && window.__vtOverlayReady(false, '无法打开悬浮窗权限设置：${e.message}')")
                     }
+                } else if (CaptureController.overlayVisible && CaptureService.instance?.restoreOverlayInteraction() == true) {
+                    eval("window.__vtOverlayReady && window.__vtOverlayReady(true, '悬浮窗已恢复交互')")
                 } else launchOverlayNow()
             }
         }
@@ -298,7 +300,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val base = if (LocalServer.port != 0) LocalServer.baseUrl() else ""
                 val url = when (page) {
-                    "live" -> "$base/float.html?form=case"
+                    "live" -> "$base/live.html"
                     "analyze" -> "$base/analyze.html"
                     "same" -> "$base/same.html"
                     "models" -> "$base/models.html"
@@ -384,7 +386,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         svc.showOverlay()
-        eval("window.__vtOverlayReady && window.__vtOverlayReady(true, '悬浮码表已开启：拖动移动，长按关闭')")
+        eval("window.__vtOverlayReady && window.__vtOverlayReady(true, '悬浮窗已开启 · 可拖动、轻点展开、双击切形状、长按设置')")
     }
 
     // ---------------- clips folder ----------------

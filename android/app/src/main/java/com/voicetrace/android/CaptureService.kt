@@ -374,26 +374,31 @@ class CaptureService : Service() {
             return
         }
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val size = (238 * resources.displayMetrics.density).toInt()
+        val initialSize = (176 * resources.displayMetrics.density).toInt()
         val lp = WindowManager.LayoutParams(
-            size, size,
+            initialSize, (64 * resources.displayMetrics.density).toInt(),
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (16 * resources.displayMetrics.density).toInt()
-            y = (160 * resources.displayMetrics.density).toInt()
+            x = (12 * resources.displayMetrics.density).toInt()
+            y = (140 * resources.displayMetrics.density).toInt()
         }
-        val view = OverlayDialView(this, wm, lp) { hideOverlay() }
+        val view = OverlayDialView(
+            this, wm, lp,
+            onClose = { hideOverlay() },
+            onOpenApp = {
+                try {
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    ))
+                } catch (_: Exception) {}
+            },
+        )
         val listener: (LiveUpdate) -> Unit = { upd ->
-            mainHandler.post {
-                overlayView?.setTarget(upd.pct, upd.audioLevel)
-                if (upd.pct >= 70.0) {
-                    // subtle one-shot haptic when crossing alarm threshold
-                }
-            }
+            mainHandler.post { overlayView?.setTarget(upd.pct, upd.audioLevel) }
         }
         overlayListener = listener
         CaptureController.addListener(listener)
@@ -402,7 +407,13 @@ class CaptureService : Service() {
         CaptureController.overlayVisible = true
         val cur = lastUpdate
         view.setTarget(cur?.pct ?: 0.0, cur?.audioLevel ?: 0.0)
-        Toast.makeText(this, "悬浮码表已开启 · 拖动移动 · 长按关闭", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "悬浮窗已开启 · 拖动移动 · 轻点展开 · 双击切形状 · 长按设置", Toast.LENGTH_LONG).show()
+    }
+
+    /** 从 APP 主界面「悬浮窗」按钮恢复交互（尤其用于关闭点击穿透 / 收起快捷条）。 */
+    fun restoreOverlayInteraction(): Boolean {
+        val v = overlayView ?: return false
+        return v.restoreInteraction()
     }
 
     fun hideOverlay() {
