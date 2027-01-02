@@ -125,9 +125,9 @@ object ModelEngine {
         }
     }
 
-    /** Score a 64600-sample raw 16 kHz window with all installed models. */
+    /** Score a 64600-sample raw 16 kHz window with installed models. */
     @Synchronized
-    fun scoreWindow(wave: FloatArray): WindowScore {
+    fun scoreWindow(wave: FloatArray, includeSofia: Boolean = true): WindowScore {
         ensureLoaded()
         if (wave.size != WIN) return WindowScore()
         var aLogit: Double? = null
@@ -135,7 +135,13 @@ object ModelEngine {
         var sofP: Double? = null
         try { aasist4?.let { aLogit = runWave(it, wave, flagship = true) } } catch (e: Throwable) { Log.e("ModelEngine", "aasist4: ${e.message}") }
         try { spectra?.let { sLogit = runWave(it, wave, flagship = true) } } catch (e: Throwable) { Log.e("ModelEngine", "spectra: ${e.message}") }
-        try { sofia?.let { sofP = runWave(it, wave, flagship = false).coerceIn(0.0, 1.0) } } catch (e: Throwable) { Log.e("ModelEngine", "sofia: ${e.message}") }
+        // Live updates skip SOFIA when a flagship is available: SOFIA is a supporting
+        // vocal-model signal and is not part of fusedP, so running it on every live
+        // window only adds latency on phones. File analysis still runs all three.
+        val hasFlagshipSession = aasist4 != null || spectra != null
+        if (includeSofia || !hasFlagshipSession) {
+            try { sofia?.let { sofP = runWave(it, wave, flagship = false).coerceIn(0.0, 1.0) } } catch (e: Throwable) { Log.e("ModelEngine", "sofia: ${e.message}") }
+        }
         val aP = aLogit?.let { calibratePfake(it, AASIST4_THRESHOLD, AASIST4_T) }
         val sP = sLogit?.let { calibratePfake(it, SPECTRA_THRESHOLD, SPECTRA_T) }
         val fused = fuseProbabilities(aP, sP)

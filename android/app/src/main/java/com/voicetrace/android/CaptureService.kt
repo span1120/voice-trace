@@ -27,30 +27,51 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 class CaptureService : Service() {
     private var captureThread: Thread? = null
-    @Volatile private var stopFlag = false
+    @Volatile private var activeGen = 0
+    @Volatile private var serviceStopped = false
+    @Volatile private var paused = false
+    @Volatile private var ringResetPending = false
+    @Volatile private var modelEpoch = 0
     private var audioRecord: AudioRecord? = null
     private var projection: MediaProjection? = null
     private var overlayView: OverlayDialView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var overlayListener: ((LiveUpdate) -> Unit)? = null
     private val modelExec = Executors.newSingleThreadExecutor { r -> Thread(r, "vt-model") }
+    private val intervalExec = Executors.newSingleThreadExecutor { r -> Thread(r, "vt-interval") }
     @Volatile private var modelBusy = false
     @Volatile private var lastUpdate: LiveUpdate? = null
     private val stabilizer = LiveScoreStabilizer()
     private val stabilizerLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // ---- 15 s interval test recorder (captured on the audio thread, independent of WebView) ----
+    private val intervalLock = Any()
+    private var intervalBuf: FloatArray? = null
+    private var intervalPos = 0
+    private var intervalActive = false
+    private var intervalId = ""
+    private var intervalClip = ""
+    private var intervalLastTickAt = 0L
+
     companion object {
         const val ACTION_START = "com.voicetrace.android.action.START"
         const val ACTION_STOP = "com.voicetrace.android.action.STOP"
         const val EXTRA_SOURCE = "source"
+        const val INTERVAL_SEC = 15
         private const val CHANNEL_ID = "vt_capture"
         private const val NOTIFICATION_ID = 4301
         @Volatile var instance: CaptureService? = null
@@ -76,6 +97,8 @@ class CaptureService : Service() {
         }
         val key = intent?.getStringExtra(EXTRA_SOURCE) ?: "mic"
         val src = if (key == "playback") CaptureSource.PLAYBACK else CaptureSource.MIC
+        val alreadyRunningSameSource = CaptureController.running && CaptureController.source == src &&
+            captureThread?.isAlive == true && !serviceStopped
         CaptureController.source = src
         val notif = buildNotification(src)
         try {
@@ -93,15 +116,16 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startCapture(src)
+        if (!alreadyRunningSameSource) startCapture(src)
         // Do not let the system resurrect a microphone/projection service with a null intent.
         return START_NOT_STICKY
     }
 
     private fun buildNotification(src: CaptureSource): Notification {
-        val text = when (src) {
-            CaptureSource.MIC -> "正在监听手机麦克风 · 可疑度 ≥70% 报警"
-            CaptureSource.PLAYBACK -> "正在内录设备播放声音 · 可疑度 ≥70% 报警"
+        val text = when {
+            paused -> "已暂停识别 · 在悬浮窗或 APP 点「继续」恢复"
+            src == CaptureSource.MIC -> "正在监听手机麦克风 · 可疑度 ≥70% 报警"
+            else -> "正在内录设备播放声音 · 可疑度 ≥70% 报警"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_wave)
@@ -113,27 +137,40 @@ class CaptureService : Service() {
     }
 
     private fun startCapture(src: CaptureSource) {
-        stopFlag = true
-        val oldThread = captureThread
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
+        // Invalidate any previous capture session first. Each loop owns a generation id and
+        // only the newest generation is allowed to update UI state or close the service, so
+        // rapid start/stop/source-switch never leaves two AudioRecords competing.
+        activeGen++
+        val gen = activeGen
+        serviceStopped = false
+        cancelInterval("检测来源已切换，区间测假已取消")
+        paused = false
+        CaptureController.paused = false
+        modelEpoch++
+        ringResetPending = false
+        synchronized(stabilizerLock) { stabilizer.reset() }
+
+        val oldRec = audioRecord
         audioRecord = null
+        try { oldRec?.stop() } catch (_: Exception) {}
+        try { oldRec?.release() } catch (_: Exception) {}
+        try { captureThread?.interrupt() } catch (_: Exception) {}
+        captureThread = null
         try { projection?.stop() } catch (_: Exception) {}
         projection = null
-        captureThread = null
-        stopFlag = false
         CaptureController.running = true
-        synchronized(stabilizerLock) { stabilizer.reset() }
 
         if (src == CaptureSource.PLAYBACK) {
             if (Build.VERSION.SDK_INT < 29) {
                 CaptureController.sendError(null, "系统播放内录需要 Android 10 及以上版本")
+                CaptureController.running = false
                 stopSelf(); return
             }
             val data = CaptureController.projectionData
             val code = CaptureController.projectionResultCode
             if (data == null) {
                 CaptureController.sendError(null, "未获得系统录音授权，请重新开始检测并允许屏幕/音频录制授权")
+                CaptureController.running = false
                 stopSelf(); return
             }
             try {
@@ -142,22 +179,24 @@ class CaptureService : Service() {
                 CaptureController.projectionData = null
                 if (projection == null) {
                     CaptureController.sendError(null, "系统录音授权已失效，请重新开始检测并授权")
+                    CaptureController.running = false
                     stopSelf(); return
                 }
                 projection?.registerCallback(object : MediaProjection.Callback() {
                     override fun onStop() {
-                        if (CaptureController.source == CaptureSource.PLAYBACK) {
+                        if (CaptureController.source == CaptureSource.PLAYBACK && gen == activeGen) {
                             CaptureController.sendError(null, "系统录音授权已结束，请重新点击开始检测")
                         }
                     }
                 }, mainHandler)
             } catch (e: Exception) {
                 CaptureController.sendError(null, "创建系统内录失败：${e.message}")
+                CaptureController.running = false
                 stopSelf(); return
             }
         }
 
-        val t = Thread({ captureLoop(src) }, "vt-capture-${src.key}")
+        val t = Thread({ captureLoop(src, gen) }, "vt-capture-${src.key}-$gen")
         captureThread = t
         t.start()
     }
@@ -193,7 +232,7 @@ class CaptureService : Service() {
         return builder.build()
     }
 
-    private fun captureLoop(src: CaptureSource) {
+    private fun captureLoop(src: CaptureSource, gen: Int) {
         var rec: AudioRecord? = null
         try {
             rec = buildRecord(src, Dsp.SR)
@@ -204,26 +243,31 @@ class CaptureService : Service() {
                 rec = buildRecord(src, 48000)
                 captureRate = 48000
             }
+            if (gen != activeGen || serviceStopped) return
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 CaptureController.sendError(null, "音频采集器初始化失败（可能被其他应用占用，或系统内录被当前播放器禁止）")
                 stopSelf(); return
             }
-            audioRecord = rec
-            rec.startRecording()
+            val record = rec
+            audioRecord = record
+            record.startRecording()
+            if (gen != activeGen || serviceStopped) return
             CaptureController.broadcastJson(JSONObject()
                 .put("type", "mic_ready")
-                .put("session_id", "android-${src.key}")
+                .put("session_id", "android-${src.key}-$gen")
                 .put("source", src.key)
                 .put("alarm_on_pct", 70)
                 .put("alarm_off_pct", 60)
-                .put("alarm_recent_windows", 3)
-                .put("singing_confirm_windows", 7))
+                .put("alarm_recent_windows", 2)
+                .put("singing_confirm_windows", 2)
+                .put("paused", false))
             // initial idle fast frame so the UI leaves "connecting"
             CaptureController.broadcastJson(JSONObject()
                 .put("type", "mic_fast").put("pct", 0.0).put("active", false)
-                .put("rms_db", -120.0).put("latency_ms", 0))
-            CaptureController.broadcastLive(LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音"))
-            lastUpdate = LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音")
+                .put("rms_db", -120.0).put("latency_ms", 0).put("paused", false))
+            val boot = LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音", paused = false)
+            CaptureController.broadcastLive(boot)
+            lastUpdate = boot
 
             val ratio = (captureRate / Dsp.SR).coerceAtLeast(1) // 1 (16 kHz) or 3 (48 kHz fallback)
             val chunkShorts = ShortArray(1600 * ratio)
@@ -235,14 +279,24 @@ class CaptureService : Service() {
             var silentLive = 0
             val byteBuf = ByteBuffer.allocate(1600 * 4).order(ByteOrder.LITTLE_ENDIAN)
 
-            while (!stopFlag) {
-                val n = rec.read(chunkShorts, 0, chunkShorts.size)
+            while (gen == activeGen && !serviceStopped) {
+                val n = record.read(chunkShorts, 0, chunkShorts.size)
+                if (gen != activeGen || serviceStopped) break
                 if (n < 0) {
-                    if (!stopFlag) CaptureController.sendError(null, "音频采集中断（错误码 $n）")
+                    CaptureController.sendError(null, "音频采集中断（错误码 $n）")
                     break
+                }
+                if (ringResetPending) {
+                    ringResetPending = false
+                    liveRing.clear(); modelRing.clear()
+                    totalSamples = 0L
+                    nextLiveEval = LiveSuspicion.FIRST.toLong()
+                    lastModelSubmitAt = 0L
+                    silentLive = 0
                 }
                 val frames = n / ratio
                 if (frames <= 0) continue
+                if (paused) continue
                 val floats = FloatArray(frames) { i ->
                     if (ratio == 1) chunkShorts[i] / 32768f
                     else {
@@ -256,10 +310,15 @@ class CaptureService : Service() {
                 modelRing.add(floats, frames)
                 totalSamples += frames
 
-                // stream Float32 PCM to WebView UI (archive/recording/real-time waveform)
+                // Stream Float32 PCM to the WebView archive/recording path. This is non-blocking:
+                // WsSession drops stale PCM frames if the WebView cannot keep up.
                 byteBuf.clear()
                 for (v in floats) byteBuf.putFloat(v)
                 CaptureController.broadcastBinary(byteBuf.array().copyOf(frames * 4))
+
+                // 15 s interval test captures directly from the audio thread (not from WebView),
+                // so UI jank or a throttled WebView can never truncate the recording.
+                appendInterval(floats, frames, gen)
 
                 if (totalSamples >= nextLiveEval && liveRing.size >= LiveSuspicion.FIRST) {
                     val snap = liveRing.last(LiveSuspicion.WINDOW)
@@ -278,44 +337,49 @@ class CaptureService : Service() {
                         .put("latency_ms", lat)
                         .put("voiced", r.voiced)
                         .put("model_only", true)
+                        .put("paused", false)
                     CaptureController.broadcastJson(fastJson)
                     val level = ((r.rmsDb + 58.0) / 46.0).coerceIn(0.0, 1.0)
                     if (r.active) silentLive = 0 else silentLive++
                     if (silentLive >= 8) {
                         synchronized(stabilizerLock) { stabilizer.reset() }
-                        val upd = LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音")
+                        val upd = LiveUpdate(0.0, 0.0, false, "fast", "环境过静 · 等待声音", paused = false)
                         lastUpdate = upd
                         CaptureController.broadcastLive(upd)
                     } else {
                         val prev = lastUpdate
-                        if (prev != null && prev.stage == "model") {
-                            val upd = LiveUpdate(prev.pct, level, r.active, "model", prev.text)
+                        if (prev != null && prev.stage == "model" && !prev.paused) {
+                            val upd = LiveUpdate(prev.pct, level, r.active, "model", prev.text, paused = false)
                             lastUpdate = upd
                             CaptureController.broadcastLive(upd)
                         } else {
                             val txt = if (!r.active) "环境过静 · 等待声音"
                             else if (ModelEngine.anyModelFilePresent()) "端侧模型分析中 · 等待首窗"
                             else "内置模型部署中 · 请稍候"
-                            val upd = LiveUpdate(0.0, level, r.active, "fast", txt)
+                            val upd = LiveUpdate(0.0, level, r.active, "fast", txt, paused = false)
                             lastUpdate = upd
                             CaptureController.broadcastLive(upd)
                         }
                     }
 
-                    // Dual flagship + SOFIA review on a 0.75 s cadence. Only one inference runs
-                    // at a time; when the phone is slower than real time, the next job simply uses
-                    // the freshest 4.04 s window once the previous one finishes (no growing backlog).
+                    // 0.25 s submission cadence on the freshest 4.04 s window. Only one inference
+                    // runs at a time; when the phone is slower than real time, the next job uses
+                    // the newest window as soon as the previous finishes (no queue, no backlog).
+                    // Live scoring skips SOFIA (supporting signal only) to cut per-window latency.
                     if (modelRing.size >= ModelEngine.WIN && !modelBusy && ModelEngine.anyModelFilePresent()) {
-                        val due = lastModelSubmitAt == 0L || totalSamples - lastModelSubmitAt >= 12000
+                        val due = lastModelSubmitAt == 0L || totalSamples - lastModelSubmitAt >= 4000L
                         if (due && r.active) {
                             lastModelSubmitAt = totalSamples
                             val win = modelRing.last(ModelEngine.WIN)
                             modelBusy = true
+                            val myGen = gen
+                            val myEpoch = modelEpoch
                             modelExec.execute {
                                 try {
                                     val m0 = SystemClock.uptimeMillis()
-                                    val sc = ModelEngine.scoreWindow(win)
+                                    val sc = ModelEngine.scoreWindow(win, includeSofia = false)
                                     val mlat = (SystemClock.uptimeMillis() - m0).toInt()
+                                    if (myGen != activeGen || myEpoch != modelEpoch || paused || serviceStopped) return@execute
                                     val modelP = sc.fusedP ?: sc.sofiaP
                                     if (modelP != null) {
                                         val rawPct = (modelP * 100.0).coerceIn(0.0, 100.0)
@@ -332,6 +396,8 @@ class CaptureService : Service() {
                                             .put("models", models)
                                             .put("latency_ms", mlat)
                                             .put("source", src.key)
+                                            .put("windows", out.windows)
+                                            .put("paused", false)
                                         CaptureController.broadcastJson(j)
                                         val statusText = when {
                                             out.pending -> "复核确认中 · 暂不报警"
@@ -339,7 +405,7 @@ class CaptureService : Service() {
                                             else -> LiveScoreStabilizer.level(out.pAi)
                                         }
                                         val mu = LiveUpdate(out.pAi,
-                                            lastUpdate?.audioLevel ?: 0.5, true, "model", statusText)
+                                            lastUpdate?.audioLevel ?: 0.5, true, "model", statusText, paused = false)
                                         lastUpdate = mu
                                         CaptureController.broadcastLive(mu)
                                     }
@@ -354,19 +420,188 @@ class CaptureService : Service() {
                 }
             }
         } catch (e: SecurityException) {
-            CaptureController.sendError(null, if (src == CaptureSource.MIC) "没有麦克风权限：请允许录音权限后重试" else "系统内录被拒绝或当前播放应用禁止被录制")
+            if (gen == activeGen) CaptureController.sendError(null, if (src == CaptureSource.MIC) "没有麦克风权限：请允许录音权限后重试" else "系统内录被拒绝或当前播放应用禁止被录制")
         } catch (e: Throwable) {
             Log.e("CaptureService", "capture failed: ${e.message}")
-            if (!stopFlag) CaptureController.sendError(null, "采集失败：${e.message}")
+            if (gen == activeGen && !serviceStopped) CaptureController.sendError(null, "采集失败：${e.message}")
         } finally {
             try { rec?.stop() } catch (_: Exception) {}
             try { rec?.release() } catch (_: Exception) {}
             if (audioRecord === rec) audioRecord = null
-            CaptureController.running = false
-            CaptureController.onServiceStopped()
+            if (gen == activeGen) {
+                CaptureController.running = false
+                CaptureController.paused = false
+                paused = false
+                cancelInterval("实时采集已停止，区间测假已取消")
+                CaptureController.onServiceStopped()
+            }
         }
     }
 
+    // ------------------------------------------------------------------ //
+    // 暂停 / 继续识别（悬浮窗与 APP 共用）
+    // ------------------------------------------------------------------ //
+    fun setPaused(p: Boolean): Boolean {
+        if (!CaptureController.running || captureThread?.isAlive != true) return paused
+        if (paused == p) return paused
+        paused = p
+        CaptureController.paused = p
+        modelEpoch++
+        ringResetPending = true
+        synchronized(stabilizerLock) { stabilizer.reset() }
+        if (p) cancelInterval("已暂停识别，区间测假已取消")
+        val upd = if (p) LiveUpdate(0.0, 0.0, false, "fast", "已暂停识别 · 点悬浮窗继续", paused = true)
+        else LiveUpdate(0.0, 0.0, false, "fast", "继续识别中 · 重新采集首窗", paused = false)
+        lastUpdate = upd
+        CaptureController.broadcastLive(upd)
+        CaptureController.broadcastJson(JSONObject().put("type", "mic_paused").put("paused", p))
+        try {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(NOTIFICATION_ID, buildNotification(CaptureController.source))
+        } catch (_: Exception) {}
+        return paused
+    }
+
+    // ------------------------------------------------------------------ //
+    // 区间测假：录制接下来的 15 秒，写入录音档案后做端侧多窗分析
+    // ------------------------------------------------------------------ //
+    fun startInterval(): JSONObject {
+        synchronized(intervalLock) {
+            if (!CaptureController.running || captureThread?.isAlive != true) {
+                return JSONObject().put("ok", false).put("detail", "请先开始实时检测，再进行区间测假")
+            }
+            if (paused || CaptureController.paused) {
+                return JSONObject().put("ok", false).put("detail", "已暂停识别，请先在悬浮窗点「继续」")
+            }
+            if (intervalActive) {
+                return JSONObject().put("ok", false).put("detail", "正在进行区间测假，请等待完成")
+            }
+            val name = uniqueIntervalName()
+            val id = UUID.randomUUID().toString().take(8)
+            intervalBuf = FloatArray(INTERVAL_SEC * Dsp.SR)
+            intervalPos = 0
+            intervalActive = true
+            intervalId = id
+            intervalClip = name
+            intervalLastTickAt = 0L
+            val ev = JSONObject().put("type", "interval_state").put("state", "recording")
+                .put("id", id).put("clip", name).put("total_s", INTERVAL_SEC).put("elapsed_s", 0.0)
+            CaptureController.broadcastJson(ev)
+            return JSONObject().put("ok", true).put("id", id).put("clip", name).put("total_s", INTERVAL_SEC)
+        }
+    }
+
+    private fun uniqueIntervalName(): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
+        var name = "声鉴区间_$stamp.wav"
+        var n = 2
+        while (File(AppPaths.clipsDir, name).exists() || File(AppPaths.clipsDir, "$name.json").exists()) {
+            name = "声鉴区间_${stamp}_$n.wav"; n++
+        }
+        return name
+    }
+
+    private fun appendInterval(floats: FloatArray, frames: Int, gen: Int) {
+        var tick: JSONObject? = null
+        var doneId = ""
+        var doneClip = ""
+        var doneSamples: FloatArray? = null
+        synchronized(intervalLock) {
+            if (!intervalActive || gen != activeGen) return
+            val buf = intervalBuf ?: return
+            val remain = buf.size - intervalPos
+            if (remain > 0) {
+                val take = min(remain, frames)
+                System.arraycopy(floats, 0, buf, intervalPos, take)
+                intervalPos += take
+            }
+            val now = SystemClock.uptimeMillis()
+            if (intervalPos >= buf.size) {
+                doneId = intervalId
+                doneClip = intervalClip
+                doneSamples = buf
+                intervalActive = false
+                intervalBuf = null
+                intervalPos = 0
+            } else if (now - intervalLastTickAt >= 250L) {
+                intervalLastTickAt = now
+                tick = JSONObject().put("type", "interval_tick").put("id", intervalId)
+                    .put("elapsed_s", Math.round(intervalPos.toDouble() / Dsp.SR * 10.0) / 10.0)
+                    .put("total_s", INTERVAL_SEC)
+            }
+        }
+        tick?.let { CaptureController.broadcastJson(it) }
+        val samples = doneSamples
+        if (samples != null) completeInterval(doneId, doneClip, samples)
+    }
+
+    fun cancelIntervalFromUi(): Boolean {
+        val active = synchronized(intervalLock) { intervalActive }
+        if (active) cancelInterval("已取消区间测假")
+        return active
+    }
+
+    private fun cancelInterval(reason: String) {
+        var ev: JSONObject? = null
+        synchronized(intervalLock) {
+            if (!intervalActive) return
+            intervalActive = false
+            intervalBuf = null
+            intervalPos = 0
+            ev = JSONObject().put("type", "interval_state").put("state", "cancelled")
+                .put("id", intervalId).put("message", reason)
+        }
+        ev?.let { CaptureController.broadcastJson(it) }
+    }
+
+    private fun completeInterval(id: String, clip: String, samples: FloatArray) {
+        if (intervalExec.isShutdown) return
+        try {
+            intervalExec.execute {
+                val wav = File(AppPaths.clipsDir, clip)
+                try {
+                    WaveIO.writeWav16(wav, samples, Dsp.SR)
+                    val jobId = AnalysisJobs.start(
+                        wav, "区间测假 · $clip", maxWindows = 5, includeSofia = false
+                    ) { result ->
+                        try {
+                            if (result.optString("state") == "done") {
+                                val pct = result.optDouble("p_ai", 0.0)
+                                val verdict = result.optString("verdict")
+                                val meta = JSONObject().put("type", "interval")
+                                    .put("interval_pct", pct).put("verdict", verdict)
+                                    .put("created_at", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date()))
+                                File(wav.absolutePath + ".json").writeText(meta.toString())
+                                CaptureController.broadcastJson(JSONObject()
+                                    .put("type", "interval_state").put("state", "done")
+                                    .put("id", id).put("clip", clip).put("job_id", result.optString("id"))
+                                    .put("p_ai", pct).put("verdict", verdict)
+                                    .put("alarm", pct >= 70.0))
+                            } else {
+                                CaptureController.broadcastJson(JSONObject()
+                                    .put("type", "interval_state").put("state", "error")
+                                    .put("id", id).put("clip", clip)
+                                    .put("message", result.optString("detail", "分析失败")))
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                    CaptureController.broadcastJson(JSONObject()
+                        .put("type", "interval_state").put("state", "analyzing")
+                        .put("id", id).put("clip", clip).put("job_id", jobId))
+                } catch (e: Throwable) {
+                    CaptureController.broadcastJson(JSONObject()
+                        .put("type", "interval_state").put("state", "error")
+                        .put("id", id).put("message", e.message ?: "写入区间录音失败"))
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w("CaptureService", "interval enqueue failed: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // 悬浮窗
+    // ------------------------------------------------------------------ //
     fun showOverlay() {
         if (overlayView != null) return
         if (!Settings.canDrawOverlays(this)) {
@@ -380,11 +615,13 @@ class CaptureService : Service() {
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
+            PixelFormat.TRANSPARENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = (12 * resources.displayMetrics.density).toInt()
             y = (140 * resources.displayMetrics.density).toInt()
+            dimAmount = 0f
+            windowAnimations = 0
         }
         val view = OverlayDialView(
             this, wm, lp,
@@ -396,9 +633,10 @@ class CaptureService : Service() {
                     ))
                 } catch (_: Exception) {}
             },
+            onTogglePause = { setPaused(!paused) },
         )
         val listener: (LiveUpdate) -> Unit = { upd ->
-            mainHandler.post { overlayView?.setTarget(upd.pct, upd.audioLevel) }
+            mainHandler.post { overlayView?.setTarget(upd.pct, upd.audioLevel, upd.paused) }
         }
         overlayListener = listener
         CaptureController.addListener(listener)
@@ -406,8 +644,8 @@ class CaptureService : Service() {
         overlayView = view; overlayParams = lp
         CaptureController.overlayVisible = true
         val cur = lastUpdate
-        view.setTarget(cur?.pct ?: 0.0, cur?.audioLevel ?: 0.0)
-        Toast.makeText(this, "悬浮窗已开启 · 拖动移动 · 轻点展开 · 双击切形状 · 长按设置", Toast.LENGTH_LONG).show()
+        view.setTarget(cur?.pct ?: 0.0, cur?.audioLevel ?: 0.0, cur?.paused ?: paused)
+        Toast.makeText(this, "悬浮窗已开启 · 轻点展开 · 双击切形状 · 长按设置", Toast.LENGTH_LONG).show()
     }
 
     /** 从 APP 主界面「悬浮窗」按钮恢复交互（尤其用于关闭点击穿透 / 收起快捷条）。 */
@@ -430,11 +668,16 @@ class CaptureService : Service() {
     }
 
     private fun stopCaptureInternal() {
-        stopFlag = true
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        threadSleep(60)
-        try { audioRecord?.release() } catch (_: Exception) {}
+        activeGen++
+        serviceStopped = true
+        cancelInterval("实时采集已停止，区间测假已取消")
+        paused = false
+        CaptureController.paused = false
+        val rec = audioRecord
         audioRecord = null
+        try { rec?.stop() } catch (_: Exception) {}
+        try { rec?.release() } catch (_: Exception) {}
+        try { captureThread?.interrupt() } catch (_: Exception) {}
         try { projection?.stop() } catch (_: Exception) {}
         projection = null
     }
@@ -448,8 +691,10 @@ class CaptureService : Service() {
         stopCaptureInternal()
         hideOverlayInternalOnly()
         CaptureController.running = false
+        CaptureController.paused = false
         CaptureController.overlayVisible = false
         try { modelExec.shutdownNow() } catch (_: Exception) {}
+        try { intervalExec.shutdownNow() } catch (_: Exception) {}
         CaptureController.onServiceStopped()
         super.onDestroy()
     }
@@ -470,6 +715,11 @@ class CaptureService : Service() {
         private var start = 0
         var size = 0
             private set
+
+        fun clear() {
+            start = 0
+            size = 0
+        }
 
         fun add(src: FloatArray, n: Int) {
             for (i in 0 until n) {

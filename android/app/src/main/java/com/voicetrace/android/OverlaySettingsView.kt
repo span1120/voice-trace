@@ -15,7 +15,6 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
-import androidx.appcompat.widget.SwitchCompat
 
 /**
  * 白瓷简约风悬浮窗设置面板（原生 View 构建，无 XML 布局）。
@@ -48,9 +47,9 @@ class OverlaySettingsView(
     private lateinit var opacityVal: TextView
     private lateinit var thresholdSeek: SeekBar
     private lateinit var thresholdVal: TextView
-    private lateinit var lockSwitch: SwitchCompat
-    private lateinit var passSwitch: SwitchCompat
-    private lateinit var vibrateSwitch: SwitchCompat
+    private lateinit var lockSwitch: Switch
+    private lateinit var passSwitch: Switch
+    private lateinit var vibrateSwitch: Switch
     private lateinit var thresholdHint: TextView
 
     init {
@@ -113,6 +112,7 @@ class OverlaySettingsView(
             refreshSegments()
         }
         content.addView(labeledRow("尺寸", sizeGroup))
+        refreshSegments()
 
         opacityVal = valueText()
         opacitySeek = styledSeek(40, 100, cur.opacity) { v ->
@@ -122,6 +122,14 @@ class OverlaySettingsView(
         content.addView(seekRow("透明度", opacitySeek, opacityVal))
 
         content.addView(sectionLabel("报警与交互"))
+        // Create the hint before the seek bar so no framework callback fired during
+        // attach/restore can ever touch an uninitialized lateinit TextView.
+        thresholdHint = TextView(context).apply {
+            text = "达到 ${cur.threshold}% 进入红色报警，回落到 ${cur.threshold - 10}% 解除 · 80% 以上高危"
+            setTextColor(muted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dpInt(2f), 0, 0, dpInt(6f))
+        }
         thresholdVal = valueText()
         thresholdSeek = styledSeek(60, 85, cur.threshold) { v ->
             if (!suppress) cur = cur.copy(threshold = v)
@@ -129,12 +137,6 @@ class OverlaySettingsView(
             thresholdHint.text = "达到 $v% 进入红色报警，回落到 ${v - 10}% 解除 · 80% 以上高危"
         }
         content.addView(seekRow("报警线", thresholdSeek, thresholdVal))
-        thresholdHint = TextView(context).apply {
-            text = "达到 ${cur.threshold}% 进入红色报警，回落到 ${cur.threshold - 10}% 解除 · 80% 以上高危"
-            setTextColor(muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setPadding(dpInt(2f), 0, 0, dpInt(6f))
-        }
         content.addView(thresholdHint)
 
         lockSwitch = styledSwitch(cur.locked) { on ->
@@ -293,8 +295,9 @@ class OverlaySettingsView(
         return row
     }
 
-    private fun styledSwitch(checked: Boolean, onChange: (Boolean) -> Unit): SwitchCompat {
-        val sw = SwitchCompat(context)
+    private fun styledSwitch(checked: Boolean, onChange: (Boolean) -> Unit): Switch {
+        // Plain platform Switch (no AppCompat theme inflation in a Service context).
+        val sw = Switch(context)
         sw.isChecked = checked
         sw.thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(teal, Color.parseColor("#FFFFFF")))
         sw.trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.parseColor("#8FD9D3"), Color.parseColor("#DDE4E1")))
@@ -302,7 +305,7 @@ class OverlaySettingsView(
         return sw
     }
 
-    private fun switchRow(title: String, hint: String, sw: SwitchCompat): LinearLayout {
+    private fun switchRow(title: String, hint: String, sw: Switch): LinearLayout {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

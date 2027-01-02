@@ -68,7 +68,7 @@ object SameSongJobs {
                 .put("name_a", nameA).put("name_b", nameB))
             val result = compare(id, fa, fb, align, a.size.toDouble() / Dsp.SR, b.size.toDouble() / Dsp.SR, nameA, nameB)
             result.put("latency_ms", SystemClock.uptimeMillis() - t0)
-            result.put("edition", "android-offline-1.43.0")
+            result.put("edition", "android-offline-${AppUpdater.VERSION_NAME}")
             result.put("algorithm", "DSP vocal-band isolation + STFT chroma DTW + autocorr pitch + RMS envelope")
             result.put("disclaimer", "同曲一致度仅作旁证，不单独定性。移动端采用 DSP 声乐频段分离（非桌面 Demucs 神经人声分离），音色/混响/设备/修音差异都会影响数值；请结合原文件与听审综合判断。")
             update(id, result)

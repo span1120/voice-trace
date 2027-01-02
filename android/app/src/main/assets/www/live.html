@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>声鉴 VoiceTrace · 实时检测</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.53.2">
+<link rel="stylesheet" href="/static/android.css?v=1.54.0">
 </head>
 <body class="live-body">
 <div class="live-app">
@@ -20,7 +20,7 @@
       </div>
     </div>
     <button class="ver-chip" id="btnVer" type="button" aria-label="版本与更新">
-      <span id="verText">v1.53.2</span>
+      <span id="verText">v1.54.0</span>
       <i class="ver-new hidden" id="verDot">新</i>
     </button>
   </header>
@@ -81,6 +81,17 @@
       </button>
     </div>
 
+    <button class="interval-cta" id="btnInterval" type="button">
+      <span class="interval-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6M9 2h6M12 2v3"/></svg>
+      </span>
+      <span class="interval-txt">
+        <b>区间测假 <em>15 秒</em></b>
+        <small>录下接下来 15 秒，结束后转圈分析并自动存入录音档案</small>
+      </span>
+      <span class="interval-arrow" aria-hidden="true">›</span>
+    </button>
+
     <div class="action-grid">
       <button class="action-pill" id="btnRec" type="button" disabled>
         <span class="dot-rec"></span><span id="recText">录制</span>
@@ -109,7 +120,7 @@
       </div>
     </div>
 
-    <p class="disclaimer-line">端侧离线模型 · AASIST4 + Spectra 融合 · 数值约每 0.75 秒更新<br>检测结果是技术参考，不构成对个人的定性结论</p>
+    <p class="disclaimer-line">端侧离线模型 · AASIST4 + Spectra 融合 · 约每 0.25 秒尝试更新一次<br>检测结果是技术参考，不构成对个人的定性结论</p>
   </main>
 
   <nav class="android-dock" aria-label="安卓端主导航">
@@ -135,8 +146,18 @@
     <div class="clip-list" id="archiveList"><div class="empty-note">还没有保存的音频。</div></div>
   </div>
 </div>
+<div class="interval-mask hidden" id="intervalMask">
+  <div class="interval-sheet" id="intervalSheet">
+    <div class="sheet-grab"></div>
+    <div class="sheet-head">
+      <h3 id="intervalTitle">区间测假</h3>
+      <button class="sheet-close" id="intervalClose" type="button">关闭</button>
+    </div>
+    <div id="intervalBody"></div>
+  </div>
+</div>
 <div class="n-toast" id="toast"></div>
 
-<script src="/static/android_live.js?v=1.53.2"></script>
+<script src="/static/android_live.js?v=1.54.0"></script>
 </body>
 </html>

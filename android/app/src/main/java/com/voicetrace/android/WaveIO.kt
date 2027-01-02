@@ -5,6 +5,35 @@ import java.io.File
 object WaveIO {
     data class WavData(val samples: FloatArray, val sampleRate: Int, val channels: Int)
 
+    /** Write mono 16-bit PCM WAV (used by the 15 s interval test recording). */
+    fun writeWav16(file: File, samples: FloatArray, sampleRate: Int = 16000) {
+        val n = samples.size
+        val dataBytes = n * 2
+        val out = ByteArray(44 + dataBytes)
+        fun putStr(off: Int, s: String) { for (i in s.indices) out[off + i] = s[i].code.toByte() }
+        fun put32le(off: Int, v: Int) {
+            out[off] = (v and 0xFF).toByte(); out[off + 1] = ((v shr 8) and 0xFF).toByte()
+            out[off + 2] = ((v shr 16) and 0xFF).toByte(); out[off + 3] = ((v shr 24) and 0xFF).toByte()
+        }
+        fun put16le(off: Int, v: Int) { out[off] = (v and 0xFF).toByte(); out[off + 1] = ((v shr 8) and 0xFF).toByte() }
+        putStr(0, "RIFF"); put32le(4, 36 + dataBytes); putStr(8, "WAVE")
+        putStr(12, "fmt "); put32le(16, 16); put16le(20, 1); put16le(22, 1)
+        put32le(24, sampleRate); put32le(28, sampleRate * 2); put16le(32, 2); put16le(34, 16)
+        putStr(36, "data"); put32le(40, dataBytes)
+        var p = 44
+        for (s in samples) {
+            val c = s.coerceIn(-1f, 1f)
+            val v = if (c < 0f) (c * 32768f).toInt().coerceIn(-32768, 32767)
+            else (c * 32767f).toInt().coerceIn(0, 32767)
+            out[p] = (v and 0xFF).toByte(); out[p + 1] = ((v shr 8) and 0xFF).toByte()
+            p += 2
+        }
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".part")
+        tmp.writeBytes(out)
+        if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
+    }
+
     fun readWav(file: File): WavData {
         val b = file.readBytes()
         require(b.size >= 44 && String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && String(b, 8, 4, Charsets.US_ASCII) == "WAVE") { "不是有效的 WAV 文件" }

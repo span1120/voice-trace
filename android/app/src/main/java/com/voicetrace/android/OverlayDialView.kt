@@ -39,6 +39,7 @@ class OverlayDialView(
     private val params: WindowManager.LayoutParams,
     private val onClose: () -> Unit,
     private val onOpenApp: () -> Unit,
+    private val onTogglePause: () -> Unit = {},
 ) : FrameLayout(context) {
 
     companion object {
@@ -48,12 +49,14 @@ class OverlayDialView(
         private val TEAL = Color.parseColor("#0FA39B")
         private val AMBER = Color.parseColor("#D9830A")
         private val RED = Color.parseColor("#E5484D")
+        private val RED_DEEP = Color.parseColor("#C4232B")
         private val INK = Color.parseColor("#14242A")
         private val INK_SOFT = Color.parseColor("#4C5F63")
         private val DARK_RED = Color.parseColor("#B8171D")
         private val WHITE_CARD = Color.parseColor("#FBFFFFFF")
         private val WARM_CARD = Color.parseColor("#FFF9F1")
-        private val RED_CARD = Color.parseColor("#FFF0F1")
+        private val RED_CARD = Color.parseColor("#E5484D")
+        private val PAUSED_CARD = Color.parseColor("#F5F4EF")
         private val BORDER_NORMAL = Color.parseColor("#DCE5E2")
         private val BORDER_WARM = Color.parseColor("#EBCB9E")
     }
@@ -71,13 +74,15 @@ class OverlayDialView(
 
     init {
         setWillNotDraw(true)
+        setBackgroundColor(Color.TRANSPARENT)
         clipChildren = false
         setPadding(hostPadding, hostPadding, hostPadding, hostPadding)
+        gauge.setBackgroundColor(Color.TRANSPARENT)
         addView(gauge, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    fun setTarget(pct: Double, level: Double) {
-        gauge.setTarget(pct, level)
+    fun setTarget(pct: Double, level: Double, paused: Boolean = false) {
+        gauge.setTarget(pct, level, paused)
     }
 
     /** 供 APP 主界面「悬浮窗」按钮调用：若处于点击穿透/锁定等状态，一键恢复交互。 */
@@ -98,9 +103,11 @@ class OverlayDialView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         attached = true
-        applyWindowSize(preserveCenter = false)
         applyTouchability(update = false)
         gauge.startAnim()
+        // Do not call WindowManager.updateViewLayout while addView() is still dispatching
+        // onAttachedToWindow(); deferring to the next loop avoids OEM window-manager crashes.
+        post { if (attached) applyWindowSize(preserveCenter = false) }
     }
 
     override fun onDetachedFromWindow() {
@@ -135,13 +142,13 @@ class OverlayDialView(
         val contentH: Float
         when (mode) {
             MODE_SETTINGS -> {
-                val maxW = (sw / density) - 20f
-                val maxH = (sh / density) - 52f
-                contentW = min(332f, max(260f, maxW))
-                contentH = min(526f, max(420f, maxH))
+                val availW = max(240f, (sw / density) - 20f)
+                val availH = max(220f, (sh / density) - 52f)
+                contentW = min(332f, availW)
+                contentH = min(526f, availH)
             }
             MODE_QUICK -> {
-                contentW = 230f * factor
+                contentW = 292f * factor
                 contentH = 52f * factor
             }
             else -> {
@@ -209,8 +216,8 @@ class OverlayDialView(
         if (mode == next && next != MODE_SETTINGS) return
         val prev = mode
         if (next == MODE_SETTINGS) {
-            mode = MODE_SETTINGS
-            gauge.visibility = GONE
+            // Build the panel BEFORE hiding the gauge; if an OEM WebView/theme resource is
+            // missing the exception is caught by openSettings() and the compact card survives.
             removeSettingsView()
             val v = OverlaySettingsView(context, settings) { result ->
                 settings = result
@@ -224,6 +231,8 @@ class OverlayDialView(
                 }
             }
             settingsView = v
+            mode = MODE_SETTINGS
+            gauge.visibility = GONE
             addView(v, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             applyWindowSize(preserveCenter = true)
             return
@@ -255,7 +264,19 @@ class OverlayDialView(
 
     fun openSettings() {
         if (settings.clickThrough) return
-        setMode(MODE_SETTINGS)
+        try {
+            setMode(MODE_SETTINGS)
+        } catch (t: Throwable) {
+            android.util.Log.e("OverlayDialView", "open settings failed", t)
+            // Roll back to the compact card so a broken settings panel can never crash the overlay.
+            removeSettingsView()
+            gauge.visibility = VISIBLE
+            mode = MODE_COMPACT
+            gauge.settings = settings
+            applyWindowSize(preserveCenter = true)
+            gauge.invalidate()
+            Toast.makeText(context, "设置面板打开失败，已恢复悬浮窗：${t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openQuick() {
@@ -286,10 +307,15 @@ class OverlayDialView(
             MODE_QUICK -> {
                 val hit = gauge.quickHit(x, y)
                 when (hit) {
-                    0 -> openSettings()
-                    1 -> collapseQuick()
-                    2 -> { collapseQuick(); onOpenApp() }
-                    3 -> onClose()
+                    0 -> {
+                        collapseQuick()
+                        onTogglePause()
+                        vibrateOnce()
+                    }
+                    1 -> openSettings()
+                    2 -> collapseQuick()
+                    3 -> { collapseQuick(); onOpenApp() }
+                    4 -> onClose()
                     else -> collapseQuick()
                 }
             }
@@ -352,6 +378,7 @@ class OverlayDialView(
         private var shownPct = 0.0
         private var targetLevel = 0.0
         private var shownLevel = 0.0
+        private var paused = false
         private var alarmHeld = false
         private var animating = false
         private var lastFrameAt = 0L
@@ -378,7 +405,7 @@ class OverlayDialView(
         private val path = Path()
         private val cardRect = RectF()
         private val ovalRect = RectF()
-        private val quickRects = Array(4) { RectF() }
+        private val quickRects = Array(5) { RectF() }
 
         // 触摸状态
         private var downRawX = 0f
@@ -418,7 +445,7 @@ class OverlayDialView(
                 shownLevel += (targetLevel - shownLevel) * min(1f, dt * 7.5f)
 
                 val th = settings.threshold
-                val nowAlarm = if (alarmHeld) shownPct >= th - 10 else shownPct >= th
+                val nowAlarm = !paused && (if (alarmHeld) shownPct >= th - 10 else shownPct >= th)
                 if (nowAlarm && !alarmHeld) {
                     alarmHeld = true
                     vibrateOnce()
@@ -428,7 +455,7 @@ class OverlayDialView(
 
                 if (now - lastWaveAt >= 55L) {
                     lastWaveAt = now
-                    val v = max(targetLevel.toFloat(), if (shownPct > 1.0) 0.16f else 0.07f).coerceIn(0f, 1f)
+                    val v = if (paused) 0.05f else max(targetLevel.toFloat(), if (shownPct > 1.0) 0.16f else 0.07f).coerceIn(0f, 1f)
                     wave[waveHead] = v
                     waveHead = (waveHead + 1) % wave.size
                     if (waveCount < wave.size) waveCount++
@@ -454,14 +481,23 @@ class OverlayDialView(
             removeCallbacks(frameRunnable)
         }
 
-        fun setTarget(pct: Double, level: Double) {
-            if (pct.isFinite()) targetPct = pct.coerceIn(0.0, 100.0)
-            if (level.isFinite()) targetLevel = level.coerceIn(0.0, 1.0)
+        fun setTarget(pct: Double, level: Double, paused: Boolean = false) {
+            val wasPaused = this.paused
+            this.paused = paused
+            if (paused) {
+                targetPct = 0.0
+                targetLevel = 0.0
+                alarmHeld = false
+            } else {
+                if (pct.isFinite()) targetPct = pct.coerceIn(0.0, 100.0)
+                if (level.isFinite()) targetLevel = level.coerceIn(0.0, 1.0)
+            }
+            if (wasPaused != paused) invalidate()
             if (!animating && isAttachedToWindow) startAnim()
         }
 
         fun quickHit(x: Float, y: Float): Int {
-            for (i in 0..3) {
+            for (i in 0..4) {
                 if (quickRects[i].contains(x, y)) return i
             }
             return -1
@@ -556,34 +592,41 @@ class OverlayDialView(
             )
         }
 
+        private fun isAlarm(pct: Float): Boolean = !paused && pct >= settings.threshold.toFloat()
+
         private fun accentFor(pct: Float): Int {
+            if (paused) return INK_SOFT
             val th = settings.threshold.toFloat()
             return when {
                 pct < 50f -> TEAL
                 pct < th -> mix(TEAL, AMBER, (pct - 50f) / max(1f, th - 50f))
-                else -> mix(AMBER, RED, (pct - th) / max(1f, 100f - th))
+                // Alarm: white ink/waves on a strong red fault card.
+                else -> Color.WHITE
             }
         }
 
         private fun bgFor(pct: Float): Int {
+            if (paused) return PAUSED_CARD
             val th = settings.threshold.toFloat()
             return when {
                 pct < 50f -> WHITE_CARD
                 pct < th -> mix(WHITE_CARD, WARM_CARD, (pct - 50f) / max(1f, th - 50f))
-                else -> mix(WARM_CARD, RED_CARD, ((pct - th) / max(1f, 100f - th)).coerceIn(0f, 1f))
+                else -> mix(RED, RED_DEEP, ((pct - th) / max(1f, 100f - th)).coerceIn(0f, 1f))
             }
         }
 
         private fun borderFor(pct: Float): Int {
+            if (paused) return Color.parseColor("#D8D8D2")
             val th = settings.threshold.toFloat()
             return when {
                 pct < 50f -> BORDER_NORMAL
                 pct < th -> mix(BORDER_NORMAL, BORDER_WARM, (pct - 50f) / max(1f, th - 50f))
-                else -> mix(BORDER_WARM, RED, ((pct - th) / max(1f, 100f - th)).coerceIn(0f, 1f))
+                else -> mix(Color.WHITE, Color.parseColor("#FFD9DA"), ((pct - th) / max(1f, 100f - th)).coerceIn(0f, 1f))
             }
         }
 
         private fun glitchFor(pct: Float): Float {
+            if (paused) return 0f
             val th = settings.threshold.toFloat()
             val start = max(50f, th - 10f)
             val base = ((pct - start) / max(1f, 100f - start)).coerceIn(0f, 1f)
@@ -613,14 +656,15 @@ class OverlayDialView(
         }
 
         private fun drawCardBase(canvas: Canvas, w: Float, h: Float, radius: Float, pct: Float) {
+            val alarm = isAlarm(pct)
             val border = borderFor(pct)
             fill.color = bgFor(pct)
             canvas.drawRoundRect(0f, 0f, w, h, radius, radius, fill)
-            // 顶部高光，营造白瓷质感
-            fill.color = Color.argb(if (pct >= settings.threshold) 34 else 150, 255, 255, 255)
+            // 顶部高光，营造白瓷质感 / 报警时是红色卡面的高光
+            fill.color = Color.argb(when { alarm -> 46; paused -> 110; else -> 150 }, 255, 255, 255)
             canvas.drawRoundRect(dp(2f), dp(1.5f), w - dp(2f), h * 0.42f, radius, radius, fill)
             stroke.color = border
-            stroke.alpha = if (pct >= settings.threshold) 235 else 170
+            stroke.alpha = if (alarm) 255 else 170
             stroke.strokeWidth = dp(1.1f)
             canvas.drawRoundRect(dp(0.55f), dp(0.55f), w - dp(0.55f), h - dp(0.55f), radius, radius, stroke)
             stroke.alpha = 255
@@ -670,9 +714,10 @@ class OverlayDialView(
             if (glitch < 0.2f) return
             canvas.save()
             if (clipPathNeeded) canvas.clipPath(path)
-            // 扫描线
+            val hot = isAlarm(pct)
+            // 扫描线（红色卡面上用白色扫描线，否则会看不见）
             val scanAlpha = ((glitch - 0.2f) * 0.36f * 255f).roundToInt().coerceIn(0, 70)
-            fill.color = Color.argb(scanAlpha, 229, 72, 77)
+            fill.color = if (hot) Color.argb(scanAlpha, 255, 255, 255) else Color.argb(scanAlpha, 229, 72, 77)
             var y = 0f
             var i = 0
             while (y < h) {
@@ -688,8 +733,12 @@ class OverlayDialView(
                 val phase = t * (7.3f + k * 2.1f) + k * 1.7f
                 val gy = ((sin(phase) * 0.5f + 0.5f) * (h - dp(4f)))
                 val gh = dp(1.6f) + dp(2.4f) * abs(sin(phase * 1.9f + k))
-                fill.color = if (k % 2 == 0) Color.argb((110 * glitch).roundToInt().coerceIn(0, 160), 229, 72, 77)
-                else Color.argb((95 * glitch).roundToInt().coerceIn(0, 140), 0, 180, 210)
+                fill.color = if (k % 2 == 0) {
+                    if (hot) Color.argb((130 * glitch).roundToInt().coerceIn(0, 190), 255, 255, 255)
+                    else Color.argb((110 * glitch).roundToInt().coerceIn(0, 160), 229, 72, 77)
+                } else {
+                    Color.argb((95 * glitch).roundToInt().coerceIn(0, 140), 0, 220, 255)
+                }
                 canvas.drawRect(0f, gy, w, gy + gh, fill)
             }
             canvas.restore()
@@ -703,9 +752,10 @@ class OverlayDialView(
             val dx = dp(1.2f) + dp(1.9f) * glitch
             val dy = dp(0.6f) * glitch
             val mainColor = paint.color
-            paint.color = Color.argb((120 * glitch).roundToInt().coerceIn(0, 150), 0, 194, 255)
+            val lightInk = mainColor == Color.WHITE
+            paint.color = Color.argb((130 * glitch).roundToInt().coerceIn(0, if (lightInk) 220 else 150), 0, 225, 255)
             canvas.drawText(text, x - dx, baseline + dy, paint)
-            paint.color = Color.argb((135 * glitch).roundToInt().coerceIn(0, 170), 255, 36, 72)
+            paint.color = if (lightInk) Color.argb(150, 45, 8, 12) else Color.argb(135, 255, 36, 72)
             canvas.drawText(text, x + dx, baseline - dy, paint)
             paint.color = mainColor
             canvas.drawText(text, x, baseline, paint)
@@ -717,17 +767,30 @@ class OverlayDialView(
             val radius = h / 2f
             val accent = accentFor(pct)
             val th = settings.threshold
+            val alarm = isAlarm(pct)
             val glitch = glitchFor(pct)
+            val softInk = if (alarm) Color.parseColor("#FFE4E4") else INK_SOFT
+            val mainInk = if (alarm) Color.WHITE else INK
 
             beginLayer(canvas, w, h)
             buildCardPath(w, h, radius)
             drawCardBase(canvas, w, h, radius, pct)
+            if (paused) {
+                // subtle amber/grey paused pill accent
+                fill.color = Color.parseColor("#B7B8B0")
+                canvas.drawCircle(dp(15f), h / 2f, dp(3.0f), fill)
+            }
+            if (alarm) {
+                // make the whole card unmistakably red, even at the tolerance boundary
+                fill.color = Color.argb(20, 255, 255, 255)
+                canvas.drawRoundRect(dp(1f), h * 0.5f, w - dp(1f), h - dp(1f), radius, radius, fill)
+            }
 
             val left = dp(13f)
-            val pctText = pct.roundToInt().toString()
-            val bigSize = h * 0.47f
+            val pctText = if (paused) "暂停" else pct.roundToInt().toString()
+            val bigSize = if (paused) h * 0.30f else h * 0.47f
             ink.textSize = bigSize
-            ink.color = if (pct >= th) mix(INK, DARK_RED, 0.35f + 0.65f * glitch) else INK
+            ink.color = mainInk
             ink.textAlign = Paint.Align.LEFT
             val fm = ink.fontMetrics
             val baseline = h / 2f - (fm.ascent + fm.descent) / 2f + dp(0.5f)
@@ -739,28 +802,30 @@ class OverlayDialView(
             body.textAlign = Paint.Align.LEFT
             body.alpha = 220
             val pctSignX = left + numW + dp(1.2f)
-            canvas.drawText("%", pctSignX, baseline - fm.descent * 0.72f - smallSize * 0.12f, body)
+            if (!paused) canvas.drawText("%", pctSignX, baseline - fm.descent * 0.72f - smallSize * 0.12f, body)
             body.alpha = 255
 
-            val rightStart = max(pctSignX + dp(10f), left + numW + dp(16f))
+            val rightStart = if (paused) max(left + numW + dp(42f), dp(76f))
+                             else max(pctSignX + dp(10f), left + numW + dp(16f))
             val rightEdge = w - dp(12f)
 
             // 标签行
             val dotY = dp(15.5f)
-            fill.color = accent
+            fill.color = if (paused) Color.parseColor("#8D928C") else accent
             canvas.drawCircle(rightStart + dp(3f), dotY, dp(2.3f), fill)
             if (glitch > 0.5f) {
-                canvas.drawCircle(rightStart + dp(3f) - dp(1.2f) * glitch, dotY, dp(1.2f), fill.apply { color = Color.argb(110, 0, 194, 255) })
-                fill.color = accent
+                fill.color = Color.argb(130, 0, 225, 255)
+                canvas.drawCircle(rightStart + dp(3f) - dp(1.2f) * glitch, dotY, dp(1.2f), fill)
             }
             bold.textSize = h * 0.165f
             bold.textAlign = Paint.Align.LEFT
-            bold.color = if (glitch > 0.6f) mix(INK_SOFT, DARK_RED, 0.5f) else INK_SOFT
-            canvas.drawText("AI倾向 · 实时", rightStart + dp(9f), dp(18f), bold)
+            bold.color = softInk
+            val label = if (paused) "已暂停 · 继续" else "AI倾向 · 实时"
+            canvas.drawText(label, rightStart + dp(9f), dp(18f), bold)
 
             // 声波线条
             if (rightEdge - rightStart > dp(16f)) {
-                val waveCy = h * (if (pct >= th) 0.53f else 0.59f)
+                val waveCy = h * (if (alarm) 0.53f else 0.59f)
                 drawWaves(canvas, rightStart, rightEdge, waveCy, dp(7.5f), accent, pct, glitch, time)
             }
 
@@ -769,14 +834,14 @@ class OverlayDialView(
             val trackRight = rightEdge
             val trackY = h - dp(6.5f)
             stroke.strokeWidth = dp(2.0f)
-            stroke.color = if (pct >= th) Color.argb(120, 229, 72, 77) else Color.argb(105, 23, 38, 44)
+            stroke.color = if (alarm) Color.argb(140, 255, 255, 255) else Color.argb(105, 23, 38, 44)
             canvas.drawLine(trackLeft, trackY, trackRight, trackY, stroke)
-            val fillX = trackLeft + (trackRight - trackLeft) * (pct / 100f)
+            val fillX = trackLeft + (trackRight - trackLeft) * (if (paused) 0f else pct / 100f)
             stroke.color = accent
             canvas.drawLine(trackLeft, trackY, fillX, trackY, stroke)
             val tickX = trackLeft + (trackRight - trackLeft) * (th / 100f)
             stroke.strokeWidth = dp(2.2f)
-            stroke.color = if (pct >= th) RED else mix(INK_SOFT, RED, 0.35f)
+            stroke.color = if (alarm) Color.WHITE else mix(INK_SOFT, RED, 0.35f)
             canvas.drawLine(tickX, trackY - dp(2.2f), tickX, trackY + dp(2.2f), stroke)
 
             // 故障叠层
@@ -792,7 +857,7 @@ class OverlayDialView(
                     canvas.clipPath(path)
                     canvas.clipRect(0f, sy, w, sy + sh)
                     canvas.translate(off, 0f)
-                    ink.color = if (k == 0) Color.argb(125, 0, 194, 255) else Color.argb(135, 229, 48, 70)
+                    ink.color = if (k == 0) Color.argb(160, 0, 225, 255) else Color.argb(150, 45, 8, 12)
                     canvas.drawText(pctText, left, baseline, ink)
                     canvas.restore()
                 }
@@ -808,7 +873,10 @@ class OverlayDialView(
             val centerY = h / 2f
             val accent = accentFor(pct)
             val th = settings.threshold
+            val alarm = isAlarm(pct)
             val glitch = glitchFor(pct)
+            val softInk = if (alarm) Color.parseColor("#FFE4E4") else INK_SOFT
+            val mainInk = if (alarm) Color.WHITE else INK
 
             beginLayer(canvas, w, h)
             path.reset()
@@ -819,10 +887,10 @@ class OverlayDialView(
             val ringR = r - dp(7f)
             ovalRect.set(centerX - ringR, centerY - ringR, centerX + ringR, centerY + ringR)
             stroke.strokeWidth = dp(4.4f)
-            stroke.color = if (pct >= th) Color.argb(95, 229, 72, 77) else Color.argb(90, 23, 38, 44)
+            stroke.color = if (alarm) Color.argb(130, 255, 255, 255) else Color.argb(90, 23, 38, 44)
             canvas.drawArc(ovalRect, -90f, 360f, false, stroke)
             stroke.color = accent
-            if (pct > 0.4f) canvas.drawArc(ovalRect, -90f, 360f * pct / 100f, false, stroke)
+            if (!paused && pct > 0.4f) canvas.drawArc(ovalRect, -90f, 360f * pct / 100f, false, stroke)
 
             // 报警刻度
             val tickAngle = Math.toRadians((-90f + 360f * th / 100f).toDouble())
@@ -831,33 +899,41 @@ class OverlayDialView(
             val tx2 = centerX + cos(tickAngle).toFloat() * (ringR + dp(4.6f))
             val ty2 = centerY + sin(tickAngle).toFloat() * (ringR + dp(4.6f))
             stroke.strokeWidth = dp(1.8f)
-            stroke.color = if (pct >= th) RED else INK_SOFT
+            stroke.color = if (alarm) Color.WHITE else INK_SOFT
             canvas.drawLine(tx1, ty1, tx2, ty2, stroke)
 
             // 小标签
             bold.textAlign = Paint.Align.CENTER
             bold.textSize = dp(9.5f)
-            bold.color = INK_SOFT
-            canvas.drawText("AI倾向", centerX, centerY - r * 0.25f, bold)
+            bold.color = softInk
+            canvas.drawText(if (paused) "已暂停" else "AI倾向", centerX, centerY - r * 0.25f, bold)
 
             // 大数字
-            val pctText = pct.roundToInt().toString()
+            val pctText = if (paused) "暂停" else pct.roundToInt().toString()
             ink.textAlign = Paint.Align.CENTER
-            ink.textSize = r * 0.56f
-            ink.color = if (pct >= th) mix(INK, DARK_RED, 0.35f + 0.65f * glitch) else INK
+            ink.textSize = if (paused) r * 0.36f else r * 0.56f
+            ink.color = mainInk
             val fm = ink.fontMetrics
-            val baseline = centerY + r * 0.22f - (fm.ascent + fm.descent) / 2f
+            val baseline = centerY + (if (paused) r * 0.14f else r * 0.22f) - (fm.ascent + fm.descent) / 2f
             drawRgbText(canvas, pctText, centerX - dp(1.5f), baseline, ink, glitch, center = true)
-            body.textAlign = Paint.Align.LEFT
-            body.textSize = r * 0.20f
-            body.color = accent
-            val numW = ink.measureText(pctText)
-            canvas.drawText("%", centerX + numW * 0.5f - dp(0.5f), baseline - fm.descent * 0.5f, body)
+            if (!paused) {
+                body.textAlign = Paint.Align.LEFT
+                body.textSize = r * 0.20f
+                body.color = accent
+                val numW = ink.measureText(pctText)
+                canvas.drawText("%", centerX + numW * 0.5f - dp(0.5f), baseline - fm.descent * 0.5f, body)
+            }
 
             // 底部声波线条
             val waveLeft = centerX - r * 0.55f
             val waveRight = centerX + r * 0.55f
             drawWaves(canvas, waveLeft, waveRight, centerY + r * 0.60f, r * 0.10f, accent, pct, glitch, time)
+            if (paused) {
+                bold.textAlign = Paint.Align.CENTER
+                bold.textSize = dp(8.5f)
+                bold.color = Color.parseColor("#8D928C")
+                canvas.drawText("点按继续", centerX, centerY + r * 0.42f, bold)
+            }
 
             drawGlitchOverlay(canvas, w, h, pct, glitch, time, clipPathNeeded = true)
             if (glitch > 0.2f) {
@@ -871,7 +947,7 @@ class OverlayDialView(
                     canvas.clipRect(0f, sy, w, sy + sh)
                     canvas.translate(off, 0f)
                     ink.textAlign = Paint.Align.CENTER
-                    ink.color = if (k == 0) Color.argb(125, 0, 194, 255) else Color.argb(135, 229, 48, 70)
+                    ink.color = if (k == 0) Color.argb(160, 0, 225, 255) else Color.argb(150, 45, 8, 12)
                     canvas.drawText(pctText, centerX - dp(1.5f), baseline, ink)
                     canvas.restore()
                 }
@@ -880,26 +956,26 @@ class OverlayDialView(
         }
 
         private fun drawCardBaseCircle(canvas: Canvas, cx: Float, cy: Float, r: Float, pct: Float) {
+            val alarm = isAlarm(pct)
             val border = borderFor(pct)
             fill.color = bgFor(pct)
             canvas.drawCircle(cx, cy, r, fill)
-            fill.color = Color.argb(if (pct >= settings.threshold) 34 else 150, 255, 255, 255)
+            fill.color = Color.argb(when { alarm -> 46; paused -> 110; else -> 150 }, 255, 255, 255)
             canvas.drawCircle(cx, cy - r * 0.18f, r * 0.74f, fill)
             stroke.color = border
-            stroke.alpha = if (pct >= settings.threshold) 235 else 170
+            stroke.alpha = if (alarm) 255 else 170
             stroke.strokeWidth = dp(1.1f)
             canvas.drawCircle(cx, cy, r - dp(0.55f), stroke)
             stroke.alpha = 255
         }
 
-        // ---------------- 快捷操作条 ----------------
+        // ---------------- 快捷操作条（暂停/继续 · 设置 · 收起 · 回APP · 关闭） ----------------
         private fun drawQuick(canvas: Canvas, w: Float, h: Float, pct: Float) {
             val time = SystemClock.uptimeMillis()
             val radius = h / 2f
             val accent = accentFor(pct)
-            val th = settings.threshold
+            val alarm = isAlarm(pct)
             val glitch = glitchFor(pct)
-            val alarm = pct >= th
 
             beginLayer(canvas, w, h)
             buildCardPath(w, h, radius)
@@ -907,34 +983,51 @@ class OverlayDialView(
             drawGlitchOverlay(canvas, w, h, pct, glitch, time, clipPathNeeded = false)
 
             val padX = dp(5f)
-            val gap = dp(2f)
-            val cellW = (w - padX * 2f - gap * 3f) / 4f
-            val top = dp(0f)
+            val gap = dp(1.5f)
+            val cells = 5
+            val cellW = (w - padX * 2f - gap * (cells - 1)) / cells
             val iconCy = h * 0.35f
             val labelBaseline = h * 0.80f
-            val labels = arrayOf("设置", "收起", "回APP", "关闭")
+            val labels = arrayOf(if (paused) "继续" else "暂停", "设置", "收起", "回APP", "关闭")
+            val baseInk = if (alarm) Color.WHITE else INK_SOFT
 
-            for (i in 0..3) {
+            for (i in 0 until cells) {
                 val x0 = padX + i * (cellW + gap)
                 quickRects[i].set(x0, 0f, x0 + cellW, h)
                 val cx = x0 + cellW / 2f
-                val iconColor = when (i) {
-                    3 -> if (alarm) RED else INK_SOFT
-                    0 -> if (alarm) mix(INK_SOFT, RED, 0.45f) else INK_SOFT
-                    else -> INK_SOFT
+                val iconColor = when {
+                    alarm -> Color.WHITE
+                    i == 0 -> TEAL
+                    i == 4 -> mix(INK_SOFT, RED, 0.35f)
+                    else -> baseInk
                 }
                 stroke.color = iconColor
                 stroke.strokeWidth = dp(1.7f)
                 when (i) {
-                    0 -> drawGear(canvas, cx, iconCy, dp(5.2f), iconColor)
-                    1 -> { // 收起：向上的折线
+                    0 -> { // 暂停（双竖线） / 继续（播放三角）
+                        if (paused) {
+                            path.reset()
+                            path.moveTo(cx - dp(2.8f), iconCy - dp(4.6f))
+                            path.lineTo(cx + dp(4.2f), iconCy)
+                            path.lineTo(cx - dp(2.8f), iconCy + dp(4.6f))
+                            path.close()
+                            fill.color = iconColor
+                            canvas.drawPath(path, fill)
+                        } else {
+                            stroke.strokeWidth = dp(2.3f)
+                            canvas.drawLine(cx - dp(2.8f), iconCy - dp(4.2f), cx - dp(2.8f), iconCy + dp(4.2f), stroke)
+                            canvas.drawLine(cx + dp(2.8f), iconCy - dp(4.2f), cx + dp(2.8f), iconCy + dp(4.2f), stroke)
+                        }
+                    }
+                    1 -> drawGear(canvas, cx, iconCy, dp(5.0f), iconColor)
+                    2 -> { // 收起：向上的折线
                         path.reset()
                         path.moveTo(cx - dp(4.5f), iconCy + dp(2f))
                         path.lineTo(cx, iconCy - dp(2.4f))
                         path.lineTo(cx + dp(4.5f), iconCy + dp(2f))
                         canvas.drawPath(path, stroke)
                     }
-                    2 -> { // 回APP：圆角窗口 + 斜向箭头
+                    3 -> { // 回APP：圆角窗口 + 斜向箭头
                         val r2 = dp(4.6f)
                         path.reset()
                         path.addRoundRect(cx - r2, iconCy - r2, cx + r2, iconCy + r2, dp(1.8f), dp(1.8f), Path.Direction.CW)
@@ -947,17 +1040,17 @@ class OverlayDialView(
                         path.lineTo(cx + dp(2.3f), iconCy - dp(0.2f))
                         canvas.drawPath(path, stroke)
                     }
-                    3 -> {
+                    4 -> {
                         canvas.drawLine(cx - dp(3.8f), iconCy - dp(3.8f), cx + dp(3.8f), iconCy + dp(3.8f), stroke)
                         canvas.drawLine(cx + dp(3.8f), iconCy - dp(3.8f), cx - dp(3.8f), iconCy + dp(3.8f), stroke)
                     }
                 }
                 bold.textAlign = Paint.Align.CENTER
-                bold.textSize = h * 0.205f
+                bold.textSize = h * 0.20f
                 bold.color = iconColor
                 canvas.drawText(labels[i], cx, labelBaseline, bold)
-                if (i < 3) {
-                    stroke.color = Color.argb(46, 23, 38, 44)
+                if (i < cells - 1) {
+                    stroke.color = if (alarm) Color.argb(80, 255, 255, 255) else Color.argb(46, 23, 38, 44)
                     stroke.strokeWidth = dp(1f)
                     val dx = x0 + cellW + gap / 2f
                     canvas.drawLine(dx, h * 0.28f, dx, h * 0.72f, stroke)
@@ -966,10 +1059,10 @@ class OverlayDialView(
             // 底部细进度线
             val progY = h - dp(3f)
             stroke.strokeWidth = dp(2f)
-            stroke.color = Color.argb(95, 23, 38, 44)
+            stroke.color = if (alarm) Color.argb(90, 255, 255, 255) else Color.argb(95, 23, 38, 44)
             canvas.drawLine(radius * 0.6f, progY, w - radius * 0.6f, progY, stroke)
             stroke.color = accent
-            canvas.drawLine(radius * 0.6f, progY, radius * 0.6f + (w - radius * 1.2f) * (pct / 100f), progY, stroke)
+            canvas.drawLine(radius * 0.6f, progY, radius * 0.6f + (w - radius * 1.2f) * (if (paused) 0f else pct / 100f), progY, stroke)
             canvas.restore()
         }
 

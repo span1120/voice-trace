@@ -111,6 +111,9 @@ object LocalServer {
                     CaptureController.startFromStore(source, ws)
                 }
                 "stop" -> CaptureController.stopFromUi()
+                "pause" -> CaptureController.setPaused(true)
+                "resume" -> CaptureController.setPaused(false)
+                "toggle_pause" -> CaptureController.togglePaused()
                 "ping" -> ws.sendText("""{"type":"pong"}""")
             }
         } catch (e: Exception) {
@@ -297,12 +300,25 @@ object LocalServer {
         for (f in files) {
             val (dur, _) = wavInfo(f)
             val d = Date(f.lastModified())
-            arr.put(JSONObject()
+            val item = JSONObject()
                 .put("name", f.name)
                 .put("size", f.length())
                 .put("duration_s", dur)
                 .put("created_at", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(d))
-                .put("url", "/api/float/clips/" + java.net.URLEncoder.encode(f.name, "UTF-8").replace("+", "%20")))
+                .put("url", "/api/float/clips/" + java.net.URLEncoder.encode(f.name, "UTF-8").replace("+", "%20"))
+            // 区间测假录音会带一个同名 .json 旁注文件（score/verdict），档案列表直接展示分数
+            try {
+                val metaFile = File(f.absolutePath + ".json")
+                if (metaFile.isFile) {
+                    val meta = JSONObject(metaFile.readText())
+                    if (meta.optString("type") == "interval") {
+                        item.put("kind", "interval")
+                        item.put("interval_pct", meta.optDouble("interval_pct", 0.0))
+                        item.put("verdict", meta.optString("verdict"))
+                    }
+                }
+            } catch (_: Throwable) {}
+            arr.put(item)
         }
         return JSONObject().put("clips", arr).put("profile", "full")
     }

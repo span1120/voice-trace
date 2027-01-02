@@ -16,11 +16,13 @@ data class LiveUpdate(
     val active: Boolean,
     val stage: String,
     val text: String,
+    val paused: Boolean = false,
 )
 
 object CaptureController {
     @Volatile var source: CaptureSource = CaptureSource.MIC
     @Volatile var running: Boolean = false
+    @Volatile var paused: Boolean = false
     @Volatile var overlayVisible: Boolean = false
     @Volatile var projectionResultCode: Int = 0
     @Volatile var projectionData: Intent? = null
@@ -98,6 +100,7 @@ object CaptureController {
 
     private fun stopInternal(keepWs: Boolean) {
         running = false
+        paused = false
         if (!keepWs) {
             for (ws in wsList) ws.sendJson(JSONObject().put("type", "mic_stopped"))
             for (ws in wsList) ws.close()
@@ -108,9 +111,21 @@ object CaptureController {
 
     internal fun onServiceStopped() {
         running = false
+        paused = false
         for (ws in wsList) {
             if (!ws.closed) ws.sendJson(JSONObject().put("type", "mic_stopped"))
         }
+    }
+
+    /** Pause/resume without tearing down the foreground service or WebSocket. */
+    fun setPaused(p: Boolean): Boolean {
+        val svc = CaptureService.instance ?: return false
+        return svc.setPaused(p)
+    }
+
+    fun togglePaused(): Boolean {
+        val svc = CaptureService.instance ?: return false
+        return svc.setPaused(!paused)
     }
 
     fun broadcastJson(obj: JSONObject) {

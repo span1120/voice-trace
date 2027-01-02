@@ -24,13 +24,20 @@ object AnalysisJobs {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val exec = Executors.newSingleThreadExecutor { r -> Thread(r, "vt-analysis") }
 
-    fun start(file: File, displayName: String): String {
+    fun start(
+        file: File,
+        displayName: String,
+        maxWindows: Int = MAX_WINDOWS,
+        includeSofia: Boolean = true,
+        onDone: ((JSONObject) -> Unit)? = null,
+    ): String {
         val id = UUID.randomUUID().toString().take(12)
         val initial = JSONObject()
             .put("id", id).put("state", "queued").put("progress", 0).put("stage", "排队中")
             .put("name", displayName).toString()
         jobs[id] = Job(id, initial, file)
-        exec.execute { runJob(id, file, displayName) }
+        val mw = maxWindows.coerceIn(1, MAX_WINDOWS)
+        exec.execute { runJob(id, file, displayName, mw, includeSofia, onDone) }
         return id
     }
 
@@ -42,7 +49,14 @@ object AnalysisJobs {
         jobs[id]?.statusJson = obj.toString()
     }
 
-    private fun runJob(id: String, file: File, displayName: String) {
+    private fun runJob(
+        id: String,
+        file: File,
+        displayName: String,
+        maxWindows: Int,
+        includeSofia: Boolean,
+        onDone: ((JSONObject) -> Unit)?,
+    ) {
         val t0 = SystemClock.uptimeMillis()
         try {
             update(id, JSONObject().put("id", id).put("state", "running").put("progress", 5).put("stage", "解码音频…").put("name", displayName))
@@ -51,7 +65,7 @@ object AnalysisJobs {
             val dur = audio.size.toDouble() / Dsp.SR
             update(id, JSONObject().put("id", id).put("state", "running").put("progress", 12).put("stage", "生成分析窗口…").put("name", displayName))
 
-            val starts = makeStarts(audio.size)
+            val starts = makeStarts(audio.size, maxWindows)
             val windows = sliceWindows(audio, starts)
 
             ModelEngine.ensureLoaded()
@@ -77,7 +91,7 @@ object AnalysisJobs {
                         .put("stage", "声学取证窗口 ${i + 1}/${windows.size}…").put("name", displayName))
                 }
                 val w0 = SystemClock.uptimeMillis()
-                val sc = if (hasModel) ModelEngine.scoreWindow(w) else ModelEngine.WindowScore()
+                val sc = if (hasModel) ModelEngine.scoreWindow(w, includeSofia) else ModelEngine.WindowScore()
                 val wObj = JSONObject()
                     .put("index", i).put("t_s", Math.round(starts[i].toDouble() / Dsp.SR * 100.0) / 100.0)
                     .put("latency_ms", SystemClock.uptimeMillis() - w0)
@@ -185,7 +199,7 @@ object AnalysisJobs {
             val result = JSONObject()
                 .put("id", id).put("state", "done").put("progress", 100).put("stage", "完成").put("name", displayName)
                 .put("p_ai", overallPct).put("verdict", verdict).put("mode", mode)
-                .put("duration_s", round1(dur)).put("window_count", windows.size).put("max_windows", MAX_WINDOWS)
+                .put("duration_s", round1(dur)).put("window_count", windows.size).put("max_windows", maxWindows)
                 .put("models", models).put("sofia_available", sofCount > 0)
                 .put("dsp", JSONObject()
                     .put("index_avg", round1(dsp.indexAvg)).put("hf_damping", round1(dsp.hfDamping))
@@ -194,31 +208,40 @@ object AnalysisJobs {
                     .put("silence_ratio", round1(dsp.silenceRatio * 100.0)).put("dynamic_db", round1(dsp.dynamicDb)))
                 .put("evidence", evidence)
                 .put("windows", winArr)
-                .put("edition", "android-offline-1.43.0")
+                .put("edition", "android-offline-${AppUpdater.VERSION_NAME}")
                 .put("latency_ms", SystemClock.uptimeMillis() - t0)
-                .put("disclaimer", "结果由本机离线模型与声学旁证生成，仅作技术参考，不构成对个人或作品的定性结论。移动端抽取最多 $MAX_WINDOWS 个 4 秒窗口；视频画面/口型维度与同曲逐窗拼合不在本文件报告范围内。")
+                .put("disclaimer", "结果由本机离线模型与声学旁证生成，仅作技术参考，不构成对个人或作品的定性结论。移动端抽取最多 $maxWindows 个 4 秒窗口；视频画面/口型维度与同曲逐窗拼合不在本文件报告范围内。")
             update(id, result)
+            notifyDone(onDone, result)
         } catch (e: Throwable) {
             Log.e("AnalysisJobs", "job failed", e)
-            update(id, JSONObject().put("id", id).put("state", "error").put("progress", 100)
+            val err = JSONObject().put("id", id).put("state", "error").put("progress", 100)
                 .put("stage", "失败").put("name", displayName)
-                .put("detail", e.message ?: "分析失败：${e.javaClass.simpleName}"))
+                .put("detail", e.message ?: "分析失败：${e.javaClass.simpleName}")
+            update(id, err)
+            notifyDone(onDone, err)
         } finally {
             try { if (file.parentFile?.absolutePath == AppPaths.uploadsDir.absolutePath) file.delete() } catch (_: Exception) {}
         }
     }
 
-    private fun makeStarts(n: Int): List<Int> {
+    private fun notifyDone(onDone: ((JSONObject) -> Unit)?, result: JSONObject) {
+        if (onDone == null) return
+        try { onDone(JSONObject(result.toString())) } catch (e: Throwable) { Log.w("AnalysisJobs", "onDone failed: ${e.message}") }
+    }
+
+    private fun makeStarts(n: Int, maxWindows: Int): List<Int> {
         if (n <= WIN) return listOf(0)
         val all = ArrayList<Int>()
         var s = 0
         while (s <= n - WIN) { all.add(s); s += HOP }
         val last = n - WIN
         if (all.last() != last) all.add(last)
-        if (all.size <= MAX_WINDOWS) return all
+        if (all.size <= maxWindows) return all
+        if (maxWindows == 1) return listOf(all[all.size / 2])
         val out = LinkedHashSet<Int>()
-        for (i in 0 until MAX_WINDOWS) {
-            val idx = Math.round(i.toDouble() * (all.size - 1) / (MAX_WINDOWS - 1)).toInt()
+        for (i in 0 until maxWindows) {
+            val idx = Math.round(i.toDouble() * (all.size - 1) / (maxWindows - 1)).toInt()
             out.add(all[idx])
         }
         return out.toList()

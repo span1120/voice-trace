@@ -13,7 +13,7 @@ object LiveSuspicion {
     const val WINDOW = 12000     // 0.75 s
     const val HOP = 4000         // 0.25 s
     const val FIRST = 8000       // 0.50 s
-    const val ACTIVE_RMS = 0.006
+    const val ACTIVE_RMS = 0.0035
 
     private const val HF_MIX_LOW = 0.028
     private const val FLATNESS_HIGH = 0.048

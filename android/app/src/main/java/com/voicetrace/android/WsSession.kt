@@ -6,16 +6,31 @@ import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Minimal RFC6455 WebSocket session for localhost UI <-> native capture. */
+/**
+ * Minimal RFC6455 WebSocket session for localhost UI <-> native capture.
+ *
+ * The capture thread must never block on WebView socket writes: if the WebView is busy,
+ * backgrounded or throttled, a synchronous write would fill the socket buffer, stall audio
+ * capture, cause AudioRecord overruns (late recognition) and eventually ANR/crash. All
+ * outbound frames go through a small bounded queue drained by a dedicated daemon writer;
+ * when the UI lags, old binary PCM frames are dropped so the newest audio wins and control
+ * / score messages are never lost.
+ */
 class WsSession(
     private val socket: Socket,
     private val input: BufferedInputStream,
     private val output: OutputStream,
 ) {
+    private data class Frame(val opcode: Int, val payload: ByteArray)
+
     @Volatile var closed = false
         private set
-    private val lock = Any()
+    private val queue = LinkedBlockingDeque<Frame>(64)
+    private val writerStarted = AtomicBoolean(false)
+    @Volatile private var writer: Thread? = null
 
     fun handshake(key: String) {
         val guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -25,53 +40,102 @@ class WsSession(
             "Upgrade: websocket\r\n" +
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Accept: $accept\r\n\r\n"
-        synchronized(lock) {
-            output.write(resp.toByteArray(Charsets.US_ASCII))
-            output.flush()
-        }
+        output.write(resp.toByteArray(Charsets.US_ASCII))
+        output.flush()
+        startWriter()
     }
 
-    fun sendText(text: String) = sendFrame(0x1, text.toByteArray(Charsets.UTF_8))
+    private fun startWriter() {
+        if (!writerStarted.compareAndSet(false, true)) return
+        val t = Thread({ writeLoop() }, "vt-ws-writer")
+        t.isDaemon = true
+        writer = t
+        t.start()
+    }
+
+    fun sendText(text: String) = enqueue(0x1, text.toByteArray(Charsets.UTF_8))
 
     fun sendJson(obj: JSONObject) = sendText(obj.toString())
 
-    fun sendBinary(data: ByteArray) = sendFrame(0x2, data)
+    fun sendBinary(data: ByteArray) = enqueue(0x2, data)
 
-    fun sendPong(payload: ByteArray) = sendFrame(0xA, payload)
+    fun sendPong(payload: ByteArray) = enqueue(0xA, payload)
 
-    private fun sendFrame(opcode: Int, payload: ByteArray) {
+    private fun enqueue(opcode: Int, payload: ByteArray) {
         if (closed) return
+        val f = Frame(opcode, payload)
+        if (opcode == 0x2) {
+            if (!queue.offerLast(f)) {
+                dropOldestBinary()
+                queue.offerLast(f)
+            }
+            return
+        }
+        var guard = 0
+        while (!queue.offerLast(f) && guard < 12) {
+            if (!dropOldestBinary()) queue.pollFirst()
+            guard++
+        }
+    }
+
+    private fun dropOldestBinary(): Boolean {
+        val it = queue.iterator()
+        while (it.hasNext()) {
+            val x = it.next()
+            if (x.opcode == 0x2) {
+                it.remove()
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun writeLoop() {
         try {
-            synchronized(lock) {
-                output.write(0x80 or opcode)
-                when {
-                    payload.size < 126 -> output.write(payload.size)
-                    payload.size <= 0xFFFF -> {
-                        output.write(126)
-                        output.write((payload.size shr 8) and 0xFF)
-                        output.write(payload.size and 0xFF)
-                    }
-                    else -> {
-                        output.write(127)
-                        var len = payload.size.toLong()
-                        val bytes = ByteArray(8)
-                        for (i in 7 downTo 0) { bytes[i] = (len and 0xFF).toByte(); len = len shr 8 }
-                        output.write(bytes)
-                    }
+            while (!closed) {
+                val f = try { queue.take() } catch (_: InterruptedException) { break }
+                if (closed) break
+                writeFrameBlocking(f.opcode, f.payload)
+                // Drain a batch of queued frames but keep control/score ordering intact.
+                while (!closed) {
+                    val next = queue.pollFirst() ?: break
+                    writeFrameBlocking(next.opcode, next.payload)
                 }
-                output.write(payload)
-                output.flush()
             }
         } catch (_: Exception) {
             closed = true
+        } finally {
+            try { socket.close() } catch (_: Exception) {}
         }
+    }
+
+    private fun writeFrameBlocking(opcode: Int, payload: ByteArray) {
+        output.write(0x80 or opcode)
+        when {
+            payload.size < 126 -> output.write(payload.size)
+            payload.size <= 0xFFFF -> {
+                output.write(126)
+                output.write((payload.size shr 8) and 0xFF)
+                output.write(payload.size and 0xFF)
+            }
+            else -> {
+                output.write(127)
+                var len = payload.size.toLong()
+                val bytes = ByteArray(8)
+                for (i in 7 downTo 0) { bytes[i] = (len and 0xFF).toByte(); len = len shr 8 }
+                output.write(bytes)
+            }
+        }
+        output.write(payload)
+        output.flush()
     }
 
     fun close() {
         if (closed) return
         closed = true
-        try { sendFrame(0x8, ByteArray(0)) } catch (_: Exception) {}
+        queue.clear()
         try { socket.close() } catch (_: Exception) {}
+        try { writer?.interrupt() } catch (_: Exception) {}
     }
 
     /** Read frames until close; invokes onText for text frames. */
@@ -118,7 +182,9 @@ class WsSession(
         } catch (_: Exception) {
         } finally {
             closed = true
+            queue.clear()
             try { socket.close() } catch (_: Exception) {}
+            try { writer?.interrupt() } catch (_: Exception) {}
         }
     }
 }

@@ -5,18 +5,22 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Kotlin port of the desktop v1.53 LiveScoreStabilizer (speech/unknown branch):
- * recency-weighted 3-window stabilizer (0.70/0.20/0.10), 70% alarm / 60% release
- * hysteresis, 2-of-3 high-window confirmation, peak hold while confirmed, and
- * 2 inactive windows reset. Android has no Demucs vocal separation, but the same
- * model calibration, fusion weights and display stabilizer keep readings aligned.
+ * Latency-tuned port of the desktop v1.53 LiveScoreStabilizer (speech/unknown branch).
+ *
+ * Android's live loop cannot shorten the 4.04 s flagship window, so we keep the stabilizer
+ * responsive: a 2-window recency blend (0.72 newest / 0.28 previous), confirmation on two
+ * consecutive high windows (never a longer confirmation queue), and immediate release once
+ * the newest window or blend falls under the release line. There is no peak-hold: the meter
+ * follows the recency blend so a true->fake or fake->true transition visibly drops/rises as
+ * soon as fresh audio enters the window. Alarm 70% / release 60% hysteresis stays aligned
+ * with desktop and the overlay.
  */
 class LiveScoreStabilizer(
-    private val windowCount: Int = 3,
+    private val windowCount: Int = 2,
     val alarmOnPct: Double = 70.0,
     val alarmOffPct: Double = 60.0,
     private val minAlarmWindows: Int = 2,
-    private val recentWindows: Int = 3,
+    private val recentWindows: Int = 2,
     private val inactiveResetWindows: Int = 2,
 ) {
     data class Result(
@@ -48,7 +52,7 @@ class LiveScoreStabilizer(
 
     private fun recencyWeights(n: Int): DoubleArray = when (n) {
         1 -> doubleArrayOf(1.0)
-        2 -> doubleArrayOf(0.70 / 0.90, 0.20 / 0.90)
+        2 -> doubleArrayOf(0.72 / 1.0, 0.28 / 1.0)
         else -> doubleArrayOf(0.70, 0.20, 0.10)
     }
 
@@ -90,31 +94,37 @@ class LiveScoreStabilizer(
         activeUpdates++
         val stable = stableValue()
         var pending = false
-        val display: Double
-        if (!highConfirmed) {
-            if (p < alarmOnPct) {
-                alarm = false
-                display = if (prev != null && prev < alarmOnPct) min(stable, prev) else stable
-            } else {
-                val candidateOk = recentHighCount(recentWindows) >= minAlarmWindows
-                if (candidateOk && stable >= alarmOnPct) {
-                    highConfirmed = true
-                    alarm = true
-                    display = stable
-                } else {
-                    pending = true
-                    alarm = false
-                    display = prev ?: 0.0
-                }
-            }
-        } else {
+
+        if (highConfirmed) {
             if (p < alarmOffPct || stable < alarmOffPct) {
                 alarm = false
                 highConfirmed = false
             } else {
                 alarm = true
             }
-            display = if (highConfirmed && prev != null) max(stable, prev) else stable
+        } else {
+            if (p >= alarmOnPct) {
+                val candidateOk = recentHighCount(recentWindows) >= minAlarmWindows
+                if (candidateOk && stable >= alarmOnPct) {
+                    highConfirmed = true
+                    alarm = true
+                } else {
+                    pending = true
+                    alarm = false
+                }
+            } else {
+                alarm = false
+            }
+        }
+
+        val display = when {
+            // 单窗已冲高但还需连续 2 窗确认：把读数顶到报警线下方（69.9），
+            // 让用户立刻看到“数值在涨”，同时不越过 70 触发报警。
+            pending -> min(max(prev ?: 0.0, stable), alarmOnPct - 0.1).coerceAtLeast(0.0)
+            alarm -> stable
+            // While not alarm-confirmed never paint a value above the alarm line: a single
+            // high window mixed with a low window must not look like an alarm on the meter.
+            else -> min(stable, alarmOnPct - 0.1).coerceAtLeast(0.0)
         }
         lastScore = display
         return Result(

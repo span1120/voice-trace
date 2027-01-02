@@ -253,6 +253,27 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun setPaused(paused: Boolean): Boolean {
+            return try { CaptureService.instance?.setPaused(paused) ?: false } catch (_: Throwable) { false }
+        }
+
+        @JavascriptInterface
+        fun startInterval(): String {
+            return try {
+                val svc = CaptureService.instance
+                if (svc == null) JSONObject().put("ok", false).put("detail", "请先开始实时检测，再进行区间测假").toString()
+                else svc.startInterval().toString()
+            } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("detail", "启动区间测假失败：${e.message}").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelInterval(): Boolean {
+            return try { CaptureService.instance?.cancelIntervalFromUi() ?: false } catch (_: Throwable) { false }
+        }
+
+        @JavascriptInterface
         fun launchOverlay() {
             runOnUiThread {
                 if (CaptureService.instance == null || !CaptureController.running) {
@@ -316,6 +337,7 @@ class MainActivity : ComponentActivity() {
                 .put("overlayPermission", Settings.canDrawOverlays(this@MainActivity))
                 .put("playbackSupported", Build.VERSION.SDK_INT >= 29)
                 .put("running", CaptureController.running)
+                .put("paused", CaptureController.paused)
                 .put("source", CaptureController.source.key)
                 .put("version", AppUpdater.VERSION_NAME)
                 .put("versionCode", AppUpdater.VERSION_CODE).toString()

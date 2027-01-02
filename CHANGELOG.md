@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.54.0-android] — 2027-01-02
+
+### 安卓端 v1.54：修复真机反馈问题 + 区间测假 + 悬浮窗暂停/整页报警（versionCode 15400 / versionName 1.54.0-android）
+
+- **图标全铺满**：新增 Android 8+ 自适应图标（`mipmap-anydpi-v26/ic_launcher.xml`、`ic_launcher_round.xml`、`drawable/ic_launcher_foreground.png`、`colors.xml` 深海军蓝背景）与 mdpi–xxxhdpi 各密度方形 / 圆形 PNG；去掉旧图标白色圆角外底，Manifest 补 `roundIcon`。
+- **悬浮窗设置闪退（防御性修复）**：`OverlaySettingsView.kt` 移除 `androidx.appcompat.widget.SwitchCompat` 改用原生 `android.widget.Switch` + tint；把 `thresholdHint` 的创建提前到 `thresholdSeek` 之前，消除 `lateinit` 初始化顺序隐患；`OverlayDialView.openSettings()` 全程 `try/catch`，失败回退紧凑卡片并 toast；进入设置模式先构造面板再隐藏码表，延后窗口尺寸调整。
+- **去掉悬浮窗后多余圆角矩形**：窗口改为 `PixelFormat.TRANSPARENT`、`dimAmount = 0f`、`windowAnimations = 0`；`OverlayDialView` 与 `GaugeView` 显式透明背景；`onAttachedToWindow` 用 `post{}` 延后 `applyWindowSize`，避免 attach 期间 OEM WindowManager 重绘默认背景底板。
+- **悬浮窗暂停 / 继续**：快捷条扩为 5 格（暂停/继续 · 设置 · 收起 · 回 APP · 关闭），`CaptureController.setPaused/togglePaused`、`CaptureService.setPaused` 暂停时保留采集读流但丢弃音频、清环形缓存、重置稳定器、`modelEpoch++` 作废旧推理；码表显示「暂停 / 已暂停 · 点按继续」；WebView `live.html` 按钮同步变为「继续实时检测」，`mic_paused` / `pause/resume/toggle_pause` WS 控制互通。
+- **报警整页变红**：`renderHero` 在报警/高危时给 `body.live-body` 加 `alarm` 类；`android.css` 新增整页深红 + 扫描线故障主题（背景、品牌、主卡片白字白波、来源卡、按钮、区间入口、底部导航全部转红）；悬浮窗报警改为强红渐变底 + 白字 / 白波 / 白青故障条；回落 60% 以下恢复。
+- **更快、更稳的实时检测（识别慢 / 漏报 / 长时闪退排查）**：`WsSession.kt` 重写为非阻塞有界队列（64 帧）+ 专用写线程，采集线程不再被 WebSocket 写阻塞；`CaptureService` 用 `activeGen` 隔离旧采集线程；模型改为最新 4.04 秒窗口、每 0.25 秒尝试提交（`totalSamples - lastModelSubmitAt >= 4000`），单推理不排队；`ModelEngine.scoreWindow(wave, includeSofia=false)` 实时链路跳过 SOFIA；`LiveSuspicion.ACTIVE_RMS` 0.006→0.0035；`LiveScoreStabilizer` 重写为 2 窗近因加权（0.72/0.28）、连续 2 窗 ≥70 确认、单窗高分未确认时读数最高 69.9%、确认后最新窗 <60 或稳定分 <60 立即回落、去掉峰值保持。长时检测本身不会导致闪退，原闪退风险主要来自采集线程阻塞与反复启停的线程竞态。
+- **新增「区间测假」**：原生 `CaptureService.startInterval()` 在音频线程缓冲接下来 15 秒（240000 样本 @16 kHz）→ 写 `声鉴区间_yyyyMMdd_HHmmss.wav` 到录音档案 → `AnalysisJobs.start(..., maxWindows=5, includeSofia=false)` 分析 → 结果旁注 `<wav>.json`（`kind=interval / interval_pct / verdict`）供档案列表显示；`WaveIO.writeWav16` 写 16-bit 单声道 WAV；暂停 / 停采 / 切源 / 关弹层自动取消。WebView 新增「区间测假 · 15 秒」入口与底部弹层：圆环倒计时、进度条、转圈分析进度、结果大数字 / 分级 / 再测一次 / 查看完整报告 / 完成；档案新增「区间测假 78.1% · 可疑偏高」chip。
+- **版本**：`build.gradle.kts` 与 `AppUpdater.kt` 升级到 `1.54.0-android` / `15400`；`analyze.html`、`same.html`、`models.html`、`live.html`、`android_live.js` 版本引用同步；`AnalysisJobs` / `SameSongJobs` edition 统一读取 `AppUpdater.VERSION_NAME`。
+- **验证**：`:app:assembleDebug` 编译通过；`node --check static/android_live.js` 通过；CDP 移动端 390×844 视口 mock 截图验证正常 28% / 预警 62% / 报警整页红 88% / 暂停 / 区间录制 / 分析 / 结果 / 录音档案（新功能预览见 `design/安卓v1.54.0预览/`）。原生悬浮窗与设置面板未在真机实测，首次真机请按 README 自检顺序验证。
 ## [1.53.2-android] — 2027-01-02
 
 ### 安卓端界面与悬浮窗重做：白瓷轻卡 + 胶囊 / 圆形 + 设置交互（versionCode 15302 / versionName 1.53.2-android）

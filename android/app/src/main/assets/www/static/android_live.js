@@ -19,6 +19,7 @@
   const S = {
     running: false,
     starting: false,
+    paused: !!caps.paused,
     ws: null,
     source: 'mic',
     stage: 'idle',            // idle | starting | fast | model | stopped | error
@@ -51,7 +52,9 @@
     clipAudio: null,
     clipPlayingName: '',
     archiveOpen: false,
-    version: caps.version || '1.53.2-android',
+    interval: null,           // {state,id,clip,total,elapsed,jobId,p_ai,verdict,analysis,message}
+    intervalSheetOpen: false,
+    version: caps.version || '1.54.0-android',
     updateAvailable: false,
   };
 
@@ -150,7 +153,9 @@
     S.pct = 0; S.dispPct = 0; S.hasScore = false; S.active = false; S.level = 0; S.rms = null;
     S.silentStreak = 0; S.kind = null; S.models = {}; S.windowCount = 0; S.realCnt = 0; S.fakeCnt = 0;
     S.latency = null; S.alarmLatched = false; S.errorShort = ''; S.stoppedNote = '';
+    S.paused = false;
     S.roll = []; S.rollLen = 0;
+    resetIntervalOnStop();
   }
 
   function startLive() {
@@ -217,9 +222,10 @@
     if (S.recording) finishRecording(true, '已自动结束录制并存入档案');
     closeSocket();
     stopNativeCapture();
-    S.starting = false; S.running = false;
+    S.starting = false; S.running = false; S.paused = false;
     S.hasScore = false; S.active = false; S.level = 0; S.kind = null; S.alarmLatched = false;
     S.silentStreak = 0;
+    resetIntervalOnStop();
   }
 
   function stopLive(reason) {
@@ -239,21 +245,23 @@
     S.errorShort = text || '实时检测出现异常';
     closeSocket();
     stopNativeCapture();
-    S.starting = false; S.running = false; S.stage = 'error';
+    S.starting = false; S.running = false; S.paused = false; S.stage = 'error';
     S.hasScore = false; S.pct = 0; S.dispPct = 0; S.active = false; S.level = 0; S.kind = null; S.alarmLatched = false;
+    resetIntervalOnStop();
     updateAll();
     toast(S.errorShort, 'err');
   }
 
   function handleServiceStopped() {
     if (!S.running && !S.starting) return;
-    S.starting = false; S.running = false; S.hasScore = false; S.pct = 0; S.dispPct = 0;
+    S.starting = false; S.running = false; S.paused = false; S.hasScore = false; S.pct = 0; S.dispPct = 0;
     S.kind = null; S.active = false; S.level = 0; S.alarmLatched = false;
     S.stage = 'stopped';
     S.stoppedNote = S.windowCount > 0
       ? '本次复核 ' + S.windowCount + ' 窗 · 偏低 ' + S.realCnt + ' / 偏高 ' + S.fakeCnt
       : '实时采集已停止';
     closeSocket();
+    resetIntervalOnStop(true);
     updateAll();
     toast('实时采集已停止', 'warn');
   }
@@ -268,6 +276,9 @@
       case 'mic_fast': onFast(msg); break;
       case 'mic_kind': onKind(msg); break;
       case 'mic_window': onWindow(msg); break;
+      case 'mic_paused': onPaused(msg); break;
+      case 'interval_state': onIntervalState(msg); break;
+      case 'interval_tick': onIntervalTick(msg); break;
       case 'mic_error':
       case 'error':
         if (msg.fatal) failLive(msg.message || '实时检测出现异常');
@@ -280,8 +291,25 @@
     }
   }
 
+  function onPaused(msg) {
+    if (!S.running && !S.starting) return;
+    const paused = !!msg.paused;
+    S.paused = paused;
+    if (paused) {
+      S.stage = 'fast'; S.hasScore = false; S.pct = 0; S.dispPct = 0; S.active = false;
+      S.alarmLatched = false; S.silentStreak = 0; S.kind = null;
+      updateAll();
+      toast('已暂停识别 · 点悬浮窗或本页「继续」恢复', 'warn');
+    } else {
+      S.stage = 'fast'; S.hasScore = false; S.pct = 0; S.dispPct = 0; S.silentStreak = 0;
+      updateAll();
+      toast('继续识别中 · 重新采集首个复核窗口', '');
+    }
+  }
+
   function onFast(msg) {
     if (!S.running && !S.starting) return;
+    if (S.paused) return;
     if (S.stage === 'starting' && S.running) S.stage = 'fast';
     S.active = !!msg.active;
     if (msg.rms_db != null && isFinite(Number(msg.rms_db))) {
@@ -313,7 +341,7 @@
   }
 
   function onWindow(msg) {
-    if (!S.running) return;
+    if (!S.running || S.paused) return;
     const p = clamp(Number(msg.p_ai) || 0, 0, 100);
     S.stage = 'model'; S.hasScore = true; S.pct = p; S.silentStreak = 0;
     if (msg.latency_ms != null) S.latency = Number(msg.latency_ms);
@@ -350,6 +378,13 @@
       return { eyebrow: '正在启动 · CONNECTING', verdict: '正在连接本机采集，请稍候…', live: false };
     }
     if (!S.running) return { eyebrow: '等待开始 · STANDBY', verdict: '点击下方按钮开始实时检测', live: false };
+    if (S.paused) {
+      return {
+        eyebrow: '已暂停识别 · PAUSED',
+        verdict: '点「继续实时检测」或悬浮窗「继续」恢复识别',
+        live: false,
+      };
+    }
     if (!S.hasScore || S.stage !== 'model') {
       return {
         eyebrow: '实时监听中 · LISTENING',
@@ -377,6 +412,12 @@
     if (heroCache.tier !== tier) {
       heroCache.tier = tier;
       heroCard.setAttribute('data-tier', tier);
+    }
+    // 报警时整个 APP 界面进入红色故障风，不只是主卡片。
+    const pageAlarm = live && (tier === 'alarm' || tier === 'critical');
+    if (heroCache.pageAlarm !== pageAlarm) {
+      heroCache.pageAlarm = pageAlarm;
+      document.body.classList.toggle('alarm', pageAlarm);
     }
     setText($('heroEyebrow'), tierInfo.eyebrow);
     setText($('heroVerdict'), tierInfo.verdict);
@@ -427,12 +468,21 @@
     const btn = $('btnLive');
     if (btn) {
       btn.classList.toggle('starting', S.starting);
-      btn.classList.toggle('running', S.running);
+      btn.classList.toggle('running', S.running && !S.paused);
+      btn.classList.toggle('paused', S.running && S.paused);
       btn.disabled = S.starting;
-      setText($('btnLiveTxt'), S.starting ? '正在启动…' : (S.running ? '停止实时检测' : '开始实时检测'));
+      setText($('btnLiveTxt'), S.starting ? '正在启动…'
+        : (S.running ? (S.paused ? '继续实时检测' : '停止实时检测') : '开始实时检测'));
     }
     const overlayBtn = $('btnOverlay');
     if (overlayBtn) overlayBtn.classList.toggle('active', S.running);
+    const intervalBtn = $('btnInterval');
+    if (intervalBtn) {
+      const busy = !!(S.interval && (S.interval.state === 'recording' || S.interval.state === 'analyzing'));
+      intervalBtn.disabled = !S.running || S.starting || S.paused || busy;
+      intervalBtn.classList.toggle('busy', busy);
+      intervalBtn.classList.toggle('paused', S.running && S.paused);
+    }
     updateRecUI();
   }
 
@@ -474,7 +524,7 @@
   function tick(now) {
     const dt = Math.min(0.05, Math.max(0.004, (now - lastFrame) / 1000));
     lastFrame = now;
-    const target = S.hasScore && S.running ? S.pct : 0;
+    const target = S.hasScore && S.running && !S.paused ? S.pct : 0;
     const ease = Math.min(1, dt * 5.5);
     S.dispPct += (target - S.dispPct) * ease;
     if (Math.abs(target - S.dispPct) < 0.05) S.dispPct = target;
@@ -598,7 +648,7 @@
     const sec = S.rollLen / SR;
     if (recBtn) {
       recBtn.classList.toggle('recording', S.recording);
-      recBtn.disabled = !S.recording && (!S.running || S.starting);
+      recBtn.disabled = !S.recording && (!S.running || S.starting || S.paused);
       setText($('recText'), S.recording ? '停止 ' + fmtClock((performance.now() - S.recStartedAt) / 1000) : '录制');
     }
     if (saveBtn) saveBtn.disabled = S.clipBusy || sec < 0.35;
@@ -679,7 +729,15 @@
       const nm = document.createElement('div'); nm.className = 'clip-name'; nm.textContent = c.name; nm.title = c.name;
       const sub = document.createElement('div'); sub.className = 'clip-sub';
       sub.textContent = fmtDur(c.duration_s) + ' · ' + fmtSize(c.size) + ' · ' + (c.created_at || '');
-      meta.appendChild(nm); meta.appendChild(sub);
+      meta.appendChild(nm);
+      if (c.kind === 'interval' && c.interval_pct != null && isFinite(Number(c.interval_pct))) {
+        const chip = document.createElement('div');
+        const pct = Number(c.interval_pct);
+        chip.className = 'clip-interval-chip' + (pct >= ALARM_ON ? ' alarm' : '');
+        chip.textContent = '区间测假 ' + pct.toFixed(1) + '%' + (c.verdict ? ' · ' + String(c.verdict).split(' · ')[0] : '');
+        meta.appendChild(chip);
+      }
+      meta.appendChild(sub);
       const btns = document.createElement('div'); btns.className = 'clip-btns';
       const bPlay = document.createElement('button');
       const playing = S.clipPlayingName === c.name;
@@ -719,11 +777,271 @@
   }
 
   // ------------------------------------------------------------------ //
+  // 区间测假：录制接下来的 15 秒 → 转圈分析 → 显示可疑度并入档案
+  // ------------------------------------------------------------------ //
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+  }
+
+  function resetIntervalOnStop(silent) {
+    S.interval = null;
+    if (S.intervalSheetOpen) {
+      S.intervalSheetOpen = false;
+      const mask = $('intervalMask');
+      if (mask) mask.classList.add('hidden');
+    }
+    if (!silent) updateButtons();
+  }
+
+  function openIntervalSheet() {
+    S.intervalSheetOpen = true;
+    const mask = $('intervalMask');
+    if (mask) mask.classList.remove('hidden');
+    renderIntervalSheet();
+  }
+
+  function closeIntervalSheet() {
+    const iv = S.interval;
+    if (iv && iv.state === 'recording') {
+      if (window.NativeBridge && window.NativeBridge.cancelInterval) {
+        try { window.NativeBridge.cancelInterval(); } catch (e) { /* ignore */ }
+      }
+      S.interval = null;
+    }
+    S.intervalSheetOpen = false;
+    const mask = $('intervalMask');
+    if (mask) mask.classList.add('hidden');
+    if (iv && (iv.state === 'done' || iv.state === 'error' || iv.state === 'cancelled')) S.interval = null;
+    updateButtons();
+  }
+
+  function intervalStateTitle(state) {
+    if (state === 'recording') return '区间测假 · 录制中';
+    if (state === 'analyzing') return '区间测假 · 分析中';
+    if (state === 'done') return '区间测假 · 结果';
+    return '区间测假';
+  }
+
+  function intervalVerdict(pct, fallback) {
+    if (fallback) return fallback;
+    if (pct >= 80) return '高度可疑';
+    if (pct >= 70) return '可疑偏高';
+    if (pct >= 50) return '需要留意';
+    if (pct >= 30) return '可疑度偏低';
+    return '暂未见异常';
+  }
+
+  function renderIntervalSheet() {
+    const iv = S.interval;
+    const body = $('intervalBody');
+    if (!body) return;
+    const title = $('intervalTitle');
+    const state = iv ? iv.state : 'recording';
+    if (title) setText(title, intervalStateTitle(state));
+    if (!iv) {
+      body.innerHTML = '<div class="iv-empty">准备就绪</div>';
+      return;
+    }
+    const clip = escHtml(iv.clip || '');
+    if (iv.state === 'recording') {
+      const total = Number(iv.total) || 15;
+      const elapsed = clamp(Number(iv.elapsed) || 0, 0, total);
+      const remain = Math.max(0, total - elapsed);
+      const p = clamp(elapsed / total * 100, 0, 100);
+      body.innerHTML =
+        '<div class="iv-rec">' +
+          '<div class="iv-ring" style="--p:' + p.toFixed(1) + '%">' +
+            '<div class="iv-ring-in"><b>' + remain.toFixed(1) + '</b><span>秒</span></div>' +
+          '</div>' +
+          '<div class="iv-rec-title">正在录制接下来的 15 秒…</div>' +
+          '<div class="iv-rec-sub">请保持视频 / 音乐播放。录制完成后会自动转圈分析，并把这段录音存入档案。</div>' +
+          '<div class="iv-bar"><i style="width:' + p.toFixed(1) + '%"></i></div>' +
+          '<div class="iv-clip">将保存为：' + clip + '</div>' +
+          '<button class="btn iv-primary ghost" type="button" data-act="cancel">取消录制</button>' +
+        '</div>';
+      return;
+    }
+    if (iv.state === 'analyzing') {
+      const an = iv.analysis || {};
+      const prog = clamp(Number(an.progress) || 0, 0, 100);
+      const stage = escHtml(an.stage || '正在读取 15 秒录音…');
+      body.innerHTML =
+        '<div class="iv-analyzing">' +
+          '<div class="iv-spinner" aria-label="分析中"><i></i></div>' +
+          '<div class="iv-rec-title">正在分析这段 15 秒录音…</div>' +
+          '<div class="iv-rec-sub" id="ivStage">' + stage + '</div>' +
+          '<div class="iv-bar"><i style="width:' + prog.toFixed(1) + '%"></i></div>' +
+          '<div class="iv-clip">录音已保存到档案：' + clip + '</div>' +
+        '</div>';
+      return;
+    }
+    if (iv.state === 'done') {
+      const pct = clamp(Number(iv.p_ai) || 0, 0, 100);
+      const tier = pct >= ALARM_CRIT ? 'critical' : (pct >= ALARM_ON ? 'alarm' : (pct >= 50 ? 'warn' : 'normal'));
+      const verdict = escHtml(intervalVerdict(pct, iv.verdict));
+      const canRetry = S.running && !S.paused && !S.starting;
+      body.innerHTML =
+        '<div class="iv-result" data-tier="' + tier + '">' +
+          '<div class="iv-result-top">' +
+            '<div class="iv-score"><b>' + pct.toFixed(1) + '</b><span>%</span></div>' +
+            '<div class="iv-result-meta"><div class="iv-verdict">' + verdict + '</div>' +
+              '<div class="iv-sub">区间 AI 倾向可疑度</div>' +
+              '<div class="iv-sub">最多抽取 5 个 4 秒窗口 · 端侧模型分析</div></div>' +
+          '</div>' +
+          '<div class="iv-bar ' + tier + '"><i style="width:' + pct.toFixed(1) + '%"></i></div>' +
+          '<div class="iv-saved">已自动存入录音档案 · ' + clip + '</div>' +
+          '<div class="iv-actions">' +
+            '<button class="btn iv-primary" type="button" data-act="retry"' + (canRetry ? '' : ' disabled') + '>' +
+              (canRetry ? '再测一次' : (S.paused ? '已暂停，先继续识别' : '再测一次')) + '</button>' +
+            '<button class="btn iv-secondary" type="button" data-act="report">查看完整报告</button>' +
+            '<button class="btn iv-secondary" type="button" data-act="close">完成</button>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+    const msg = escHtml(iv.message || (iv.state === 'cancelled' ? '区间测假已取消' : '分析失败，请重试'));
+    body.innerHTML =
+      '<div class="iv-error">' +
+        '<div class="iv-error-ico">!</div>' +
+        '<div class="iv-rec-title">' + (iv.state === 'cancelled' ? '已取消' : '没有完成分析') + '</div>' +
+        '<div class="iv-rec-sub">' + msg + '</div>' +
+        '<button class="btn iv-secondary" type="button" data-act="close">关闭</button>' +
+      '</div>';
+  }
+
+  function startIntervalTest() {
+    if (!ANDROID) { toast('区间测假请在安卓 APP 内使用', 'warn'); return; }
+    if (!S.running || S.starting) { toast('请先开始实时检测，再进行区间测假', 'warn'); return; }
+    if (S.paused) { toast('已暂停识别，请先点「继续实时检测」', 'warn'); return; }
+    if (S.interval && (S.interval.state === 'recording' || S.interval.state === 'analyzing')) {
+      toast('正在进行区间测假，请等待完成', 'warn'); return;
+    }
+    let res = null;
+    try { res = JSON.parse(window.NativeBridge.startInterval() || '{}'); } catch (e) { res = null; }
+    if (!res || !res.ok) { toast((res && res.detail) || '启动区间测假失败', 'warn'); return; }
+    S.interval = {
+      state: 'recording', id: res.id, clip: res.clip,
+      total: Number(res.total_s) || 15, elapsed: 0, message: '',
+    };
+    openIntervalSheet();
+    updateButtons();
+  }
+
+  function applyIntervalDone(iv, d) {
+    iv.state = 'done';
+    iv.p_ai = clamp(Number(d.p_ai) || 0, 0, 100);
+    iv.verdict = d.verdict || '';
+    iv.analysis = d;
+    if (S.interval !== iv) return;
+    if (S.intervalSheetOpen) renderIntervalSheet();
+    updateButtons();
+    loadClips(true);
+    const pct = iv.p_ai;
+    toast('区间测假完成：' + pct.toFixed(1) + '% · ' + intervalVerdict(pct, iv.verdict), pct >= ALARM_ON ? 'err' : '');
+  }
+
+  function onIntervalState(msg) {
+    const state = msg.state;
+    const id = msg.id || '';
+    if (state === 'recording') {
+      if (!S.interval || S.interval.id !== id) {
+        S.interval = { state: 'recording', id: id, clip: msg.clip || '', total: Number(msg.total_s) || 15, elapsed: 0, message: '' };
+      } else {
+        S.interval.state = 'recording';
+        S.interval.clip = msg.clip || S.interval.clip;
+        S.interval.total = Number(msg.total_s) || S.interval.total;
+      }
+      openIntervalSheet();
+      updateButtons();
+      return;
+    }
+    if (!S.interval || (id && S.interval.id && S.interval.id !== id)) {
+      // A foreign interval event (e.g. after page reload): still show result once done.
+      if (state === 'done') {
+        S.interval = { state: 'done', id: id, clip: msg.clip || '', p_ai: Number(msg.p_ai) || 0, verdict: msg.verdict || '', analysis: null };
+        openIntervalSheet(); updateButtons(); loadClips(true);
+      }
+      return;
+    }
+    if (state === 'cancelled') {
+      S.interval.state = 'cancelled';
+      S.interval.message = msg.message || '区间测假已取消';
+      if (S.intervalSheetOpen) renderIntervalSheet();
+      updateButtons();
+      toast(S.interval.message, 'warn');
+    } else if (state === 'analyzing') {
+      // 结果事件可能先于 analyzing 到达（模型已就绪时分析很快），不要回退已完成状态。
+      if (S.interval.state === 'done' || S.interval.state === 'error') return;
+      S.interval.state = 'analyzing';
+      S.interval.jobId = msg.job_id || '';
+      S.interval.clip = msg.clip || S.interval.clip;
+      if (S.intervalSheetOpen) renderIntervalSheet();
+      updateButtons();
+      pollIntervalJob();
+    } else if (state === 'done') {
+      applyIntervalDone(S.interval, msg);
+    } else if (state === 'error') {
+      S.interval.state = 'error';
+      S.interval.message = msg.message || '分析失败，请重试';
+      if (S.intervalSheetOpen) renderIntervalSheet();
+      updateButtons();
+      toast(S.interval.message, 'err');
+    }
+  }
+
+  function onIntervalTick(msg) {
+    const iv = S.interval;
+    if (!iv || iv.id !== msg.id || iv.state !== 'recording') return;
+    iv.elapsed = Number(msg.elapsed_s) || 0;
+    if (msg.total_s) iv.total = Number(msg.total_s) || iv.total;
+    if (S.intervalSheetOpen) renderIntervalSheet();
+  }
+
+  let intervalPollTimer = 0;
+  async function pollIntervalJob() {
+    clearTimeout(intervalPollTimer);
+    const iv = S.interval;
+    if (!iv || iv.state !== 'analyzing' || !iv.jobId) return;
+    try {
+      const r = await fetch('/api/analysis/status?id=' + encodeURIComponent(iv.jobId), { cache: 'no-store' });
+      const d = await r.json().catch(() => ({}));
+      if (S.interval !== iv || iv.state !== 'analyzing') return;
+      if (d && d.state === 'done') { applyIntervalDone(iv, d); return; }
+      if (d && d.state === 'error') {
+        iv.state = 'error'; iv.message = d.detail || d.stage || '分析失败';
+        if (S.intervalSheetOpen) renderIntervalSheet();
+        updateButtons();
+        toast(iv.message, 'err');
+        return;
+      }
+      if (d && (d.stage || d.progress != null)) {
+        iv.analysis = d;
+        if (S.intervalSheetOpen) renderIntervalSheet();
+      }
+    } catch (e) { /* transient; keep polling */ }
+    if (S.interval === iv && iv.state === 'analyzing') {
+      intervalPollTimer = setTimeout(pollIntervalJob, 450);
+    }
+  }
+
+  function resumeLive() {
+    if (!S.running || !S.paused) return;
+    S.paused = false; S.stage = 'fast'; S.hasScore = false; S.pct = 0; S.dispPct = 0; S.silentStreak = 0;
+    S.alarmLatched = false; S.errorShort = '';
+    updateAll();
+    toast('继续识别中 · 重新采集首个复核窗口', '');
+    try { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: 'resume' })); } catch (e) { /* ignore */ }
+    try { if (window.NativeBridge && window.NativeBridge.setPaused) window.NativeBridge.setPaused(false); } catch (e) { /* ignore */ }
+  }
+
+  // ------------------------------------------------------------------ //
   // 版本与更新提示
   // ------------------------------------------------------------------ //
   function setVerText(text) { setText($('verText'), text); }
   function refreshVersion() {
-    const v = String(S.version || '1.53.2-android').replace(/-android$/, '');
+    const v = String(S.version || '1.54.0-android').replace(/-android$/, '');
     setVerText('v' + v);
     const dot = $('verDot');
     if (dot) dot.classList.toggle('hidden', !S.updateAvailable);
@@ -772,8 +1090,25 @@
   // ------------------------------------------------------------------ //
   $('btnLive').addEventListener('click', () => {
     if (S.starting) return;
+    if (S.running && S.paused) { resumeLive(); return; }
     if (S.running) { stopLive('user'); toast('已停止实时检测', ''); }
     else startLive();
+  });
+  $('btnInterval').addEventListener('click', startIntervalTest);
+  $('intervalClose').addEventListener('click', closeIntervalSheet);
+  $('intervalMask').addEventListener('click', (e) => { if (e.target === $('intervalMask')) closeIntervalSheet(); });
+  $('intervalBody').addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!btn) return;
+    const act = btn.getAttribute('data-act');
+    const iv = S.interval;
+    if (act === 'cancel') { closeIntervalSheet(); }
+    else if (act === 'retry') { closeIntervalSheet(); startIntervalTest(); }
+    else if (act === 'report') {
+      const clip = iv && iv.clip;
+      if (clip && window.NativeBridge && window.NativeBridge.openAnalyze) window.NativeBridge.openAnalyze(clip);
+      else toast('请在录音档案中打开该录音', 'warn');
+    } else if (act === 'close') { closeIntervalSheet(); }
   });
   $('btnOverlay').addEventListener('click', () => {
     if (!S.running) { toast('请先开始实时检测，再开启悬浮窗', 'warn'); return; }
