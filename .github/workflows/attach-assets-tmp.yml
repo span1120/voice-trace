@@ -1,0 +1,293 @@
+name: attach-assets-tmp
+
+on:
+  push:
+    branches: [assets-upload-v1550]
+
+permissions:
+  contents: write
+
+jobs:
+  apk-a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download apk 00-04
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          apk_00.bin https://aka.doubaocdn.com/s/tOeD8ubOzm
+          apk_01.bin https://aka.doubaocdn.com/s/2vdgHrqVVN
+          apk_02.bin https://aka.doubaocdn.com/s/GJRKs8KU9s
+          apk_03.bin https://aka.doubaocdn.com/s/zfiSxJLVe6
+          apk_04.bin https://aka.doubaocdn.com/s/CUe5NZka7p
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-part-a
+          path: dl/apk_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  apk-b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download apk 05-09
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          apk_05.bin https://aka.doubaocdn.com/s/xgZGxvDBjS
+          apk_06.bin https://aka.doubaocdn.com/s/a87CI6cVZm
+          apk_07.bin https://aka.doubaocdn.com/s/rrBmxMwmTf
+          apk_08.bin https://aka.doubaocdn.com/s/Z0JTp9w8Sk
+          apk_09.bin https://aka.doubaocdn.com/s/xWlAtc63VL
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-part-b
+          path: dl/apk_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  apk-c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download apk 10-14
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          apk_10.bin https://aka.doubaocdn.com/s/bUDXrKjNKO
+          apk_11.bin https://aka.doubaocdn.com/s/b3QpnnGHlq
+          apk_12.bin https://aka.doubaocdn.com/s/cNXJbLYv3d
+          apk_13.bin https://aka.doubaocdn.com/s/lfx9RX28pn
+          apk_14.bin https://aka.doubaocdn.com/s/zFPCj2HMyy
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-part-c
+          path: dl/apk_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  apk-d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download apk 15-18
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          apk_15.bin https://aka.doubaocdn.com/s/NS2pQV5QCA
+          apk_16.bin https://aka.doubaocdn.com/s/LWhUZXB3NH
+          apk_17.bin https://aka.doubaocdn.com/s/jCPu6qO9lG
+          apk_18.bin https://aka.doubaocdn.com/s/c8IDO3SaSq
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-part-d
+          path: dl/apk_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  zip-a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download zip 00-04
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          zip_00.bin https://aka.doubaocdn.com/s/T9zSXxVgYd
+          zip_01.bin https://aka.doubaocdn.com/s/lYnILUXMBR
+          zip_02.bin https://aka.doubaocdn.com/s/LLhWbAQYG6
+          zip_03.bin https://aka.doubaocdn.com/s/9UMgJtcwBb
+          zip_04.bin https://aka.doubaocdn.com/s/aOAYBVEQV3
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-part-a
+          path: dl/zip_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  zip-b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download zip 05-09
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          zip_05.bin https://aka.doubaocdn.com/s/DDh2V6Enjg
+          zip_06.bin https://aka.doubaocdn.com/s/oaVu5zydHs
+          zip_07.bin https://aka.doubaocdn.com/s/jwUC8ypb07
+          zip_08.bin https://aka.doubaocdn.com/s/pJN4V8Upo9
+          zip_09.bin https://aka.doubaocdn.com/s/1d6nLcWqxE
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-part-b
+          path: dl/zip_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  zip-c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download zip 10-13
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          zip_10.bin https://aka.doubaocdn.com/s/qS205uOmL4
+          zip_11.bin https://aka.doubaocdn.com/s/VQUPRNfIcN
+          zip_12.bin https://aka.doubaocdn.com/s/W5c9b4uTcz
+          zip_13.bin https://aka.doubaocdn.com/s/R5dvgsyFsd
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-part-c
+          path: dl/zip_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  zip-d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download zip 14-17
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          cat > dl/parts.txt <<'EOF'
+          zip_14.bin https://aka.doubaocdn.com/s/l5GsZ8A6yj
+          zip_15.bin https://aka.doubaocdn.com/s/Wg35sbjyRW
+          zip_16.bin https://aka.doubaocdn.com/s/QuZu2UkqlX
+          zip_17.bin https://aka.doubaocdn.com/s/pt1SQUk8F7
+          EOF
+          start=$(date +%s)
+          while read -r part url; do
+            echo "== $part =="
+            curl -fL --http1.1 --connect-timeout 20 --max-time 600 --retry 5 --retry-delay 6 --retry-all-errors -sS -o "dl/$part" "$url"
+            echo "$part $(stat -c%s "dl/$part") bytes at $(( $(date +%s) - start ))s"
+          done < dl/parts.txt
+          ls dl/*.bin | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip-part-d
+          path: dl/zip_*.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  finalize:
+    needs: [apk-a, apk-b, apk-c, apk-d, zip-a, zip-b, zip-c, zip-d]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*-part-*"
+          merge-multiple: true
+          path: dl
+      - name: Reassemble and verify both assets
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, hashlib, glob
+          def build(pattern, count, prefix, out, size, sha):
+              parts = sorted(glob.glob(pattern))
+              names = [os.path.basename(p) for p in parts]
+              expect = [f"{prefix}{i:02d}.bin" for i in range(count)]
+              print(out, "parts:", len(parts), names[:1], names[-1:], flush=True)
+              assert names == expect, f"missing or extra parts: {set(expect) ^ set(names)}"
+              h = hashlib.sha256()
+              with open(out, "wb") as w:
+                  for n in parts:
+                      with open(n, "rb") as r:
+                          while True:
+                              b = r.read(8 * 1024 * 1024)
+                              if not b: break
+                              w.write(b); h.update(b)
+              assert os.path.getsize(out) == size, f"size mismatch: {os.path.getsize(out)} != {size}"
+              assert h.hexdigest() == sha, f"sha mismatch: {h.hexdigest()}"
+              print(f"{out}: {size} bytes sha256={sha} OK", flush=True)
+          build("dl/apk_*.bin", 19, "apk_", "VoiceTrace-Android-v1.55.0.apk", 1273460269, "9f8675e79cb29a9cd087039b46c825de2baa5c8fe6bcd552cec2635315404dcf")
+          build("dl/zip_*.bin", 18, "zip_", "VoiceTrace-v1.55.0-all-platforms.zip", 1150480950, "a1e3af8b52289d00ed8a159a607cbef53f7a23237fab6bd1e4852f085896b5f6")
+          print("ALL CHECKSUMS OK", flush=True)
+          PY
+          rm -rf dl
+          printf "%s  %s\n" "9f8675e79cb29a9cd087039b46c825de2baa5c8fe6bcd552cec2635315404dcf" "VoiceTrace-Android-v1.55.0.apk" > "VoiceTrace-Android-v1.55.0.apk.sha256"
+          printf "%s  %s\n" "a1e3af8b52289d00ed8a159a607cbef53f7a23237fab6bd1e4852f085896b5f6" "VoiceTrace-v1.55.0-all-platforms.zip" > "VoiceTrace-v1.55.0-all-platforms.zip.sha256"
+      - name: Upload both assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload v1.55.0-android "VoiceTrace-Android-v1.55.0.apk" "VoiceTrace-Android-v1.55.0.apk.sha256" "VoiceTrace-v1.55.0-all-platforms.zip" "VoiceTrace-v1.55.0-all-platforms.zip.sha256" --repo "${{ github.repository }}" --clobber
+          gh release view v1.55.0-android --repo "${{ github.repository }}" --json assets --jq '.assets[] | select(.name=="VoiceTrace-Android-v1.55.0.apk" or .name=="VoiceTrace-v1.55.0-all-platforms.zip") | "\(.name) \(.size) bytes"'
