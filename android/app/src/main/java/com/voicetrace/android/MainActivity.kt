@@ -273,11 +273,29 @@ class MainActivity : ComponentActivity() {
             return try { CaptureService.instance?.cancelIntervalFromUi() ?: false } catch (_: Throwable) { false }
         }
 
+        /** v1.55：在已启动的服务/连接上直接开始新的一次 15 秒检测（麦克风），不用重建 WebSocket。 */
+        @JavascriptInterface
+        fun startDetection(): String {
+            return try {
+                val svc = CaptureService.instance
+                if (svc == null) JSONObject().put("ok", false).put("detail", "服务未启动，请重新点开始检测").toString()
+                else svc.startNewDetection().toString()
+            } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("detail", "启动检测失败：${e.message}").toString()
+            }
+        }
+
+        /** APP 用户点「完成 / 再测 / 关闭」时主动停止报警震动 */
+        @JavascriptInterface
+        fun stopAlarm(): Boolean {
+            return try { CaptureService.instance?.stopAlarmFromUi() ?: false } catch (_: Throwable) { false }
+        }
+
         @JavascriptInterface
         fun launchOverlay() {
             runOnUiThread {
                 if (CaptureService.instance == null || !CaptureController.running) {
-                    eval("window.__vtOverlayReady && window.__vtOverlayReady(false, '请先开始实时检测，再开启悬浮码表')")
+                    eval("window.__vtOverlayReady && window.__vtOverlayReady(false, '请先开始检测，再开启悬浮窗')")
                     return@runOnUiThread
                 }
                 if (!Settings.canDrawOverlays(this@MainActivity)) {

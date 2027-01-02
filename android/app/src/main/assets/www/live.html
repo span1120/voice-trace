@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>声鉴 VoiceTrace · 实时检测</title>
+<title>声鉴 VoiceTrace · 15 秒检测</title>
 <link rel="icon" href="/static/assets/favicon-32.png">
-<link rel="stylesheet" href="/static/android.css?v=1.54.0">
+<link rel="stylesheet" href="/static/android.css?v=1.55.0">
 </head>
 <body class="live-body">
 <div class="live-app">
@@ -20,7 +20,7 @@
       </div>
     </div>
     <button class="ver-chip" id="btnVer" type="button" aria-label="版本与更新">
-      <span id="verText">v1.54.0</span>
+      <span id="verText">v1.55.0</span>
       <i class="ver-new hidden" id="verDot">新</i>
     </button>
   </header>
@@ -43,7 +43,7 @@
         <span class="score-num" id="scoreNum">--</span><span class="score-pct" id="scorePct">%</span>
       </div>
       <div class="hero-label">AI 倾向可疑度</div>
-      <div class="hero-verdict" id="heroVerdict">点击下方按钮开始实时检测</div>
+      <div class="hero-verdict" id="heroVerdict">点击下方按钮，只检测未来 15 秒</div>
       <div class="hero-meter">
         <div class="meter-track"><i id="meterFill"></i><span class="meter-tick" id="meterTick"></span></div>
         <div class="meter-scale"><span>0</span><span class="tick-label" id="meterTickLabel">报警线 70%</span><span>100</span></div>
@@ -69,28 +69,32 @@
           <span>系统播放声音</span>
         </button>
       </div>
-      <p class="source-note" id="sourceNote">用手机麦克风直接收音；也可切到系统播放声音，监听其他应用正在播放的音频。</p>
+      <p class="source-note" id="sourceNote">每次点开始只检测未来 15 秒：按下后采集 15 秒，结束自动出结果并存档。</p>
     </section>
 
     <div class="primary-row">
       <button class="btn-live" id="btnLive" type="button">
-        <span class="btn-live-dot"></span><span id="btnLiveTxt">开始实时检测</span>
+        <span class="btn-live-dot"></span><span id="btnLiveTxt">开始检测（15 秒）</span>
       </button>
       <button class="btn-round" id="btnOverlay" type="button" aria-label="开启悬浮窗" title="开启悬浮窗">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><rect x="12" y="9" width="6" height="4" rx="1.4" fill="currentColor" stroke="none"/><path d="M6.5 15h4"/></svg>
       </button>
     </div>
 
-    <button class="interval-cta" id="btnInterval" type="button">
+    <label class="auto-overlay-row" for="autoOverlayChk">
+      <span>开始检测后自动打开悬浮窗<small>默认开启；关掉后只在点右侧悬浮窗按钮时打开</small></span>
+      <input type="checkbox" id="autoOverlayChk" checked>
+    </label>
+
+    <div class="interval-cta interval-tip">
       <span class="interval-ico" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6M9 2h6M12 2v3"/></svg>
       </span>
       <span class="interval-txt">
-        <b>区间测假 <em>15 秒</em></b>
-        <small>录下接下来 15 秒，结束后转圈分析并自动存入录音档案</small>
+        <b>每按一次 <em>只测未来 15 秒</em></b>
+        <small>实时显示这 15 秒的可疑度 → 自动出结果并存档；悬浮窗点「检测」同样只测 15 秒</small>
       </span>
-      <span class="interval-arrow" aria-hidden="true">›</span>
-    </button>
+    </div>
 
     <div class="action-grid">
       <button class="action-pill" id="btnRec" type="button" disabled>
@@ -150,7 +154,7 @@
   <div class="interval-sheet" id="intervalSheet">
     <div class="sheet-grab"></div>
     <div class="sheet-head">
-      <h3 id="intervalTitle">区间测假</h3>
+      <h3 id="intervalTitle">15 秒检测</h3>
       <button class="sheet-close" id="intervalClose" type="button">关闭</button>
     </div>
     <div id="intervalBody"></div>
@@ -158,6 +162,6 @@
 </div>
 <div class="n-toast" id="toast"></div>
 
-<script src="/static/android_live.js?v=1.54.0"></script>
+<script src="/static/android_live.js?v=1.55.0"></script>
 </body>
 </html>

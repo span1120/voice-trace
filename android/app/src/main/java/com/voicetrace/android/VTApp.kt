@@ -11,6 +11,7 @@ class VTApp : Application() {
         instance = this
         AppPaths.init(this)
         AppUpdater.init(this)
+        installCrashLogger()
         // Start the local UI server immediately so the app opens at once; the three
         // bundled INT8 models are provisioned from APK assets on this worker thread.
         Thread({
@@ -36,6 +37,21 @@ class VTApp : Application() {
                 Log.w("VTApp", "model preload failed: ${e.message}")
             }
         }, "vt-boot").start()
+    }
+
+    /** 把未捕获异常堆栈写入应用外部目录 vt_crash.log，便于真机反馈闪退时定位 */
+    private fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                val f = File(dir, "vt_crash.log")
+                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())
+                f.appendText("\n==== $stamp | thread=${thread.name} | v${AppUpdater.VERSION_NAME} ====\n")
+                f.appendText(Log.getStackTraceString(throwable) + "\n")
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(thread, throwable)
+        }
     }
 
     private fun provisionBundledModels() {

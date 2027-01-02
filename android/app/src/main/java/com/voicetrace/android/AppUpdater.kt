@@ -19,8 +19,8 @@ import java.util.concurrent.Executors
  * 自动检查：启动后一次 + 每 6 小时一次；只提示/准备更新，安装始终由用户在系统界面确认。
  */
 object AppUpdater {
-    const val VERSION_NAME = "1.54.0-android"
-    const val VERSION_CODE = 15400
+    const val VERSION_NAME = "1.55.0-android"
+    const val VERSION_CODE = 15500
 
     private const val TAG = "AppUpdater"
     private const val PREFS = "vt_app_updater"

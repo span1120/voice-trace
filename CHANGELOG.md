@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。完整公式、阈值与回归细节见 [`TECHNICAL_REPORT.md`](TECHNICAL_REPORT.md)。
 
+## [1.55.0-android] — 2027-01-02
+
+### 安卓端 v1.55：实时检测改为按一次只测未来 15 秒 + 悬浮窗圆形默认 / 快捷检测 / 持续震动 / 闪退防御（versionCode 15500 / versionName 1.55.0-android）
+
+- **实时检测 = 单次 15 秒**：`CaptureService` 采集线程启动后自动 `startInterval()` 开 15 秒窗口；窗口满（`windowEnded=true`）后采集线程退出并释放麦克风，但保留前台服务、WebSocket 与悬浮窗用于出结果和再次检测；`startInterval()` 复位 `windowEnded`，模型线程在 `windowEnded` 时不再推送旧结果。窗口内继续实时推送 `mic_window`（悬浮窗/APP 显示实时 AI 值 + 剩余秒数），结束时广播 `interval_state done`（p_ai / verdict / alarm），保存 `声鉴检测_yyyyMMdd_HHmmss.wav`（任务名「15 秒检测 · clip」，档案 kind 仍为 `interval`）；通知栏「15 秒检测中」/「本次 15 秒检测：xx.x%」。
+- **再次检测**：新增 `CaptureService.startNewDetection()`——录制中/分析中拒绝；采集线程存活直接开新 15 秒窗口；线程已退出则重启采集；系统播放内录需要重新授权时返回 `need_auth`，APP 走完整授权流程。`toggleIntervalFromOverlay()` 重写为：录制中→取消、分析中→提示等待、否则开新检测。
+- **悬浮窗并入检测并默认圆形**：`OverlaySettings` 默认 `SHAPE_CIRCLE` 并升级 schema=2 迁移旧偏好；`OverlayDialView` 录制中圆环显示实时 AI 值与「检测中 · Ns」、结果标签「检测结果」、失败「检测失败」；快捷条改为 5 格「检测/取消/分析中/再测 · 设置 · 收起 · 回APP · 关闭」（去掉暂停格，`quickRects = Array(5)`，`MODE_QUICK` 宽度 300dp）。
+- **报警持续震动**：`updateAlarmVibration(alarm, autoStopMs)` 改为循环震动；窗口内由模型结果驱动，15 秒结果 done 且 ≥70% 时持续震动并设 60 秒兜底停止；新增 `stopAlarmVibration()` / `stopAlarmFromUi()`，取消、暂停、停止、新检测开始、APP 关闭结果弹层/再测/关闭悬浮窗时立即停震。
+- **修复与防御**：APP 点「开始检测」自动打开悬浮窗（页面开关可关闭，`launchOverlay` 未检测时提示先开始检测）；录音档案与检测入口点击无响应修复（WebView 统一 `requestNewDetection()`、`btnInterval` 移除改为静态提示）；`MainActivity` 新增桥接 `startDetection()` / `stopAlarm()`；`VTApp.installCrashLogger()` 把未捕获异常写入 `getExternalFilesDir(null)/vt_crash.log`；`OverlayDialView` 显式圆周计算与异常保护，降低悬浮窗识别后闪退风险。
+- **前端**：`live.html` 标题「声鉴 VoiceTrace · 15 秒检测」、主按钮「开始检测（15 秒）」、来源说明「每次点开始只检测未来 15 秒」、自动悬浮窗行「开始检测后自动打开悬浮窗」、原「区间测假」按钮改为静态提示卡「每按一次 只测未来 15 秒」；`android_live.js` 新增 `requestNewDetection()` / `isDetecting()` / `resetNativeAlarm()` / `finishDetectionResult()`，`heroTextState` 与 `tick()` 支持 recording/analyzing/result 三态，按钮文案「开始检测（15 秒）/停止检测/重新检测（15 秒）/继续识别」，底部弹层改「15 秒检测 · 检测中/分析中/结果」「再测一次（15 秒）」，档案标签「15 秒检测 xx%」；`android.css` 同步。
+- **版本**：`build.gradle.kts` 与 `AppUpdater.kt` 升级至 `1.55.0-android` / `15500`；`live.html` / `analyze.html` / `same.html` / `models.html` / `android_live.js` 版本引用同步。
+- **验证**：`gradle assembleDebug -x lint` 编译通过；`node --check static/android_live.js` 通过；CDP 390×844 移动视口 mock 预览 8 张（待机 / 检测中 / 分析中 / 结果高 / 结果低 / 主页面结果报警 / 主页面结果未报警 / 档案标签，见 `design/安卓v1.55.0预览/`）。原生悬浮窗、持续震动、真机闪退修复与系统内录再授权未在真机实测。
+
 ## [1.54.0-android] — 2027-01-02
 
 ### 安卓端 v1.54：修复真机反馈问题 + 区间测假 + 悬浮窗暂停/整页报警（versionCode 15400 / versionName 1.54.0-android）

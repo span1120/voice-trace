@@ -11,8 +11,8 @@ android {
         applicationId = "com.voicetrace.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15400
-        versionName = "1.54.0-android"
+        versionCode = 15500
+        versionName = "1.55.0-android"
     }
 
     buildTypes {

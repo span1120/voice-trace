@@ -30,6 +30,7 @@ object CaptureController {
 
     private val wsList = CopyOnWriteArrayList<WsSession>()
     private val listeners = CopyOnWriteArrayList<(LiveUpdate) -> Unit>()
+    private val jsonListeners = CopyOnWriteArrayList<(JSONObject) -> Unit>()
 
     fun init(ctx: Context) {
         appContext = ctx.applicationContext
@@ -55,6 +56,15 @@ object CaptureController {
 
     fun removeListener(l: (LiveUpdate) -> Unit) {
         listeners.remove(l)
+    }
+
+    /** Native listeners for control/state JSON (used by the floating window for interval test state). */
+    fun addJsonListener(l: (JSONObject) -> Unit) {
+        jsonListeners.add(l)
+    }
+
+    fun removeJsonListener(l: (JSONObject) -> Unit) {
+        jsonListeners.remove(l)
     }
 
     fun startFromStore(src: CaptureSource, ws: WsSession? = null) {
@@ -130,7 +140,10 @@ object CaptureController {
 
     fun broadcastJson(obj: JSONObject) {
         for (ws in wsList) {
-            if (!ws.closed) ws.sendJson(obj)
+            try { if (!ws.closed) ws.sendJson(obj) } catch (_: Throwable) {}
+        }
+        for (l in jsonListeners) {
+            try { l(obj) } catch (_: Throwable) {}
         }
     }
 
